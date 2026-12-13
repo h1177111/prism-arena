@@ -1,0 +1,215 @@
+import React from 'react';
+import type { MatchSnapshot } from '../shared/types.ts';
+
+interface PauseModalProps {
+  onResume: () => void;
+  onRestart: () => void;
+  onExitTitle: () => void;
+}
+
+export const PauseModal: React.FC<PauseModalProps> = ({
+  onResume,
+  onRestart,
+  onExitTitle,
+}) => {
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/80 p-4">
+      <div className="w-full max-w-sm rounded-lg border border-slate-700 bg-[#0f1624] p-6 space-y-5">
+        <div>
+          <h2 className="text-2xl font-display font-bold text-slate-100">Match Paused</h2>
+          <p className="text-sm text-slate-400 mt-1">
+            The live arena continues while you adjust your loadout.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onResume}
+            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors cursor-pointer"
+          >
+            Resume Match
+          </button>
+          <button
+            type="button"
+            onClick={onRestart}
+            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md transition-colors cursor-pointer"
+          >
+            Restart Arena Match
+          </button>
+          <button
+            type="button"
+            onClick={onExitTitle}
+            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-300 hover:text-slate-100 bg-transparent hover:bg-slate-800/60 border border-slate-700 rounded-md transition-colors cursor-pointer"
+          >
+            Return to Title
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface ScoreboardOverlayProps {
+  snapshot: MatchSnapshot;
+  localPlayerId: string | null;
+  onClose: () => void;
+}
+
+export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
+  snapshot,
+  localPlayerId,
+  onClose,
+}) => {
+  const cobalt = snapshot.players
+    .filter((p) => p.team === 'cobalt')
+    .sort((a, b) => b.score - a.score);
+  const crimson = snapshot.players
+    .filter((p) => p.team === 'crimson')
+    .sort((a, b) => b.score - a.score);
+
+  const renderRoster = (title: string, colorClass: string, list: typeof cobalt) => (
+    <div className="flex-1 min-w-0">
+      <div className={`text-sm font-display font-bold uppercase tracking-wider mb-2 ${colorClass}`}>
+        {title}
+      </div>
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-slate-400 border-b border-slate-700/80 text-left">
+            <th className="py-1.5 font-medium">Player</th>
+            <th className="py-1.5 font-medium text-right">Tags</th>
+            <th className="py-1.5 font-medium text-right">Tagged</th>
+            <th className="py-1.5 font-medium text-right">Score</th>
+          </tr>
+        </thead>
+        <tbody>
+          {list.map((p) => {
+            const isMe = p.id === localPlayerId;
+            return (
+              <tr
+                key={p.id}
+                className={`border-b border-slate-800/70 ${
+                  isMe ? 'bg-amber-400/15 text-amber-200 font-semibold' : 'text-slate-200'
+                }`}
+              >
+                <td className="py-1.5 truncate max-w-[140px]">
+                  {p.name} {!p.isBot ? '· YOU' : ''}
+                </td>
+                <td className="py-1.5 text-right font-mono-num">{p.kills}</td>
+                <td className="py-1.5 text-right font-mono-num">{p.deaths}</td>
+                <td className="py-1.5 text-right font-mono-num">{p.score}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/82 p-4">
+      <div className="w-full max-w-3xl rounded-lg border border-slate-700 bg-[#0f1624] p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-xl font-display font-bold text-slate-100">
+            Arena Standings · {snapshot.teamScores.cobalt} – {snapshot.teamScores.crimson}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1 text-xs font-semibold text-slate-300 border border-slate-600 rounded hover:border-amber-400 cursor-pointer"
+          >
+            Close [Tab]
+          </button>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {renderRoster('Cobalt Team', 'text-cyan-300', cobalt)}
+          {renderRoster('Crimson Team', 'text-rose-300', crimson)}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface GameOverModalProps {
+  snapshot: MatchSnapshot;
+  localPlayerId: string | null;
+  onPlayAgain: () => void;
+  onExitTitle: () => void;
+}
+
+export const GameOverModal: React.FC<GameOverModalProps> = ({
+  snapshot,
+  localPlayerId,
+  onPlayAgain,
+  onExitTitle,
+}) => {
+  const me = snapshot.players.find((p) => p.id === localPlayerId);
+  const myTeam = me?.team ?? 'cobalt';
+  const won = snapshot.winner === myTeam;
+  const draw = snapshot.winner === 'draw';
+  const mvp = [...snapshot.players].sort((a, b) => b.score - a.score)[0];
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/85 p-4">
+      <div className="w-full max-w-md rounded-lg border border-slate-700 bg-[#0f1624] p-6 space-y-5">
+        <div>
+          <div className="text-xs font-mono-num uppercase tracking-wider text-slate-400">
+            Match Complete · Cobalt {snapshot.teamScores.cobalt} – {snapshot.teamScores.crimson} Crimson
+          </div>
+          <h2
+            className={`text-3xl font-display font-extrabold mt-1 ${
+              draw ? 'text-amber-300' : won ? 'text-cyan-300' : 'text-rose-400'
+            }`}
+          >
+            {draw ? 'Match Draw' : won ? 'Victory' : 'Defeat'}
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div className="p-3 rounded bg-[#151e30] border border-slate-700/70">
+            <div className="text-[11px] uppercase text-slate-400">Your Tags</div>
+            <div className="text-2xl font-display font-bold text-slate-100 tabular-nums mt-0.5">
+              {me?.kills ?? 0}
+            </div>
+          </div>
+          <div className="p-3 rounded bg-[#151e30] border border-slate-700/70">
+            <div className="text-[11px] uppercase text-slate-400">Tagged</div>
+            <div className="text-2xl font-display font-bold text-slate-100 tabular-nums mt-0.5">
+              {me?.deaths ?? 0}
+            </div>
+          </div>
+          <div className="p-3 rounded bg-[#151e30] border border-slate-700/70">
+            <div className="text-[11px] uppercase text-slate-400">Score</div>
+            <div className="text-2xl font-display font-bold text-amber-300 tabular-nums mt-0.5">
+              {me?.score ?? 0}
+            </div>
+          </div>
+        </div>
+
+        {mvp && (
+          <div className="text-xs text-slate-300 border-t border-slate-800 pt-3">
+            Match MVP: <span className="font-semibold text-amber-300">{mvp.name}</span> · {mvp.kills} Tags · {mvp.score} pts
+          </div>
+        )}
+
+        <div className="flex gap-3">
+          <button
+            type="button"
+            data-start="true"
+            onClick={onPlayAgain}
+            className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors cursor-pointer"
+          >
+            Play Again
+          </button>
+          <button
+            type="button"
+            onClick={onExitTitle}
+            className="py-2.5 px-4 text-sm font-semibold text-slate-300 border border-slate-600 hover:border-slate-400 rounded-md transition-colors cursor-pointer"
+          >
+            Title
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

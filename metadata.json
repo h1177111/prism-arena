@@ -1,0 +1,6 @@
+{
+  "name": "Prism Arena",
+  "description": "Massive multiplayer first-person 3D laser tag arena with real-time WebSocket combat, tactical classes, and live team leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
