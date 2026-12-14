@@ -1,8 +1,39 @@
+import type { OperatorId } from './operators.ts';
+
 export type TeamId = 'cobalt' | 'crimson';
 export type WeaponId = 'pulse' | 'scatter' | 'rail';
 export type BotArchetype = 'striker' | 'marksman' | 'bastion';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type PickupKind = 'shield' | 'overcharge';
+
+export type GameMode = 'tactical' | 'classic';
+export type TacticalSide = 'attackers' | 'defenders';
+export type RoundPhase = 'prep' | 'action' | 'round_end';
+export type RoundWinReason = 'elimination' | 'detonated' | 'defused' | 'time_expired';
+
+export type GadgetKind =
+  | 'thermic_charge'
+  | 'vest_crate'
+  | 'disruptor_node'
+  | 'arc_coil'
+  | 'interceptor_pylon'
+  | 'smoke_cloud'
+  | 'holo_barricade'
+  | 'stasis_anchor';
+
+export type TacticalEventKind =
+  | 'round_start'
+  | 'action_start'
+  | 'planted'
+  | 'defused'
+  | 'detonated'
+  | 'round_end'
+  | 'gadget_deploy'
+  | 'gadget_trigger'
+  | 'sonar_ping'
+  | 'heal'
+  | 'vest_pickup'
+  | 'shield_block';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -70,6 +101,7 @@ export interface PlayerState {
   team: TeamId;
   isBot: boolean;
   archetype: BotArchetype;
+  operatorId: OperatorId;
   x: number;
   y: number;
   z: number;
@@ -77,6 +109,7 @@ export interface PlayerState {
   pitch: number;
   vx: number;
   vz: number;
+  crouching: boolean;
   hp: number;
   maxHp: number;
   shield: number;
@@ -86,11 +119,23 @@ export interface PlayerState {
   reloadingUntil: number;
   invulnUntil: number;
   deadUntil: number;
+  eliminated: boolean;
   kills: number;
   deaths: number;
   score: number;
   overchargeUntil: number;
   windupUntil: number;
+  gadgetCharges: number;
+  maxGadgetCharges: number;
+  gadgetCooldownUntil: number;
+  shieldActiveUntil: number;
+  shieldDurability: number;
+  cloakUntil: number;
+  revealedUntil: number;
+  jammedUntil: number;
+  slowedUntil: number;
+  vestArmor: boolean;
+  resilienceUntil: number;
 }
 
 export interface PickupState {
@@ -101,6 +146,66 @@ export interface PickupState {
   z: number;
   active: boolean;
   respawnAt: number;
+}
+
+export interface DeployedGadgetState {
+  id: string;
+  kind: GadgetKind;
+  operatorId: OperatorId;
+  ownerId: string;
+  team: TeamId;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  chargesLeft: number;
+  armAt: number;
+  expiresAt: number;
+}
+
+export interface SonarPingSnapshot {
+  id: string;
+  team: TeamId;
+  x: number;
+  z: number;
+  radius: number;
+  expiresAt: number;
+}
+
+export interface TacticalChannelSnapshot {
+  action: 'plant' | 'defuse';
+  playerId: string;
+  siteId: string;
+  progress: number;
+}
+
+export interface RoundOutcomeSnapshot {
+  roundNumber: number;
+  winnerTeam: TeamId;
+  winnerSide: TacticalSide;
+  reason: RoundWinReason;
+}
+
+export interface TacticalStateSnapshot {
+  roundNumber: number;
+  targetRounds: number;
+  roundScores: {
+    cobalt: number;
+    crimson: number;
+  };
+  attackingTeam: TeamId;
+  defendingTeam: TeamId;
+  roundPhase: RoundPhase;
+  phaseTimeRemainingSec: number;
+  plantedSiteId: string | null;
+  plantPos: [number, number, number] | null;
+  detonateRemainingSec: number;
+  channelState: TacticalChannelSnapshot | null;
+  lastRoundOutcome: RoundOutcomeSnapshot | null;
+  sonarPulses: SonarPingSnapshot[];
 }
 
 export interface BeamEvent {
@@ -127,6 +232,7 @@ export interface EliminationEvent {
 }
 
 export interface MatchSnapshot {
+  mode: GameMode;
   phase: 'active' | 'ended';
   matchId: number;
   timeRemainingSec: number;
@@ -137,6 +243,8 @@ export interface MatchSnapshot {
   };
   players: PlayerState[];
   pickups: PickupState[];
+  gadgets: DeployedGadgetState[];
+  tactical?: TacticalStateSnapshot;
   winner?: TeamId | 'draw';
 }
 
@@ -145,6 +253,12 @@ export type ClientMessage =
       type: 'join';
       name: string;
       preferredTeam?: TeamId | 'auto';
+      mode?: GameMode;
+      operatorId?: OperatorId;
+    }
+  | {
+      type: 'select_operator';
+      operatorId: OperatorId;
     }
   | {
       type: 'state';
@@ -156,6 +270,7 @@ export type ClientMessage =
       vx: number;
       vz: number;
       weapon: WeaponId;
+      crouching?: boolean;
     }
   | {
       type: 'shoot';
@@ -167,7 +282,17 @@ export type ClientMessage =
       type: 'reload';
     }
   | {
+      type: 'gadget';
+      origin: [number, number, number];
+      dir: [number, number, number];
+    }
+  | {
+      type: 'interact';
+      active: boolean;
+    }
+  | {
       type: 'restart';
+      mode?: GameMode;
     };
 
 export type ServerMessage =
@@ -191,6 +316,8 @@ export type ServerMessage =
       damage: number;
       remainingHp: number;
       lethal: boolean;
+      remainingShield?: number;
+      shieldBroken?: boolean;
     }
   | {
       type: 'elimination';
@@ -201,4 +328,15 @@ export type ServerMessage =
       pickupId: string;
       playerId: string;
       kind: PickupKind;
+    }
+  | {
+      type: 'tactical_event';
+      kind: TacticalEventKind;
+      team?: TeamId;
+      playerId?: string;
+      x?: number;
+      y?: number;
+      z?: number;
+      label?: string;
     };
+

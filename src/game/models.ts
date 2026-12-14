@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { ARENA_BOXES, ARENA_HALF_SIZE, ARENA_RAMPS } from '../shared/arena.ts';
+import {
+  ARENA_BOXES,
+  ARENA_HALF_SIZE,
+  ARENA_RAMPS,
+  OBJECTIVE_SITES,
+  PREP_BARRIER_ABS_X,
+} from '../shared/arena.ts';
 import type { ArenaBox } from '../shared/arena.ts';
-import type { BotArchetype, PickupKind, TeamId } from '../shared/types.ts';
+import type { BotArchetype, GadgetKind, PickupKind, TeamId } from '../shared/types.ts';
 
 export const TEAM_COLORS: Record<TeamId, { hex: number; css: string; emissive: number }> = {
   cobalt: { hex: 0x0ea5e9, css: '#22d3ee', emissive: 0x06b6d4 },
@@ -479,10 +485,12 @@ export function buildArenaScene(scene: THREE.Scene, maxAnisotropy: number): Aren
     metalness: 0.8,
   });
   const ring1 = new THREE.Mesh(ringGeo, ringMat);
+  ring1.name = 'prismRing1';
   ring1.rotation.x = Math.PI / 3;
   prismCore.add(ring1);
 
   const ring2 = new THREE.Mesh(ringGeo, trimCrimsonMat);
+  ring2.name = 'prismRing2';
   ring2.rotation.y = Math.PI / 3;
   prismCore.add(ring2);
 
@@ -622,6 +630,8 @@ export interface CombatantRig {
   windupOrb: THREE.Mesh;
   hitFlashMaterials: THREE.MeshStandardMaterial[];
   shieldRing: THREE.Mesh;
+  frontalShield: THREE.Mesh;
+  sonarBeacon: THREE.Mesh;
   fallbackBody: THREE.Group;
 }
 
@@ -773,6 +783,32 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   windupOrb.visible = false;
   root.add(windupOrb);
 
+  // Frontal Aegis Shield / Ballistic Faceplate projection
+  const fShieldGeo = new THREE.BoxGeometry(1.15, 1.38, 0.08);
+  const fShieldMat = new THREE.MeshBasicMaterial({
+    color: teamPalette.hex,
+    transparent: true,
+    opacity: 0.48,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const frontalShield = new THREE.Mesh(fShieldGeo, fShieldMat);
+  frontalShield.position.set(0, 0.05, -0.62);
+  frontalShield.visible = false;
+  torso.add(frontalShield);
+
+  // Sonar Intel Reveal Beacon above head
+  const beaconGeo = new THREE.OctahedronGeometry(0.22, 0);
+  const beaconMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const sonarBeacon = new THREE.Mesh(beaconGeo, beaconMat);
+  sonarBeacon.position.set(0, 2.38, 0);
+  sonarBeacon.visible = false;
+  root.add(sonarBeacon);
+
   const rig: CombatantRig = {
     root,
     legL,
@@ -781,6 +817,8 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     windupOrb,
     hitFlashMaterials,
     shieldRing,
+    frontalShield,
+    sonarBeacon,
     fallbackBody,
   };
 
@@ -817,6 +855,7 @@ async function upgradeCombatantRig(
   rig.legL = legL;
   rig.legR = legR;
   rig.torso = torso;
+  torso.add(rig.frontalShield);
 
   const armorMat = slots.armor ?? rig.hitFlashMaterials[0];
   const opticMat = slots.optic ?? rig.hitFlashMaterials[1];
@@ -827,6 +866,7 @@ export interface BlasterViewModel {
   root: THREE.Group;
   muzzlePoint: THREE.Object3D;
   coreMat: THREE.MeshStandardMaterial;
+  coreMaterials: THREE.MeshStandardMaterial[];
 }
 
 export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
@@ -897,14 +937,16 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
   }
   root.add(fallbackBody);
 
-  void upgradeBlasterViewModel(root, muzzlePoint, team, fallbackBody);
+  const coreMaterials = [coreMat];
+  const vm: BlasterViewModel = { root, muzzlePoint, coreMat, coreMaterials };
 
-  return { root, muzzlePoint, coreMat };
+  void upgradeBlasterViewModel(vm, team, fallbackBody);
+
+  return vm;
 }
 
 async function upgradeBlasterViewModel(
-  root: THREE.Group,
-  muzzlePoint: THREE.Object3D,
+  vm: BlasterViewModel,
   team: TeamId,
   fallbackBody: THREE.Group
 ): Promise<void> {
@@ -912,15 +954,18 @@ async function upgradeBlasterViewModel(
   if (!source) return;
 
   const instance = source.clone(true);
-  cloneInstanceMaterials(instance, team);
+  const slots = cloneInstanceMaterials(instance, team);
+  if (slots.optic) {
+    vm.coreMaterials.push(slots.optic);
+  }
 
   // Preserve the muzzlePoint identity the engine already captured; the GLB's
   // own MuzzlePoint node only donates its local transform.
   const glbMuzzle = instance.getObjectByName('MuzzlePoint');
-  if (glbMuzzle) muzzlePoint.position.copy(glbMuzzle.position);
+  if (glbMuzzle) vm.muzzlePoint.position.copy(glbMuzzle.position);
 
-  root.add(instance);
-  root.remove(fallbackBody);
+  vm.root.add(instance);
+  vm.root.remove(fallbackBody);
 }
 
 export function buildPickupRig(kind: PickupKind): THREE.Group {
@@ -956,6 +1001,229 @@ export function buildPickupRig(kind: PickupKind): THREE.Group {
   ring.position.y = 0.85;
   ring.rotation.x = Math.PI / 2.4;
   ring.name = 'ring';
+  group.add(ring);
+
+  return group;
+}
+
+export interface TacticalWorldVisuals {
+  root: THREE.Group;
+  prepBarrierWest: THREE.Mesh;
+  prepBarrierEast: THREE.Mesh;
+  plantedCharge: THREE.Group;
+  siteRings: Array<{ id: string; ring: THREE.Mesh; beacon: THREE.Mesh }>;
+  dispose: () => void;
+}
+
+export function buildTacticalWorldVisuals(scene: THREE.Scene): TacticalWorldVisuals {
+  const root = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const siteRings: Array<{ id: string; ring: THREE.Mesh; beacon: THREE.Mesh }> = [];
+
+  for (const site of OBJECTIVE_SITES) {
+    const ringGeo = new THREE.RingGeometry(site.radius - 0.18, site.radius, 40);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: site.code === 'A' ? 0xf59e0b : 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(site.x, site.y + 0.04, site.z);
+    root.add(ring);
+
+    const beaconGeo = new THREE.OctahedronGeometry(0.42, 0);
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: site.code === 'A' ? 0xf59e0b : 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+      wireframe: true,
+    });
+    const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+    beacon.position.set(site.x, site.y + 3.2, site.z);
+    root.add(beacon);
+
+    siteRings.push({ id: site.id, ring, beacon });
+    disposables.push(ringGeo, ringMat, beaconGeo, beaconMat);
+  }
+
+  // Prep Phase Energy Barrier Curtain at X = +-PREP_BARRIER_ABS_X
+  const barrierGeo = new THREE.PlaneGeometry(82, 7.5);
+  const barrierMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const prepBarrierWest = new THREE.Mesh(barrierGeo, barrierMat);
+  prepBarrierWest.rotation.y = Math.PI / 2;
+  prepBarrierWest.position.set(-PREP_BARRIER_ABS_X, 3.75, 0);
+  prepBarrierWest.visible = false;
+  root.add(prepBarrierWest);
+
+  const prepBarrierEast = new THREE.Mesh(barrierGeo, barrierMat);
+  prepBarrierEast.rotation.y = Math.PI / 2;
+  prepBarrierEast.position.set(PREP_BARRIER_ABS_X, 3.75, 0);
+  prepBarrierEast.visible = false;
+  root.add(prepBarrierEast);
+  disposables.push(barrierGeo, barrierMat);
+
+  // Planted Prism Breach Charge visual
+  const plantedCharge = new THREE.Group();
+  const baseGeo = new THREE.CylinderGeometry(0.38, 0.46, 0.22, 8);
+  const baseMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.35,
+    metalness: 0.8,
+  });
+  const base = new THREE.Mesh(baseGeo, baseMat);
+  base.position.y = 0.11;
+  plantedCharge.add(base);
+
+  const coreGeo = new THREE.OctahedronGeometry(0.24, 0);
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  core.position.y = 0.48;
+  core.name = 'chargeCore';
+  plantedCharge.add(core);
+
+  const pulseRingGeo = new THREE.RingGeometry(0.55, 0.72, 24);
+  const pulseRingMat = new THREE.MeshBasicMaterial({
+    color: 0xf43f5e,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const pulseRing = new THREE.Mesh(pulseRingGeo, pulseRingMat);
+  pulseRing.rotation.x = -Math.PI / 2;
+  pulseRing.position.y = 0.05;
+  pulseRing.name = 'chargeRing';
+  plantedCharge.add(pulseRing);
+
+  plantedCharge.visible = false;
+  root.add(plantedCharge);
+  disposables.push(baseGeo, baseMat, coreGeo, coreMat, pulseRingGeo, pulseRingMat);
+
+  scene.add(root);
+  return {
+    root,
+    prepBarrierWest,
+    prepBarrierEast,
+    plantedCharge,
+    siteRings,
+    dispose: () => {
+      scene.remove(root);
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
+  const group = new THREE.Group();
+  const teamColor = TEAM_COLORS[team].hex;
+
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.4,
+    metalness: 0.75,
+  });
+
+  if (kind === 'holo_barricade') {
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.24, 0.34), metalMat);
+    base.position.y = 0.12;
+    group.add(base);
+
+    const panelMat = new THREE.MeshBasicMaterial({
+      color: teamColor,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(2.72, 1.15, 0.08), panelMat);
+    panel.position.y = 0.8;
+    panel.name = 'holoPanel';
+    group.add(panel);
+    return group;
+  }
+
+  if (kind === 'smoke_cloud') {
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
+    const sphere = new THREE.Mesh(new THREE.IcosahedronGeometry(3.2, 1), cloudMat);
+    sphere.position.y = 1.65;
+    sphere.name = 'smokeCore';
+    group.add(sphere);
+
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0x64748b,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    const outer = new THREE.Mesh(new THREE.SphereGeometry(4.6, 14, 12), outerMat);
+    outer.position.y = 1.65;
+    group.add(outer);
+    return group;
+  }
+
+  if (kind === 'vest_crate') {
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.42, 0.65), metalMat);
+    crate.position.y = 0.21;
+    group.add(crate);
+
+    const stripMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.12, 0.45), stripMat);
+    strip.position.y = 0.46;
+    strip.name = 'pulseNode';
+    group.add(strip);
+    return group;
+  }
+
+  const accentHex =
+    kind === 'thermic_charge'
+      ? 0xf97316
+      : kind === 'disruptor_node'
+        ? 0xa855f7
+        : kind === 'arc_coil'
+          ? 0x0ea5e9
+          : kind === 'interceptor_pylon'
+            ? 0x14b8a6
+            : 0xec4899;
+
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.22, 10), metalMat);
+  plinth.position.y = 0.11;
+  group.add(plinth);
+
+  const coreMat = new THREE.MeshBasicMaterial({ color: accentHex });
+  const core = new THREE.Mesh(
+    kind === 'interceptor_pylon'
+      ? new THREE.CylinderGeometry(0.12, 0.18, 0.65, 8)
+      : new THREE.OctahedronGeometry(0.22, 0),
+    coreMat
+  );
+  core.position.y = kind === 'interceptor_pylon' ? 0.52 : 0.42;
+  core.name = 'pulseNode';
+  group.add(core);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: accentHex,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.58, 20), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.04;
+  ring.name = 'auraRing';
   group.add(ring);
 
   return group;

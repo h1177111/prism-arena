@@ -4,9 +4,17 @@ import { GameOverModal, PauseModal, ScoreboardOverlay } from './components/Statu
 import { TitleOverlay } from './components/TitleOverlay.tsx';
 import { LaserArenaEngine, type EngineHudFrame } from './game/LaserArenaEngine.ts';
 import { soundEngine } from './game/audio.ts';
+import { LocalArenaSession } from './game/localArenaSession.ts';
+import {
+  detectTouchEnvironment,
+  isOfflineModeForced,
+  resolveWebSocketUrl,
+} from './game/mobile.ts';
+import type { OperatorId } from './shared/operators.ts';
 import type {
   ClientMessage,
   EliminationEvent,
+  GameMode,
   GamePhase,
   MatchSnapshot,
   ServerMessage,
@@ -26,8 +34,18 @@ const INITIAL_HUD: EngineHudFrame = {
   weapon: 'pulse',
   hitmarkerAlpha: 0,
   hitmarkerLethal: false,
+  hitmarkerSeq: 0,
+  hitmarkerKind: 'hull',
+  hitmarkerIntensity: 0.6,
+  hitmarkerStreak: 0,
+  hitPulseAlpha: 0,
+  shakeX: 0,
+  shakeY: 0,
+  shakeRot: 0,
   damageFlashAlpha: 0,
+  damagePulseSeq: 0,
   alive: true,
+  eliminated: false,
   respawnSec: 0,
   localX: -34,
   localZ: 0,
@@ -36,6 +54,19 @@ const INITIAL_HUD: EngineHudFrame = {
   deaths: 0,
   score: 0,
   team: 'cobalt',
+  operatorId: 'cinder',
+  gadgetCharges: 2,
+  maxGadgetCharges: 2,
+  gadgetCooldownSec: 0,
+  crouching: false,
+  shieldActive: false,
+  shieldDurability: 0,
+  cloaked: false,
+  jammed: false,
+  slowed: false,
+  revealed: false,
+  vestArmor: false,
+  nearPrompt: null,
 };
 
 const INITIAL_PHASE: GamePhase =
@@ -48,17 +79,22 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<LaserArenaEngine | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const localSessionRef = useRef<LocalArenaSession | null>(null);
   const phaseRef = useRef<GamePhase>(INITIAL_PHASE);
   const joinedRef = useRef(INITIAL_PHASE === 'playing');
 
   const [phase, setPhaseState] = useState<GamePhase>(INITIAL_PHASE);
   const [callsign, setCallsign] = useState('Striker');
   const [preferredTeam, setPreferredTeam] = useState<TeamId | 'auto'>('auto');
+  const [gameMode, setGameMode] = useState<GameMode>('tactical');
+  const [operatorId, setOperatorId] = useState<OperatorId>('cinder');
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<MatchSnapshot | null>(null);
   const [hud, setHud] = useState<EngineHudFrame>(INITIAL_HUD);
   const [killFeed, setKillFeed] = useState<EliminationEvent[]>([]);
+  const [tacticalBanner, setTacticalBanner] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
+  const [touchEnabled, setTouchEnabled] = useState(() => detectTouchEnvironment());
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [contextLost, setContextLost] = useState(false);
 
@@ -66,6 +102,11 @@ export default function App() {
   callsignRef.current = callsign;
   const preferredTeamRef = useRef(preferredTeam);
   preferredTeamRef.current = preferredTeam;
+  const gameModeRef = useRef(gameMode);
+  gameModeRef.current = gameMode;
+  const operatorIdRef = useRef(operatorId);
+  operatorIdRef.current = operatorId;
+  const bannerTimerRef = useRef<number | null>(null);
 
   const setPhase = useCallback((next: GamePhase) => {
     phaseRef.current = next;
@@ -77,7 +118,61 @@ export default function App() {
     }
   }, []);
 
-  const sendWs = useCallback((msg: ClientMessage) => {
+  const showBanner = useCallback((label: string) => {
+    setTacticalBanner(label);
+    if (bannerTimerRef.current !== null) clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = window.setTimeout(() => {
+      setTacticalBanner(null);
+    }, 3200);
+  }, []);
+
+  const handleServerMessage = useCallback(
+    (msg: ServerMessage) => {
+      if (msg.type === 'welcome') {
+        setLocalPlayerId(msg.playerId);
+        engineRef.current?.setLocalPlayerId(msg.playerId);
+        setSnapshot(msg.snapshot);
+        engineRef.current?.ingestSnapshot(msg.snapshot);
+      } else if (msg.type === 'snapshot') {
+        setSnapshot(msg.snapshot);
+        engineRef.current?.ingestSnapshot(msg.snapshot);
+        if (msg.snapshot.phase === 'ended' && phaseRef.current === 'playing') {
+          setPhase('gameover');
+        } else if (msg.snapshot.phase === 'active' && phaseRef.current === 'gameover') {
+          setPhase('playing');
+        }
+      } else if (msg.type === 'beam') {
+        engineRef.current?.spawnBeam(msg.beam);
+      } else if (msg.type === 'hit') {
+        engineRef.current?.handleHitEvent(
+          msg.targetId,
+          msg.attackerId,
+          msg.lethal,
+          msg.damage,
+          msg.remainingShield,
+          msg.shieldBroken
+        );
+      } else if (msg.type === 'elimination') {
+        engineRef.current?.handleEliminationEvent(msg.event);
+        setKillFeed((prev) => [msg.event, ...prev].slice(0, 4));
+      } else if (msg.type === 'pickup') {
+        engineRef.current?.handlePickupEvent(msg.playerId, msg.kind);
+      } else if (msg.type === 'tactical_event') {
+        engineRef.current?.handleTacticalEvent(msg);
+        if (msg.label) {
+          showBanner(msg.label);
+        }
+      }
+    },
+    [setPhase, showBanner]
+  );
+
+  const sendMessage = useCallback((msg: ClientMessage) => {
+    const localSession = localSessionRef.current;
+    if (localSession) {
+      localSession.send(msg);
+      return;
+    }
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
@@ -89,18 +184,20 @@ export default function App() {
       document.activeElement.blur();
     }
     joinedRef.current = true;
-    sendWs({
+    sendMessage({
       type: 'join',
       name: callsignRef.current.trim() || 'Striker',
       preferredTeam: preferredTeamRef.current,
+      mode: gameModeRef.current,
+      operatorId: operatorIdRef.current,
     });
     setPhase('playing');
-  }, [sendWs, setPhase]);
+  }, [sendMessage, setPhase]);
 
   const handleRestartMatch = useCallback(() => {
-    sendWs({ type: 'restart' });
+    sendMessage({ type: 'restart', mode: gameModeRef.current });
     setPhase('playing');
-  }, [sendWs, setPhase]);
+  }, [sendMessage, setPhase]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -108,6 +205,10 @@ export default function App() {
       soundEngine.setMuted(next);
       return next;
     });
+  }, []);
+
+  const handleToggleTouch = useCallback(() => {
+    setTouchEnabled((prev) => !prev);
   }, []);
 
   // Initialize Three.js Engine once
@@ -119,13 +220,19 @@ export default function App() {
     const engine = new LaserArenaEngine(container, {
       onHudUpdate: (frame) => setHud(frame),
       onShootCommand: (origin, dir, weapon) => {
-        sendWs({ type: 'shoot', origin, dir, weapon });
+        sendMessage({ type: 'shoot', origin, dir, weapon });
       },
       onStateSync: (state) => {
-        sendWs({ type: 'state', ...state });
+        sendMessage({ type: 'state', ...state });
       },
       onReloadCommand: () => {
-        sendWs({ type: 'reload' });
+        sendMessage({ type: 'reload' });
+      },
+      onGadgetCommand: (origin, dir) => {
+        sendMessage({ type: 'gadget', origin, dir });
+      },
+      onInteractChange: (active) => {
+        sendMessage({ type: 'interact', active });
       },
       onContextLoss: (lost) => setContextLost(lost),
     });
@@ -136,20 +243,70 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [sendWs]);
+  }, [sendMessage]);
 
-  // Connect WebSocket with auto-reconnect
+  // Connect WebSocket with automatic standalone offline 8v8 bot arena fallback
   useEffect(() => {
     let closed = false;
     let reconnectTimer: number | null = null;
+    let fallbackTimer: number | null = null;
+
+    const startLocalFallback = () => {
+      if (closed || localSessionRef.current) return;
+      const session = new LocalArenaSession(handleServerMessage);
+      localSessionRef.current = session;
+      if (phaseRef.current === 'playing' || joinedRef.current) {
+        joinedRef.current = true;
+        session.send({
+          type: 'join',
+          name: callsignRef.current.trim() || 'Striker',
+          preferredTeam: preferredTeamRef.current,
+          mode: gameModeRef.current,
+          operatorId: operatorIdRef.current,
+        });
+      }
+    };
+
+    const stopLocalFallback = () => {
+      if (localSessionRef.current) {
+        localSessionRef.current.dispose();
+        localSessionRef.current = null;
+      }
+    };
+
+    const wsUrl = resolveWebSocketUrl(import.meta.env.VITE_WS_URL, window.location);
+    if (isOfflineModeForced() || !wsUrl) {
+      startLocalFallback();
+      return () => {
+        closed = true;
+        stopLocalFallback();
+      };
+    }
 
     const connect = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        startLocalFallback();
+        return;
+      }
       wsRef.current = ws;
 
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      fallbackTimer = window.setTimeout(() => {
+        if (!closed && ws.readyState !== WebSocket.OPEN) {
+          startLocalFallback();
+        }
+      }, 1500);
+
       ws.onopen = () => {
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        stopLocalFallback();
         if (phaseRef.current === 'playing' || joinedRef.current) {
           joinedRef.current = true;
           ws.send(
@@ -157,6 +314,8 @@ export default function App() {
               type: 'join',
               name: callsignRef.current.trim() || 'Striker',
               preferredTeam: preferredTeamRef.current,
+              mode: gameModeRef.current,
+              operatorId: operatorIdRef.current,
             } satisfies ClientMessage)
           );
         }
@@ -169,35 +328,21 @@ export default function App() {
         } catch {
           return;
         }
+        handleServerMessage(msg);
+      };
 
-        if (msg.type === 'welcome') {
-          setLocalPlayerId(msg.playerId);
-          engineRef.current?.setLocalPlayerId(msg.playerId);
-          setSnapshot(msg.snapshot);
-          engineRef.current?.ingestSnapshot(msg.snapshot);
-        } else if (msg.type === 'snapshot') {
-          setSnapshot(msg.snapshot);
-          engineRef.current?.ingestSnapshot(msg.snapshot);
-          if (msg.snapshot.phase === 'ended' && phaseRef.current === 'playing') {
-            setPhase('gameover');
-          } else if (msg.snapshot.phase === 'active' && phaseRef.current === 'gameover') {
-            setPhase('playing');
-          }
-        } else if (msg.type === 'beam') {
-          engineRef.current?.spawnBeam(msg.beam);
-        } else if (msg.type === 'hit') {
-          engineRef.current?.handleHitEvent(msg.targetId, msg.attackerId, msg.lethal);
-        } else if (msg.type === 'elimination') {
-          engineRef.current?.handleEliminationEvent(msg.event);
-          setKillFeed((prev) => [msg.event, ...prev].slice(0, 4));
-        } else if (msg.type === 'pickup') {
-          engineRef.current?.handlePickupEvent(msg.playerId, msg.kind);
+      ws.onerror = () => {
+        if (!closed && !localSessionRef.current) {
+          startLocalFallback();
         }
       };
 
       ws.onclose = () => {
         if (!closed) {
-          reconnectTimer = window.setTimeout(connect, 1200);
+          if (!localSessionRef.current) {
+            startLocalFallback();
+          }
+          reconnectTimer = window.setTimeout(connect, 2500);
         }
       };
     };
@@ -207,10 +352,12 @@ export default function App() {
     return () => {
       closed = true;
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
       wsRef.current?.close();
       wsRef.current = null;
+      stopLocalFallback();
     };
-  }, [setPhase]);
+  }, [handleServerMessage]);
 
   // Global keyboard shortcuts for shell transitions
   useEffect(() => {
@@ -250,6 +397,42 @@ export default function App() {
     engineRef.current?.selectWeapon(weapon);
   }, []);
 
+  const handleTriggerGadget = useCallback(() => {
+    engineRef.current?.triggerGadget();
+  }, []);
+
+  const handleToggleCrouch = useCallback(() => {
+    engineRef.current?.toggleCrouch();
+  }, []);
+
+  const handleInteractChange = useCallback((active: boolean) => {
+    engineRef.current?.setInteractHeld(active);
+  }, []);
+
+  const handleTouchMove = useCallback((right: number, forward: number, sprinting: boolean) => {
+    engineRef.current?.setTouchMove(right, forward, sprinting);
+  }, []);
+
+  const handleTouchLook = useCallback((dx: number, dy: number) => {
+    engineRef.current?.addLookDelta(dx, dy);
+  }, []);
+
+  const handleTouchFireChange = useCallback((firing: boolean) => {
+    engineRef.current?.setTouchFiring(firing);
+  }, []);
+
+  const handleTouchJumpStart = useCallback(() => {
+    engineRef.current?.triggerJump();
+  }, []);
+
+  const handleTouchJumpEnd = useCallback(() => {
+    engineRef.current?.releaseJump();
+  }, []);
+
+  const handleTouchReload = useCallback(() => {
+    engineRef.current?.triggerReload();
+  }, []);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#090d14]">
       {/* Dedicated isolated WebGL canvas mount */}
@@ -274,8 +457,13 @@ export default function App() {
           onCallsignChange={setCallsign}
           preferredTeam={preferredTeam}
           onPreferredTeamChange={setPreferredTeam}
+          gameMode={gameMode}
+          onGameModeChange={setGameMode}
+          operatorId={operatorId}
+          onOperatorChange={setOperatorId}
           onStart={startGame}
           activeCombatants={snapshot?.players.length ?? 16}
+          touchEnabled={touchEnabled}
         />
       )}
 
@@ -285,11 +473,23 @@ export default function App() {
           snapshot={snapshot}
           localPlayerId={localPlayerId}
           killFeed={killFeed}
+          tacticalBanner={tacticalBanner}
           muted={muted}
+          touchEnabled={touchEnabled}
           onToggleMute={handleToggleMute}
+          onToggleTouch={handleToggleTouch}
           onPause={() => setPhase('paused')}
           onToggleScoreboard={() => setShowScoreboard((s) => !s)}
           onSelectWeapon={handleSelectWeapon}
+          onTriggerGadget={handleTriggerGadget}
+          onToggleCrouch={handleToggleCrouch}
+          onInteractChange={handleInteractChange}
+          onTouchMove={handleTouchMove}
+          onTouchLook={handleTouchLook}
+          onTouchFireChange={handleTouchFireChange}
+          onTouchJumpStart={handleTouchJumpStart}
+          onTouchJumpEnd={handleTouchJumpEnd}
+          onTouchReload={handleTouchReload}
         />
       )}
 

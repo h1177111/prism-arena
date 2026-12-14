@@ -1,4 +1,5 @@
 import React from 'react';
+import { OPERATORS } from '../shared/operators.ts';
 import type { MatchSnapshot } from '../shared/types.ts';
 
 interface PauseModalProps {
@@ -13,8 +14,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onExitTitle,
 }) => {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/80 p-4">
-      <div className="w-full max-w-sm rounded-lg border border-slate-700 bg-[#0f1624] p-6 space-y-5">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/80 p-4 anim-modal-backdrop">
+      <div className="w-full max-w-sm max-h-[88vh] overflow-y-auto rounded-lg border border-slate-700 bg-[#0f1624] p-5 sm:p-6 space-y-5 anim-modal-card">
         <div>
           <h2 className="text-2xl font-display font-bold text-slate-100">Match Paused</h2>
           <p className="text-sm text-slate-400 mt-1">
@@ -26,21 +27,21 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onResume}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors cursor-pointer"
+            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-[0.99] rounded-md transition-all duration-150 cursor-pointer"
           >
             Resume Match
           </button>
           <button
             type="button"
             onClick={onRestart}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-md transition-colors cursor-pointer"
+            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 active:scale-[0.99] border border-slate-600 rounded-md transition-all duration-150 cursor-pointer"
           >
-            Restart Arena Match
+            Restart Match
           </button>
           <button
             type="button"
             onClick={onExitTitle}
-            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-300 hover:text-slate-100 bg-transparent hover:bg-slate-800/60 border border-slate-700 rounded-md transition-colors cursor-pointer"
+            className="w-full py-2.5 px-4 text-sm font-semibold text-slate-300 hover:text-slate-100 active:scale-[0.99] bg-transparent hover:bg-slate-800/60 border border-slate-700 rounded-md transition-all duration-150 cursor-pointer"
           >
             Return to Title
           </button>
@@ -68,35 +69,47 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
     .filter((p) => p.team === 'crimson')
     .sort((a, b) => b.score - a.score);
 
-  const renderRoster = (title: string, colorClass: string, list: typeof cobalt) => (
+  const isTactical = snapshot.mode === 'tactical' && snapshot.tactical;
+
+  const renderRoster = (title: string, roleTag: string | null, colorClass: string, list: typeof cobalt) => (
     <div className="flex-1 min-w-0">
-      <div className={`text-sm font-display font-bold uppercase tracking-wider mb-2 ${colorClass}`}>
-        {title}
+      <div className="flex items-baseline justify-between mb-2">
+        <div className={`text-sm font-display font-bold uppercase tracking-wider ${colorClass}`}>
+          {title}
+        </div>
+        {roleTag && (
+          <span className="text-[10px] font-mono-num uppercase text-slate-400">{roleTag}</span>
+        )}
       </div>
       <table className="w-full text-xs">
         <thead>
           <tr className="text-slate-400 border-b border-slate-700/80 text-left">
             <th className="py-1.5 font-medium">Player</th>
+            <th className="py-1.5 font-medium">Op</th>
             <th className="py-1.5 font-medium text-right">Tags</th>
-            <th className="py-1.5 font-medium text-right">Tagged</th>
+            <th className="py-1.5 font-medium text-right">Out</th>
             <th className="py-1.5 font-medium text-right">Score</th>
           </tr>
         </thead>
         <tbody>
           {list.map((p) => {
             const isMe = p.id === localPlayerId;
+            const opName = OPERATORS[p.operatorId]?.codename ?? p.operatorId;
             return (
               <tr
                 key={p.id}
                 className={`border-b border-slate-800/70 ${
-                  isMe ? 'bg-amber-400/15 text-amber-200 font-semibold' : 'text-slate-200'
-                }`}
+                  p.eliminated ? 'opacity-50 ' : ''
+                }${isMe ? 'bg-amber-400/15 text-amber-200 font-semibold' : 'text-slate-200'}`}
               >
-                <td className="py-1.5 truncate max-w-[140px]">
-                  {p.name} {!p.isBot ? '· YOU' : ''}
+                <td className="py-1.5 truncate max-w-[115px]">
+                  {p.name} {isMe ? '· YOU' : ''}
                 </td>
+                <td className="py-1.5 text-slate-300 font-mono-num text-[11px]">{opName}</td>
                 <td className="py-1.5 text-right font-mono-num">{p.kills}</td>
-                <td className="py-1.5 text-right font-mono-num">{p.deaths}</td>
+                <td className="py-1.5 text-right font-mono-num">
+                  {isTactical && p.eliminated ? 'ELIM' : p.deaths}
+                </td>
                 <td className="py-1.5 text-right font-mono-num">{p.score}</td>
               </tr>
             );
@@ -107,11 +120,13 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/82 p-4">
-      <div className="w-full max-w-3xl rounded-lg border border-slate-700 bg-[#0f1624] p-6">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/82 p-4 anim-modal-backdrop">
+      <div className="w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-lg border border-slate-700 bg-[#0f1624] p-4 sm:p-6 anim-modal-card">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-xl font-display font-bold text-slate-100">
-            Arena Standings · {snapshot.teamScores.cobalt} – {snapshot.teamScores.crimson}
+            {isTactical
+              ? `Round ${snapshot.tactical!.roundNumber} · Rounds ${snapshot.teamScores.cobalt} – ${snapshot.teamScores.crimson}`
+              : `Arena Standings · ${snapshot.teamScores.cobalt} – ${snapshot.teamScores.crimson}`}
           </h2>
           <button
             type="button"
@@ -122,8 +137,18 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
           </button>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {renderRoster('Cobalt Team', 'text-cyan-300', cobalt)}
-          {renderRoster('Crimson Team', 'text-rose-300', crimson)}
+          {renderRoster(
+            'Cobalt Team',
+            isTactical ? (snapshot.tactical!.attackingTeam === 'cobalt' ? 'ATTACKERS' : 'DEFENDERS') : null,
+            'text-cyan-300',
+            cobalt
+          )}
+          {renderRoster(
+            'Crimson Team',
+            isTactical ? (snapshot.tactical!.attackingTeam === 'crimson' ? 'ATTACKERS' : 'DEFENDERS') : null,
+            'text-rose-300',
+            crimson
+          )}
         </div>
       </div>
     </div>
@@ -148,13 +173,16 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const won = snapshot.winner === myTeam;
   const draw = snapshot.winner === 'draw';
   const mvp = [...snapshot.players].sort((a, b) => b.score - a.score)[0];
+  const isTactical = snapshot.mode === 'tactical';
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/85 p-4">
-      <div className="w-full max-w-md rounded-lg border border-slate-700 bg-[#0f1624] p-6 space-y-5">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#070a10]/85 p-4 anim-modal-backdrop">
+      <div className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-lg border border-slate-700 bg-[#0f1624] p-5 sm:p-6 space-y-5 anim-modal-card">
         <div>
           <div className="text-xs font-mono-num uppercase tracking-wider text-slate-400">
-            Match Complete · Cobalt {snapshot.teamScores.cobalt} – {snapshot.teamScores.crimson} Crimson
+            {isTactical ? 'Tactical Breach Complete' : 'Match Complete'} · Cobalt{' '}
+            {snapshot.teamScores.cobalt} – {snapshot.teamScores.crimson} Crimson{' '}
+            {isTactical ? 'Rounds' : ''}
           </div>
           <h2
             className={`text-3xl font-display font-extrabold mt-1 ${
@@ -173,7 +201,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </div>
           </div>
           <div className="p-3 rounded bg-[#151e30] border border-slate-700/70">
-            <div className="text-[11px] uppercase text-slate-400">Tagged</div>
+            <div className="text-[11px] uppercase text-slate-400">Elims</div>
             <div className="text-2xl font-display font-bold text-slate-100 tabular-nums mt-0.5">
               {me?.deaths ?? 0}
             </div>
@@ -188,7 +216,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
         {mvp && (
           <div className="text-xs text-slate-300 border-t border-slate-800 pt-3">
-            Match MVP: <span className="font-semibold text-amber-300">{mvp.name}</span> · {mvp.kills} Tags · {mvp.score} pts
+            Match MVP: <span className="font-semibold text-amber-300">{mvp.name}</span> (
+            {OPERATORS[mvp.operatorId]?.codename ?? mvp.operatorId}) · {mvp.kills} Tags · {mvp.score} pts
           </div>
         )}
 
@@ -197,14 +226,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             type="button"
             data-start="true"
             onClick={onPlayAgain}
-            className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-md transition-colors cursor-pointer"
+            className="flex-1 py-2.5 px-4 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-[0.99] rounded-md transition-all duration-150 cursor-pointer"
           >
             Play Again
           </button>
           <button
             type="button"
             onClick={onExitTitle}
-            className="py-2.5 px-4 text-sm font-semibold text-slate-300 border border-slate-600 hover:border-slate-400 rounded-md transition-colors cursor-pointer"
+            className="py-2.5 px-4 text-sm font-semibold text-slate-300 border border-slate-600 hover:border-slate-400 active:scale-[0.99] rounded-md transition-all duration-150 cursor-pointer"
           >
             Title
           </button>

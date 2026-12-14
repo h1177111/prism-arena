@@ -3,11 +3,30 @@ import type { PickupKind, TeamId } from './types.ts';
 export const ARENA_HALF_SIZE = 42;
 export const PLAYER_RADIUS = 0.55;
 export const PLAYER_EYE_HEIGHT = 1.62;
+export const PLAYER_CROUCH_EYE_HEIGHT = 1.04;
 export const PLAYER_HEIGHT = 1.88;
+export const PLAYER_CROUCH_HEIGHT = 1.28;
 export const GRAVITY = 24;
 export const JUMP_VELOCITY = 8.8;
 export const BASE_MOVE_SPEED = 9.2;
 export const SPRINT_MULTIPLIER = 1.38;
+export const CROUCH_SPEED_MULTIPLIER = 0.66;
+export const PREP_BARRIER_ABS_X = 17;
+
+export interface ObjectiveSite {
+  id: string;
+  code: 'A' | 'B';
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+export const OBJECTIVE_SITES: ObjectiveSite[] = [
+  { id: 'site-a', code: 'A', label: 'Site A · Dais', x: 0, y: 0.7, z: 0, radius: 5.8 },
+  { id: 'site-b', code: 'B', label: 'Site B · North Deck', x: 0, y: 1.4, z: -26.5, radius: 4.8 },
+];
 
 export interface ArenaBox {
   id: string;
@@ -320,7 +339,8 @@ export function rayIntersectsPlayerHitbox(
   py: number,
   pz: number,
   maxDist: number,
-  hitRadius = 0.62
+  hitRadius = 0.62,
+  hitHeight = PLAYER_HEIGHT
 ): number | null {
   return rayIntersectsBox(
     ox,
@@ -333,7 +353,7 @@ export function rayIntersectsPlayerHitbox(
       minX: px - hitRadius,
       maxX: px + hitRadius,
       minY: py,
-      maxY: py + PLAYER_HEIGHT,
+      maxY: py + hitHeight,
       minZ: pz - hitRadius,
       maxZ: pz + hitRadius,
     },
@@ -381,3 +401,97 @@ export function computeDamageBreakdown(
     lethal: nextHp <= 0,
   };
 }
+
+export function findObjectiveSiteAt(x: number, y: number, z: number): ObjectiveSite | null {
+  for (const site of OBJECTIVE_SITES) {
+    if (Math.hypot(x - site.x, z - site.z) <= site.radius && Math.abs(y - site.y) <= 1.8) {
+      return site;
+    }
+  }
+  return null;
+}
+
+export function clampToPrepStagingZone(
+  x: number,
+  team: TeamId,
+  attackingTeam: TeamId,
+  radius = PLAYER_RADIUS
+): number {
+  if (team !== attackingTeam) return x;
+  if (attackingTeam === 'cobalt') {
+    return Math.min(x, -PREP_BARRIER_ABS_X - radius);
+  }
+  return Math.max(x, PREP_BARRIER_ABS_X + radius);
+}
+
+export function rayIntersectsSphere(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+  maxDist: number
+): number | null {
+  const fx = ox - cx;
+  const fy = oy - cy;
+  const fz = oz - cz;
+  const b = fx * dx + fy * dy + fz * dz;
+  const c = fx * fx + fy * fy + fz * fz - radius * radius;
+  const disc = b * b - c;
+  if (disc < 0) return null;
+  const sqrtD = Math.sqrt(disc);
+  const t0 = -b - sqrtD;
+  const t1 = -b + sqrtD;
+  if (t0 >= 0 && t0 <= maxDist) return t0;
+  if (t1 >= 0 && t1 <= maxDist) return t1;
+  return null;
+}
+
+export function rayIntersectsOrientedBarricade(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  bx: number,
+  by: number,
+  bz: number,
+  yaw: number,
+  maxDist: number,
+  halfWidth = 1.4,
+  height = 1.35,
+  halfDepth = 0.18
+): number | null {
+  const cos = Math.cos(-yaw);
+  const sin = Math.sin(-yaw);
+  const rx = ox - bx;
+  const rz = oz - bz;
+  const localOx = rx * cos - rz * sin;
+  const localOz = rx * sin + rz * cos;
+  const localDx = dx * cos - dz * sin;
+  const localDz = dx * sin + dz * cos;
+  return rayIntersectsBox(
+    localOx,
+    oy,
+    localOz,
+    localDx,
+    dy,
+    localDz,
+    {
+      minX: -halfWidth,
+      maxX: halfWidth,
+      minY: by,
+      maxY: by + height,
+      minZ: -halfDepth,
+      maxZ: halfDepth,
+    },
+    maxDist
+  );
+}
+

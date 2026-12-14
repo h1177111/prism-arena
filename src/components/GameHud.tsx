@@ -1,5 +1,11 @@
 import React from 'react';
-import { ARENA_BOXES, ARENA_HALF_SIZE } from '../shared/arena.ts';
+import {
+  ARENA_BOXES,
+  ARENA_HALF_SIZE,
+  OBJECTIVE_SITES,
+  PREP_BARRIER_ABS_X,
+} from '../shared/arena.ts';
+import { OPERATORS } from '../shared/operators.ts';
 import {
   WEAPONS,
   type EliminationEvent,
@@ -7,17 +13,30 @@ import {
   type WeaponId,
 } from '../shared/types.ts';
 import type { EngineHudFrame } from '../game/LaserArenaEngine.ts';
+import { TouchControls } from './TouchControls.tsx';
 
 interface GameHudProps {
   hud: EngineHudFrame;
   snapshot: MatchSnapshot | null;
   localPlayerId: string | null;
   killFeed: EliminationEvent[];
+  tacticalBanner: string | null;
   muted: boolean;
+  touchEnabled: boolean;
   onToggleMute: () => void;
+  onToggleTouch: () => void;
   onPause: () => void;
   onToggleScoreboard: () => void;
   onSelectWeapon: (weapon: WeaponId) => void;
+  onTriggerGadget: () => void;
+  onToggleCrouch: () => void;
+  onInteractChange: (active: boolean) => void;
+  onTouchMove: (right: number, forward: number, sprinting: boolean) => void;
+  onTouchLook: (dx: number, dy: number) => void;
+  onTouchFireChange: (firing: boolean) => void;
+  onTouchJumpStart: () => void;
+  onTouchJumpEnd: () => void;
+  onTouchReload: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -31,11 +50,23 @@ export const GameHud: React.FC<GameHudProps> = ({
   snapshot,
   localPlayerId,
   killFeed,
+  tacticalBanner,
   muted,
+  touchEnabled,
   onToggleMute,
+  onToggleTouch,
   onPause,
   onToggleScoreboard,
   onSelectWeapon,
+  onTriggerGadget,
+  onToggleCrouch,
+  onInteractChange,
+  onTouchMove,
+  onTouchLook,
+  onTouchFireChange,
+  onTouchJumpStart,
+  onTouchJumpEnd,
+  onTouchReload,
 }) => {
   const cobaltScore = snapshot?.teamScores.cobalt ?? 0;
   const crimsonScore = snapshot?.teamScores.crimson ?? 0;
@@ -43,35 +74,112 @@ export const GameHud: React.FC<GameHudProps> = ({
   const targetScore = snapshot?.targetScore ?? 50;
   const lowHp = hud.alive && hud.hp <= 30;
   const spec = WEAPONS[hud.weapon];
+  const opSpec = OPERATORS[hud.operatorId];
+  const isTactical = snapshot?.mode === 'tactical' && Boolean(snapshot.tactical);
+  const tac = snapshot?.tactical;
+  const nowEpoch = Date.now();
 
+  const aliveCobalt =
+    snapshot?.players.filter((p) => p.team === 'cobalt' && !p.eliminated && p.deadUntil <= nowEpoch)
+      .length ?? 0;
+  const aliveCrimson =
+    snapshot?.players.filter((p) => p.team === 'crimson' && !p.eliminated && p.deadUntil <= nowEpoch)
+      .length ?? 0;
+
+  const isAttacker = isTactical && tac ? hud.team === tac.attackingTeam : false;
   const mapSize = 136;
   const toMapCoord = (worldVal: number) =>
     ((worldVal + ARENA_HALF_SIZE) / (ARENA_HALF_SIZE * 2)) * mapSize;
 
+  const hitColor =
+    hud.hitmarkerKind === 'lethal'
+      ? '#fb7185'
+      : hud.hitmarkerKind === 'shield-break'
+        ? '#22d3ee'
+        : hud.hitmarkerKind === 'shield'
+          ? '#38bdf8'
+          : '#fbbf24';
+
+  const hitPulseRgb =
+    hud.hitmarkerKind === 'lethal'
+      ? '251, 113, 133'
+      : hud.hitmarkerKind === 'shield' || hud.hitmarkerKind === 'shield-break'
+        ? '56, 189, 248'
+        : '251, 191, 36';
+
+  const hitAnimClass =
+    hud.hitmarkerKind === 'lethal'
+      ? 'anim-hitmarker-lethal'
+      : hud.hitmarkerKind === 'shield-break'
+        ? 'anim-hitmarker-shield-break'
+        : hud.hitmarkerKind === 'shield'
+          ? 'anim-hitmarker-shield'
+          : 'anim-hitmarker-hull';
+
+  const crosshairPulse = hud.hitPulseAlpha > 0.04;
+
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
-      {/* Subtle Peripheral Damage / Critical Low-HP Vignette */}
-      {(hud.damageFlashAlpha > 0.02 || lowHp) && (
+      {/* Subtle Peripheral Hit Confirmation Color Pulse */}
+      {hud.hitPulseAlpha > 0.03 && (
         <div
           className="fixed inset-0 pointer-events-none"
           style={{
-            boxShadow: `inset 0 0 90px rgba(225, 29, 72, ${
-              Math.max(lowHp ? 0.35 : 0, hud.damageFlashAlpha * 0.65)
+            boxShadow: `inset 0 0 ${hud.hitmarkerKind === 'lethal' ? 110 : 72}px rgba(${hitPulseRgb}, ${
+              hud.hitPulseAlpha * (hud.hitmarkerKind === 'lethal' ? 0.34 : 0.16)
             })`,
           }}
         />
       )}
 
-      {/* TOP-LEFT: Corner Radar Minimap (projects real ARENA_BOXES geometry) */}
-      <div className="fixed top-4 left-4 flex flex-col gap-1.5">
+      {/* Peripheral Damage / Critical Low-HP Vignette */}
+      {(hud.damageFlashAlpha > 0.02 || lowHp) && (
         <div
-          className="relative rounded-md border border-slate-700/80 overflow-hidden"
-          style={{ width: mapSize, height: mapSize, backgroundColor: 'rgba(10, 15, 24, 0.84)' }}
+          key={hud.damagePulseSeq}
+          className={`fixed inset-0 pointer-events-none ${
+            hud.damageFlashAlpha > 0.05
+              ? 'anim-damage-pulse'
+              : lowHp
+                ? 'anim-low-hp-pulse'
+                : ''
+          }`}
+          style={{
+            boxShadow: `inset 0 0 ${Math.round(90 + hud.damageFlashAlpha * 38)}px rgba(225, 29, 72, ${
+              Math.max(lowHp ? 0.38 : 0, hud.damageFlashAlpha * 0.68)
+            })`,
+          }}
+        />
+      )}
+
+      {/* Virtual Dual-Stick & Action Buttons (Mobile / Touch Mode) */}
+      {touchEnabled && (
+        <TouchControls
+          reloading={hud.reloading}
+          gadgetCharges={hud.gadgetCharges}
+          gadgetCooldownSec={hud.gadgetCooldownSec}
+          crouching={hud.crouching}
+          hasInteractPrompt={Boolean(hud.nearPrompt)}
+          onMove={onTouchMove}
+          onLook={onTouchLook}
+          onFireChange={onTouchFireChange}
+          onJumpStart={onTouchJumpStart}
+          onJumpEnd={onTouchJumpEnd}
+          onReload={onTouchReload}
+          onGadget={onTriggerGadget}
+          onToggleCrouch={onToggleCrouch}
+          onInteractChange={onInteractChange}
+        />
+      )}
+
+      {/* TOP-LEFT: Corner Radar Minimap */}
+      <div className="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-col gap-1">
+        <div
+          className="relative w-[62px] h-[62px] sm:w-[136px] sm:h-[136px] rounded-md border border-slate-700/80 overflow-hidden"
+          style={{ backgroundColor: 'rgba(10, 15, 24, 0.86)' }}
         >
           <svg
             viewBox={`0 0 ${mapSize} ${mapSize}`}
-            width={mapSize}
-            height={mapSize}
+            className="w-full h-full block"
             aria-label="Arena Radar"
           >
             {/* Arena geometry obstacles */}
@@ -93,30 +201,106 @@ export const GameHud: React.FC<GameHudProps> = ({
               );
             })}
 
+            {/* Tactical Objective Sites & Prep Barrier */}
+            {isTactical &&
+              OBJECTIVE_SITES.map((site) => {
+                const sx = toMapCoord(site.x);
+                const sy = toMapCoord(site.z);
+                const sr = (site.radius / (ARENA_HALF_SIZE * 2)) * mapSize;
+                const isPlanted = tac?.plantedSiteId === site.id;
+                return (
+                  <g key={site.id}>
+                    <circle
+                      cx={sx}
+                      cy={sy}
+                      r={sr}
+                      fill={isPlanted ? 'rgba(244, 63, 94, 0.25)' : 'rgba(245, 158, 11, 0.12)'}
+                      stroke={isPlanted ? '#f43f5e' : site.code === 'A' ? '#f59e0b' : '#38bdf8'}
+                      strokeWidth="1.2"
+                    />
+                    <text
+                      x={sx}
+                      y={sy + 3}
+                      textAnchor="middle"
+                      fontSize="8"
+                      fontWeight="bold"
+                      fill={isPlanted ? '#fda4af' : '#f8fafc'}
+                    >
+                      {site.code}
+                    </text>
+                  </g>
+                );
+              })}
+
+            {isTactical && tac?.roundPhase === 'prep' && (
+              <line
+                x1={toMapCoord(tac.attackingTeam === 'cobalt' ? -PREP_BARRIER_ABS_X : PREP_BARRIER_ABS_X)}
+                y1={0}
+                x2={toMapCoord(tac.attackingTeam === 'cobalt' ? -PREP_BARRIER_ABS_X : PREP_BARRIER_ABS_X)}
+                y2={mapSize}
+                stroke="#f59e0b"
+                strokeWidth="1.5"
+                strokeDasharray="3,3"
+              />
+            )}
+
+            {/* Deployed Gadgets */}
+            {snapshot?.gadgets.map((g) => (
+              <rect
+                key={g.id}
+                x={toMapCoord(g.x) - 2}
+                y={toMapCoord(g.z) - 2}
+                width={4}
+                height={4}
+                fill={g.kind === 'smoke_cloud' ? '#94a3b8' : g.team === hud.team ? '#10b981' : '#f97316'}
+              />
+            ))}
+
+            {/* Sonar Pulses */}
+            {tac?.sonarPulses.map((sp) => (
+              <circle
+                key={sp.id}
+                cx={toMapCoord(sp.x)}
+                cy={toMapCoord(sp.z)}
+                r={(sp.radius / (ARENA_HALF_SIZE * 2)) * mapSize * 0.65}
+                fill="none"
+                stroke="#f59e0b"
+                strokeWidth="1"
+                opacity="0.7"
+              />
+            ))}
+
             {/* Pickups */}
             {snapshot?.pickups
               .filter((p) => p.active)
               .map((pk) => (
                 <rect
                   key={pk.id}
-                  x={toMapCoord(pk.x) - 2}
-                  y={toMapCoord(pk.z) - 2}
-                  width={4}
-                  height={4}
+                  x={toMapCoord(pk.x) - 1.5}
+                  y={toMapCoord(pk.z) - 1.5}
+                  width={3}
+                  height={3}
                   fill={pk.kind === 'overcharge' ? '#f59e0b' : '#38bdf8'}
                 />
               ))}
 
-            {/* Players */}
+            {/* Players (in Tactical, enemies appear when revealed, close, or while spectating) */}
             {snapshot?.players
-              .filter((p) => p.deadUntil <= Date.now() && p.id !== localPlayerId)
+              .filter((p) => {
+                if (p.eliminated || p.deadUntil > nowEpoch || p.id === localPlayerId) return false;
+                if (!isTactical || hud.eliminated || p.team === hud.team) return true;
+                if (p.revealedUntil > nowEpoch) return true;
+                return Math.hypot(p.x - hud.localX, p.z - hud.localZ) < 8;
+              })
               .map((p) => (
                 <circle
                   key={p.id}
                   cx={toMapCoord(p.x)}
                   cy={toMapCoord(p.z)}
-                  r={2.8}
+                  r={p.revealedUntil > nowEpoch && p.team !== hud.team ? 3.5 : 2.7}
                   fill={p.team === 'cobalt' ? '#22d3ee' : '#fb7185'}
+                  stroke={p.revealedUntil > nowEpoch && p.team !== hud.team ? '#fbbf24' : 'none'}
+                  strokeWidth="1"
                 />
               ))}
 
@@ -132,52 +316,131 @@ export const GameHud: React.FC<GameHudProps> = ({
               );
             })()}
           </svg>
+          {hud.jammed && (
+            <div className="absolute inset-0 bg-[#1a0b24]/80 flex items-center justify-center text-[9px] font-mono-num font-bold text-purple-300 text-center px-1">
+              RADAR JAMMED
+            </div>
+          )}
         </div>
-        <div className="flex items-center justify-between text-[11px] font-mono-num text-slate-300 hud-text-shadow px-0.5">
+        <div className="flex items-center justify-between text-[9px] sm:text-[11px] font-mono-num text-slate-300 hud-text-shadow px-0.5">
           <span>TAGS {hud.kills}</span>
-          <span>SCORE {hud.score}</span>
+          <span>PTS {hud.score}</span>
         </div>
       </div>
 
-      {/* TOP-CENTER: Team Score & Match Timer Cluster */}
-      <div className="fixed top-4 left-1/2 -translate-x-1/2 flex items-center gap-3 px-4 py-2 rounded-md border border-slate-700/80 bg-[#0b101b]/90">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] uppercase tracking-wider text-cyan-300 font-semibold">
-            Cobalt
-          </span>
-          <span
-            data-testid="score-cobalt"
-            className="text-2xl font-display font-bold text-cyan-400 tabular-nums leading-none"
-          >
-            {cobaltScore}
-          </span>
+      {/* TOP-CENTER: Tactical Round / Score Cluster */}
+      <div className="fixed top-2.5 sm:top-4 left-[164px] sm:left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1">
+        <div className="flex items-center gap-1 sm:gap-3 px-1.5 py-1 sm:px-4 sm:py-1.5 rounded-md border border-slate-700/80 bg-[#0b101b]/92">
+          <div className="flex items-center gap-1 sm:gap-2">
+            <span className="hidden sm:inline text-[11px] uppercase tracking-wider text-cyan-300 font-semibold">
+              Cobalt
+            </span>
+            <span
+              key={`cobalt-${cobaltScore}`}
+              data-testid="score-cobalt"
+              className="text-base sm:text-2xl font-display font-bold text-cyan-400 tabular-nums leading-none anim-score-bump"
+            >
+              {cobaltScore}
+            </span>
+          </div>
+
+          <div className="px-1.5 sm:px-3 border-x border-slate-700/80 text-center min-w-[68px] sm:min-w-[116px]">
+            {isTactical && tac ? (
+              <>
+                <div className="flex items-center justify-center gap-1 sm:gap-1.5">
+                  <span
+                    data-testid="round-label"
+                    className="text-[8px] sm:text-[10px] font-mono-num uppercase text-slate-400"
+                  >
+                    R{tac.roundNumber}
+                  </span>
+                  <span
+                    className={`text-[8px] sm:text-[10px] font-mono-num font-bold uppercase ${
+                      isAttacker ? 'text-orange-300' : 'text-cyan-300'
+                    }`}
+                  >
+                    {isAttacker ? 'ATK' : 'DEF'}
+                  </span>
+                  <span className="text-[8px] sm:text-[10px] font-mono-num uppercase text-amber-300">
+                    {tac.plantedSiteId
+                      ? 'ARMED'
+                      : tac.roundPhase === 'prep'
+                        ? 'PREP'
+                        : tac.roundPhase === 'round_end'
+                          ? 'END'
+                          : 'LIVE'}
+                  </span>
+                </div>
+                <div
+                  data-testid="round-clock"
+                  className={`text-xs sm:text-base font-mono-num font-bold leading-none mt-0.5 ${
+                    tac.plantedSiteId ? 'text-rose-400 animate-pulse' : 'text-slate-100'
+                  }`}
+                >
+                  {tac.plantedSiteId
+                    ? `DET ${formatClock(tac.detonateRemainingSec)}`
+                    : formatClock(tac.phaseTimeRemainingSec)}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-xs sm:text-base font-mono-num font-bold text-slate-100 leading-none">
+                  {formatClock(timeRemaining)}
+                </div>
+                <div className="text-[9px] sm:text-[10px] text-slate-400 font-mono-num mt-0.5">
+                  GOAL {targetScore}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 sm:gap-2">
+            <span
+              key={`crimson-${crimsonScore}`}
+              data-testid="score-crimson"
+              className="text-base sm:text-2xl font-display font-bold text-rose-400 tabular-nums leading-none anim-score-bump"
+            >
+              {crimsonScore}
+            </span>
+            <span className="hidden sm:inline text-[11px] uppercase tracking-wider text-rose-300 font-semibold">
+              Crimson
+            </span>
+          </div>
         </div>
 
-        <div className="px-3 border-x border-slate-700/80 text-center">
-          <div className="text-base font-mono-num font-bold text-slate-100 leading-none">
-            {formatClock(timeRemaining)}
+        {isTactical && (
+          <div className="flex items-center gap-2 sm:gap-3 text-[8px] sm:text-[10px] font-mono-num text-slate-300 bg-[#0b101b]/88 border border-slate-800 rounded px-2 sm:px-2.5 py-0.5 whitespace-nowrap">
+            <span className="text-cyan-300">ALIVE {aliveCobalt}</span>
+            <span className="hidden sm:inline text-slate-500">FIRST TO {targetScore}</span>
+            <span className="text-rose-300">ALIVE {aliveCrimson}</span>
           </div>
-          <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
-            GOAL {targetScore}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span
-            data-testid="score-crimson"
-            className="text-2xl font-display font-bold text-rose-400 tabular-nums leading-none"
-          >
-            {crimsonScore}
-          </span>
-          <span className="text-[11px] uppercase tracking-wider text-rose-300 font-semibold">
-            Crimson
-          </span>
-        </div>
+        )}
       </div>
 
-      {/* TOP-RIGHT: Utility Buttons + Compact Kill Feed */}
-      <div className="fixed top-4 right-4 flex flex-col items-end gap-2">
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+      {/* TOP-RIGHT: Utility Buttons + Kill Feed + Tactical Event Feed */}
+      <div className="fixed top-2.5 right-2.5 sm:top-4 sm:right-4 z-20 flex flex-col items-end gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={touchEnabled ? 'Disable Touch Controls' : 'Enable Touch Controls'}
+            title="Touch Controls"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleTouch();
+            }}
+            className={`w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-md border transition-colors cursor-pointer ${
+              touchEnabled
+                ? 'border-amber-400 bg-[#1a160c]/90 text-amber-300'
+                : 'border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="2" y="6" width="20" height="12" rx="3" />
+              <path d="M6 12h4M8 10v4M15.5 11h.01M18 13h.01" />
+            </svg>
+          </button>
+
           <button
             type="button"
             tabIndex={-1}
@@ -187,9 +450,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onToggleMute();
             }}
-            className="w-9 h-9 flex items-center justify-center rounded-md border border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
+            className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-md border border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
           >
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M11 5L6 9H2v6h4l5 4V5z" />
               {muted ? (
                 <path d="M23 9l-6 6M17 9l6 6" />
@@ -208,9 +471,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onToggleScoreboard();
             }}
-            className="w-9 h-9 flex items-center justify-center rounded-md border border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
+            className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-md border border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
           >
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
             </svg>
           </button>
@@ -224,27 +487,33 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onPause();
             }}
-            className="w-9 h-9 flex items-center justify-center rounded-md border border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
+            className="w-7 h-7 sm:w-9 sm:h-9 flex items-center justify-center rounded-md border border-slate-700/80 bg-[#0b101b]/90 text-slate-200 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
           >
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" strokeWidth="2">
               <rect x="6" y="4" width="4" height="16" />
               <rect x="14" y="4" width="4" height="16" />
             </svg>
           </button>
         </div>
 
+        {tacticalBanner && (
+          <div className="px-2.5 py-1 rounded bg-[#151d2e]/95 border border-amber-400/70 text-[10px] sm:text-xs font-semibold text-amber-200 anim-feed-in">
+            {tacticalBanner}
+          </div>
+        )}
+
         {/* Kill Feed */}
-        <div className="flex flex-col items-end gap-1 mt-1">
-          {killFeed.slice(0, 3).map((ev) => (
+        <div className="flex flex-col items-end gap-1 mt-0.5">
+          {killFeed.slice(0, 2).map((ev) => (
             <div
               key={ev.id}
-              className="px-2.5 py-1 rounded bg-[#0b101b]/85 border border-slate-800 text-xs font-medium flex items-center gap-1.5"
+              className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded bg-[#0b101b]/85 border border-slate-800 text-[10px] sm:text-xs font-medium flex items-center gap-1 sm:gap-1.5 anim-feed-in max-w-[155px] sm:max-w-none"
             >
-              <span className={ev.killerTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}>
+              <span className={`truncate ${ev.killerTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}`}>
                 {ev.killerName}
               </span>
-              <span className="text-slate-400">tagged</span>
-              <span className={ev.victimTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}>
+              <span className="text-slate-400 shrink-0">tagged</span>
+              <span className={`truncate ${ev.victimTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}`}>
                 {ev.victimName}
               </span>
             </div>
@@ -252,94 +521,306 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* CENTER CROSSHAIR + HITMARKER */}
-      <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
-        <svg viewBox="0 0 40 40" width="40" height="40">
-          {/* Outer reticle ticks */}
-          <line x1="20" y1="7" x2="20" y2="14" stroke="#f8fafc" strokeWidth="1.8" opacity="0.85" />
-          <line x1="20" y1="26" x2="20" y2="33" stroke="#f8fafc" strokeWidth="1.8" opacity="0.85" />
-          <line x1="7" y1="20" x2="14" y2="20" stroke="#f8fafc" strokeWidth="1.8" opacity="0.85" />
-          <line x1="26" y1="20" x2="33" y2="20" stroke="#f8fafc" strokeWidth="1.8" opacity="0.85" />
-          <circle cx="20" cy="20" r="1.6" fill="#fbbf24" />
+      {/* CENTER CROSSHAIR + DYNAMIC SHAKE & HITMARKER PULSE */}
+      <div
+        className="fixed left-1/2 top-1/2 z-15 pointer-events-none"
+        style={{
+          transform: `translate3d(calc(-50% + ${hud.shakeX.toFixed(2)}px), calc(-50% + ${hud.shakeY.toFixed(2)}px), 0) rotate(${hud.shakeRot.toFixed(2)}deg)`,
+        }}
+      >
+        <svg viewBox="0 0 56 56" width="56" height="56" className="overflow-visible">
+          {(() => {
+            const gapKick = hud.hitPulseAlpha * 2.2 * hud.hitmarkerIntensity;
+            const tickStroke = crosshairPulse ? hitColor : '#f8fafc';
+            const tickOpacity = crosshairPulse ? 0.95 : 0.85;
+            return (
+              <g stroke={tickStroke} strokeWidth="1.8" opacity={tickOpacity} strokeLinecap="round">
+                <line x1="28" y1={14 - gapKick} x2="28" y2={21 - gapKick * 0.4} />
+                <line x1="28" y1={35 + gapKick * 0.4} x2="28" y2={42 + gapKick} />
+                <line x1={14 - gapKick} y1="28" x2={21 - gapKick * 0.4} y2="28" />
+                <line x1={35 + gapKick * 0.4} y1="28" x2={42 + gapKick} y2="28" />
+              </g>
+            );
+          })()}
 
-          {/* Hitmarker X */}
-          {hud.hitmarkerAlpha > 0.05 && (
+          <circle
+            cx="28"
+            cy="28"
+            r={1.6 + hud.hitPulseAlpha * 1.1}
+            fill={crosshairPulse ? hitColor : '#fbbf24'}
+          />
+
+          {hud.hitmarkerSeq > 0 && hud.hitmarkerAlpha > 0.02 && (
             <g
-              stroke={hud.hitmarkerLethal ? '#fb7185' : '#fbbf24'}
-              strokeWidth="2.4"
-              opacity={hud.hitmarkerAlpha}
+              key={hud.hitmarkerSeq}
+              data-testid="hitmarker"
+              data-hit-kind={hud.hitmarkerKind}
+              className={hitAnimClass}
+              style={{ transformOrigin: '28px 28px' }}
             >
-              <line x1="11" y1="11" x2="16" y2="16" />
-              <line x1="29" y1="11" x2="24" y2="16" />
-              <line x1="11" y1="29" x2="16" y2="24" />
-              <line x1="29" y1="29" x2="24" y2="24" />
+              {(hud.hitmarkerKind === 'lethal' || hud.hitmarkerKind === 'shield-break') && (
+                <circle
+                  cx="28"
+                  cy="28"
+                  r={hud.hitmarkerKind === 'lethal' ? 16 : 13}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={hud.hitmarkerKind === 'lethal' ? 2.2 : 1.7}
+                  className="anim-hitmarker-ring"
+                  style={{ transformOrigin: '28px 28px' }}
+                />
+              )}
+
+              <g
+                stroke="currentColor"
+                strokeWidth={2.3 + hud.hitmarkerIntensity * 0.9}
+                strokeLinecap="round"
+              >
+                <line x1="17" y1="17" x2="23.5" y2="23.5" />
+                <line x1="39" y1="17" x2="32.5" y2="23.5" />
+                <line x1="17" y1="39" x2="23.5" y2="32.5" />
+                <line x1="39" y1="39" x2="32.5" y2="32.5" />
+              </g>
+
+              {hud.hitmarkerKind === 'lethal' && (
+                <g stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" opacity="0.9">
+                  <line x1="12.5" y1="12.5" x2="15.5" y2="15.5" />
+                  <line x1="43.5" y1="12.5" x2="40.5" y2="15.5" />
+                  <line x1="12.5" y1="43.5" x2="15.5" y2="40.5" />
+                  <line x1="43.5" y1="43.5" x2="40.5" y2="40.5" />
+                </g>
+              )}
             </g>
           )}
         </svg>
         {hud.reloading && (
-          <div className="text-[11px] font-mono-num text-amber-300 text-center -mt-1 hud-text-shadow">
+          <div className="text-[11px] font-mono-num text-amber-300 text-center -mt-2 hud-text-shadow">
             VENTING
           </div>
         )}
       </div>
 
-      {/* RESPAWN STATUS */}
-      {!hud.alive && (
-        <div className="fixed top-1/3 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-md border border-rose-500/60 bg-[#0b101b]/90 text-center">
-          <div className="text-xs uppercase tracking-wider text-rose-300 font-semibold">
-            Armor Depleted
-          </div>
-          <div className="text-xl font-display font-bold text-slate-100 tabular-nums">
-            Respawning in {Math.max(1, hud.respawnSec)}s
-          </div>
+      {/* OBJECTIVE CHANNELING PROGRESS & INTERACT PROMPT */}
+      {(tac?.channelState || hud.nearPrompt) && (
+        <div className="fixed bottom-[106px] sm:bottom-28 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
+          {tac?.channelState && (
+            <div
+              data-testid="channel-progress"
+              className="w-56 rounded border border-amber-400/80 bg-[#0b101b]/95 px-3 py-1.5"
+            >
+              <div className="flex items-center justify-between text-[10px] font-mono-num uppercase text-amber-200 mb-1">
+                <span>
+                  {tac.channelState.action === 'plant' ? 'Planting Charge' : 'Defusing Charge'}
+                </span>
+                <span>{Math.round(tac.channelState.progress * 100)}%</span>
+              </div>
+              <div className="h-1.5 bg-slate-800 rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-[width] duration-75"
+                  style={{ width: `${Math.round(tac.channelState.progress * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+          {hud.nearPrompt && !tac?.channelState && (
+            <div
+              data-testid="near-prompt"
+              className="px-3 py-1 rounded border border-emerald-400/70 bg-[#0b101b]/92 text-[11px] font-mono-num text-emerald-200"
+            >
+              {hud.nearPrompt}
+            </div>
+          )}
         </div>
       )}
 
-      {/* BOTTOM-LEFT: Shield & Hull Integrity Cluster */}
-      <div className="fixed bottom-4 left-4 w-64 px-3.5 py-3 rounded-md border border-slate-700/80 bg-[#0b101b]/90 space-y-2">
-        <div className="flex items-baseline justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
-            Shield
-          </span>
-          <span data-testid="hud-shield" className="text-lg font-display font-bold text-cyan-300 tabular-nums leading-none">
-            {Math.round(hud.shield)}
-          </span>
-        </div>
-        <div className="h-2 bg-slate-800 rounded-sm overflow-hidden">
-          <div
-            className="h-full bg-cyan-400 transition-[width] duration-75"
-            style={{ width: `${Math.max(0, Math.min(100, (hud.shield / hud.maxShield) * 100))}%` }}
-          />
-        </div>
-
-        <div className="flex items-baseline justify-between pt-0.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-            Integrity
-          </span>
-          <span data-testid="hud-hp" className="text-2xl font-display font-bold text-slate-100 tabular-nums leading-none">
-            {Math.round(hud.hp)}
-          </span>
-        </div>
-        <div className="h-2.5 bg-slate-800 rounded-sm overflow-hidden">
-          <div
-            className={`h-full transition-[width] duration-75 ${lowHp ? 'bg-rose-500' : 'bg-amber-400'}`}
-            style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
-          />
-        </div>
-
-        {hud.overcharged && (
-          <div className="text-[11px] font-mono-num text-amber-300 pt-0.5">
-            OVERCHARGE ACTIVE · 1.35x RATE
+      {/* ROUND END / ELIMINATED / RESPAWN BANNER */}
+      {isTactical && tac?.roundPhase === 'round_end' && tac.lastRoundOutcome ? (
+        <div
+          data-testid="round-outcome-banner"
+          className="fixed top-1/4 left-1/2 -translate-x-1/2 z-20 px-5 py-3 rounded-md border border-amber-400/80 bg-[#0b101b]/95 text-center anim-modal-card"
+        >
+          <div className="text-[11px] uppercase tracking-wider text-slate-300 font-mono-num">
+            Round {tac.lastRoundOutcome.roundNumber} Complete
           </div>
-        )}
+          <div
+            className={`text-xl sm:text-2xl font-display font-extrabold ${
+              tac.lastRoundOutcome.winnerTeam === hud.team ? 'text-cyan-300' : 'text-rose-400'
+            }`}
+          >
+            {tac.lastRoundOutcome.winnerTeam === hud.team ? 'ROUND WON' : 'ROUND LOST'}
+          </div>
+          <div className="text-xs text-slate-300 mt-0.5 capitalize">
+            {tac.lastRoundOutcome.reason.replace('_', ' ')} · Sides Swapping
+          </div>
+        </div>
+      ) : !hud.alive ? (
+        <div className="fixed top-1/3 left-1/2 -translate-x-1/2 z-20 px-4 py-2 sm:px-5 sm:py-2.5 rounded-md border border-rose-500/60 bg-[#0b101b]/92 text-center anim-modal-card">
+          <div className="text-[11px] sm:text-xs uppercase tracking-wider text-rose-300 font-semibold">
+            {hud.eliminated ? 'Operator Eliminated' : 'Armor Depleted'}
+          </div>
+          <div className="text-base sm:text-xl font-display font-bold text-slate-100 tabular-nums">
+            {hud.eliminated
+              ? 'Observing Squad · Next Round Pending'
+              : `Respawning in ${Math.max(1, hud.respawnSec)}s`}
+          </div>
+        </div>
+      ) : null}
+
+      {/* BOTTOM-LEFT: Operator Status Badges + Shield & Hull Integrity */}
+      <div className="fixed bottom-2 left-2.5 sm:bottom-4 sm:left-4 z-20 flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-1 text-[9px] sm:text-[10px] font-mono-num">
+          <span
+            data-testid="hud-operator"
+            className="px-1.5 py-0.5 rounded bg-[#0b101b]/92 border border-slate-700 text-slate-100 font-bold uppercase"
+          >
+            {opSpec.codename}
+          </span>
+          {hud.crouching && (
+            <span data-testid="hud-crouch" className="px-1.5 py-0.5 rounded bg-slate-800 border border-amber-400/70 text-amber-200">
+              CROUCH
+            </span>
+          )}
+          {hud.vestArmor && (
+            <span className="px-1.5 py-0.5 rounded bg-[#0e2236] border border-cyan-400/70 text-cyan-200">
+              VEST
+            </span>
+          )}
+          {hud.shieldActive && (
+            <span className="px-1.5 py-0.5 rounded bg-[#0e2236] border border-sky-400 text-sky-200">
+              SHD {Math.round(hud.shieldDurability)}
+            </span>
+          )}
+          {hud.cloaked && (
+            <span className="px-1.5 py-0.5 rounded bg-indigo-950 border border-indigo-400 text-indigo-200">
+              CLOAKED
+            </span>
+          )}
+          {hud.revealed && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-400 text-amber-200">
+              SPOTTED
+            </span>
+          )}
+          {hud.jammed && (
+            <span className="px-1.5 py-0.5 rounded bg-purple-950 border border-purple-400 text-purple-200">
+              JAMMED
+            </span>
+          )}
+          {hud.slowed && (
+            <span className="px-1.5 py-0.5 rounded bg-rose-950 border border-rose-400 text-rose-200">
+              SNARED
+            </span>
+          )}
+        </div>
+
+        <div
+          className={`rounded-md border bg-[#0b101b]/90 transition-colors ${
+            touchEnabled
+              ? 'w-[156px] sm:w-52 px-2.5 py-1.5 space-y-1'
+              : 'w-[156px] sm:w-64 px-2.5 py-1.5 sm:px-3.5 sm:py-3 space-y-1 sm:space-y-2'
+          } ${
+            hud.overcharged
+              ? 'border-amber-400/80 anim-overcharge-glow'
+              : lowHp
+                ? 'border-rose-500/70'
+                : 'border-slate-700/80'
+          }`}
+        >
+          <div className="flex items-baseline justify-between">
+            <span className={`font-semibold uppercase tracking-wider text-cyan-300 ${touchEnabled ? 'text-[10px]' : 'text-[10px] sm:text-[11px]'}`}>
+              Shield
+            </span>
+            <span data-testid="hud-shield" className={`font-display font-bold text-cyan-300 tabular-nums leading-none ${touchEnabled ? 'text-sm' : 'text-sm sm:text-lg'}`}>
+              {Math.round(hud.shield)}
+            </span>
+          </div>
+          <div className={`relative bg-slate-800 rounded-sm overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2'}`}>
+            <div
+              className="absolute inset-y-0 left-0 bg-cyan-200/45 transition-[width] duration-350 ease-out"
+              style={{ width: `${Math.max(0, Math.min(100, (hud.shield / hud.maxShield) * 100))}%` }}
+            />
+            <div
+              className="relative h-full bg-cyan-400 transition-[width] duration-75"
+              style={{ width: `${Math.max(0, Math.min(100, (hud.shield / hud.maxShield) * 100))}%` }}
+            />
+          </div>
+
+          <div className="flex items-baseline justify-between pt-0.5">
+            <span className={`font-semibold uppercase tracking-wider text-slate-300 ${touchEnabled ? 'text-[10px]' : 'text-[10px] sm:text-[11px]'}`}>
+              Integrity
+            </span>
+            <span
+              data-testid="hud-hp"
+              className={`font-display font-bold tabular-nums leading-none ${touchEnabled ? 'text-base' : 'text-base sm:text-2xl'} ${
+                lowHp ? 'text-rose-400 anim-low-hp-pulse' : 'text-slate-100'
+              }`}
+            >
+              {Math.round(hud.hp)}
+            </span>
+          </div>
+          <div className={`relative bg-slate-800 rounded-sm overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2.5'}`}>
+            <div
+              className="absolute inset-y-0 left-0 bg-rose-300/55 transition-[width] duration-400 ease-out"
+              style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
+            />
+            <div
+              className={`relative h-full transition-[width] duration-75 ${
+                lowHp ? 'bg-rose-500 anim-low-hp-pulse' : 'bg-amber-400'
+              }`}
+              style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
+            />
+          </div>
+
+          {hud.overcharged && (
+            <div className={`font-mono-num text-amber-300 pt-0.5 animate-pulse truncate ${touchEnabled ? 'text-[9px]' : 'text-[9px] sm:text-[11px]'}`}>
+              OVERCHARGE · 1.35x
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* BOTTOM-RIGHT: Weapon Selector & Energy Cell Cluster */}
-      <div className="fixed bottom-4 right-4 flex flex-col items-end gap-2">
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+      {/* BOTTOM-RIGHT: Operator Gadget + Weapon Selector + Energy Cell */}
+      <div
+        className={`fixed z-20 flex flex-col items-end ${
+          touchEnabled
+            ? 'bottom-2 right-2.5 sm:right-4 gap-1'
+            : 'bottom-2 right-2.5 sm:bottom-4 sm:right-4 gap-1 sm:gap-1.5'
+        }`}
+      >
+        {!touchEnabled && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-gadget"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTriggerGadget();
+            }}
+            className={`pointer-events-auto flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
+              hud.jammed
+                ? 'border-purple-500 bg-[#1c0f29]/90 text-purple-200'
+                : hud.gadgetCharges > 0 && hud.gadgetCooldownSec <= 0
+                  ? 'border-cyan-500/70 bg-[#0d1726]/92 text-slate-100 hover:border-cyan-300'
+                  : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400'
+            }`}
+          >
+            <span className="text-[10px] sm:text-xs font-semibold truncate">
+              [Q] {opSpec.gadgetName}
+            </span>
+            <span className="text-[10px] sm:text-xs font-mono-num shrink-0 text-cyan-300">
+              {hud.jammed
+                ? 'JAM'
+                : hud.gadgetCooldownSec > 0
+                  ? `${hud.gadgetCooldownSec}s`
+                  : `${hud.gadgetCharges}/${hud.maxGadgetCharges}`}
+            </span>
+          </button>
+        )}
+
+        <div className={`flex items-center pointer-events-auto ${touchEnabled ? 'gap-1' : 'gap-1 sm:gap-1.5'}`}>
           {(['pulse', 'scatter', 'rail'] as WeaponId[]).map((wid) => {
             const w = WEAPONS[wid];
             const active = hud.weapon === wid;
+            const shortName = w.name.split(' ')[0];
             return (
               <button
                 key={wid}
@@ -349,33 +830,57 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onSelectWeapon(wid);
                 }}
-                className={`px-2.5 py-1.5 rounded-md border text-left transition-colors cursor-pointer ${
+                className={`rounded-md border text-left transition-all duration-150 cursor-pointer active:scale-[0.97] ${
+                  touchEnabled ? 'px-2 py-1' : 'px-2 py-1 sm:px-2.5 sm:py-1.5'
+                } ${
                   active
-                    ? 'border-amber-400 bg-[#172033] text-slate-100'
-                    : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400 hover:text-slate-200'
+                    ? 'border-amber-400 bg-[#172033] text-slate-100 -translate-y-0.5'
+                    : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400 hover:text-slate-200 hover:border-slate-500'
                 }`}
               >
-                <div className="text-[11px] font-semibold whitespace-nowrap">
-                  [{w.keyHint}] {w.name}
+                <div className={`font-semibold whitespace-nowrap ${touchEnabled ? 'text-[10px]' : 'text-[10px] sm:text-[11px]'}`}>
+                  {touchEnabled ? (
+                    <span>{shortName}</span>
+                  ) : (
+                    <>
+                      <span className="hidden sm:inline">[{w.keyHint}] {w.name}</span>
+                      <span className="sm:hidden">{shortName}</span>
+                    </>
+                  )}
                 </div>
-                <div className="text-[10px] text-slate-400 whitespace-nowrap">{w.role}</div>
+                {!touchEnabled && (
+                  <div className="hidden sm:block text-[10px] text-slate-400 whitespace-nowrap">{w.role}</div>
+                )}
               </button>
             );
           })}
         </div>
 
-        <div className="w-60 px-3.5 py-2.5 rounded-md border border-slate-700/80 bg-[#0b101b]/90">
-          <div className="flex items-baseline justify-between mb-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-              {spec.name} · [R] Vent
+        <div
+          className={`rounded-md border border-slate-700/80 bg-[#0b101b]/90 ${
+            touchEnabled ? 'w-[196px] sm:w-52 px-2.5 py-1.5' : 'w-[196px] sm:w-72 px-2.5 py-1.5 sm:px-3.5 sm:py-2.5'
+          }`}
+        >
+          <div className={`flex items-baseline justify-between gap-2 ${touchEnabled ? 'mb-1' : 'mb-1 sm:mb-1.5'}`}>
+            <span className={`font-semibold uppercase tracking-wider text-slate-300 truncate ${touchEnabled ? 'text-[10px]' : 'text-[10px] sm:text-[11px]'}`}>
+              {touchEnabled ? (
+                <span>{spec.name.split(' ')[0]}</span>
+              ) : (
+                <>
+                  <span className="hidden sm:inline">{spec.name} · [R] Vent</span>
+                  <span className="sm:hidden">{spec.name.split(' ')[0]}</span>
+                </>
+              )}
             </span>
-            <span data-testid="hud-energy" className="text-xl font-display font-bold text-amber-300 tabular-nums leading-none">
+            <span data-testid="hud-energy" className={`font-display font-bold text-amber-300 tabular-nums leading-none shrink-0 ${touchEnabled ? 'text-sm' : 'text-sm sm:text-xl'}`}>
               {Math.round(hud.energy)}/{spec.maxEnergy}
             </span>
           </div>
-          <div className="h-2 bg-slate-800 rounded-sm overflow-hidden">
+          <div className={`bg-slate-800 rounded-sm overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2'}`}>
             <div
-              className="h-full bg-amber-400 transition-[width] duration-75"
+              className={`h-full transition-[width] duration-75 ${
+                hud.reloading ? 'bg-amber-200 animate-pulse' : 'bg-amber-400'
+              }`}
               style={{ width: `${Math.max(0, Math.min(100, (hud.energy / spec.maxEnergy) * 100))}%` }}
             />
           </div>
