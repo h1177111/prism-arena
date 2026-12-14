@@ -27,6 +27,7 @@ import {
   buildBlasterViewModel,
   buildCombatantRig,
   buildPickupRig,
+  setDetailedModelsEnabled,
   type BlasterViewModel,
   type CombatantRig,
 } from './models.ts';
@@ -209,6 +210,9 @@ export class LaserArenaEngine {
       gl.getExtension('WEBGL_lose_context')?.loseContext();
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
+
+    // Keep the cheap procedural path on software GL; GLB assets stay unused.
+    setDetailedModelsEnabled(!this.isSoftwareGl);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,

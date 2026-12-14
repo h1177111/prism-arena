@@ -1,11 +1,108 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ARENA_BOXES, ARENA_HALF_SIZE, ARENA_RAMPS } from '../shared/arena.ts';
+import type { ArenaBox } from '../shared/arena.ts';
 import type { BotArchetype, PickupKind, TeamId } from '../shared/types.ts';
 
 export const TEAM_COLORS: Record<TeamId, { hex: number; css: string; emissive: number }> = {
   cobalt: { hex: 0x0ea5e9, css: '#22d3ee', emissive: 0x06b6d4 },
   crimson: { hex: 0xe11d48, css: '#fb7185', emissive: 0xf43f5e },
 };
+
+const MODEL_FILES = {
+  striker: 'player_striker.glb',
+  marksman: 'player_marksman.glb',
+  bastion: 'player_bastion.glb',
+  blaster: 'blaster_viewmodel.glb',
+  spire: 'center_spire.glb',
+  cover: 'cover_module.glb',
+} as const;
+
+/** Parsed GLB scenes, cached so every file is fetched/decoded exactly once. */
+const modelCache = new Map<string, Promise<THREE.Group | null>>();
+let detailedModelsEnabled = true;
+
+/**
+ * The software-WebGL path (SwiftShader/llvmpipe) keeps the cheap procedural
+ * geometry and never fetches the GLB assets.
+ */
+export function setDetailedModelsEnabled(enabled: boolean): void {
+  detailedModelsEnabled = enabled;
+}
+
+function loadModel(file: string): Promise<THREE.Group | null> {
+  if (!detailedModelsEnabled) return Promise.resolve(null);
+  const cached = modelCache.get(file);
+  if (cached) return cached;
+
+  const base = import.meta.env.BASE_URL || '/';
+  const request = new GLTFLoader()
+    .loadAsync(`${base}models/${file}`)
+    .then((gltf) => gltf.scene)
+    .catch((error: unknown) => {
+      console.warn(`[models] could not load ${file}; keeping procedural fallback`, error);
+      return null;
+    });
+  modelCache.set(file, request);
+  return request;
+}
+
+interface ModelMaterialSlots {
+  armor: THREE.MeshStandardMaterial | null;
+  optic: THREE.MeshStandardMaterial | null;
+}
+
+/**
+ * Clones every material of a model instance so per-player hit flashes and
+ * team tints never leak across shared GLB assets.
+ */
+function cloneInstanceMaterials(instance: THREE.Object3D, team?: TeamId): ModelMaterialSlots {
+  const cache = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+  const slots: ModelMaterialSlots = { armor: null, optic: null };
+
+  instance.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+
+    const swap = (material: THREE.Material): THREE.Material => {
+      if (!(material instanceof THREE.MeshStandardMaterial)) return material;
+      const cached = cache.get(material);
+      if (cached) return cached;
+
+      const clone = material.clone();
+      clone.name = material.name;
+      cache.set(material, clone);
+
+      if (team && clone.name === 'Mat_TeamOptic') {
+        const palette = TEAM_COLORS[team];
+        clone.color.setHex(palette.hex);
+        clone.emissive.setHex(palette.emissive);
+        clone.emissiveIntensity = 1.25;
+      }
+
+      if (clone.name === 'Mat_ArmorPrimary') slots.armor = clone;
+      if (clone.name === 'Mat_TeamOptic') slots.optic = clone;
+      return clone;
+    };
+
+    mesh.material = Array.isArray(mesh.material)
+      ? mesh.material.map((material) => swap(material))
+      : swap(mesh.material);
+  });
+
+  return slots;
+}
+
+function markModelShadows(instance: THREE.Object3D): void {
+  instance.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+  });
+}
 
 function createArenaFloorTextures(maxAnisotropy: number): {
   map: THREE.CanvasTexture;
@@ -137,6 +234,8 @@ export interface ArenaBuildResult {
 export function buildArenaScene(scene: THREE.Scene, maxAnisotropy: number): ArenaBuildResult {
   const disposables: Array<{ dispose: () => void }> = [];
   const wallMeshes: THREE.Object3D[] = [];
+  const coverSlots: Array<{ group: THREE.Group; box: ArenaBox }> = [];
+  let disposed = false;
 
   const floorTex = createArenaFloorTextures(maxAnisotropy);
   const panelTex = createCarbonPanelTexture(maxAnisotropy);
@@ -294,6 +393,10 @@ export function buildArenaScene(scene: THREE.Scene, maxAnisotropy: number): Aren
       disposables.push(bandGeo);
     }
 
+    if (box.kind === 'cover' || box.kind === 'pillar' || box.kind === 'base_arch') {
+      coverSlots.push({ group, box });
+    }
+
     scene.add(group);
   }
 
@@ -386,23 +489,140 @@ export function buildArenaScene(scene: THREE.Scene, maxAnisotropy: number): Aren
   scene.add(prismCore);
   disposables.push(outerOctGeo, outerOctMat, ringGeo, ringMat);
 
+  // Asynchronously upgrade the procedural arena with Blender-authored shells.
+  // The procedural build above stays as the instant/synchronous fallback.
+  void mountArenaLandmarks(scene, prismCore, coverSlots, () => disposed);
+
   return {
     prismCore,
     wallMeshes,
     dispose: () => {
+      disposed = true;
       for (const d of disposables) d.dispose();
     },
   };
 }
 
+/**
+ * Mounts center_spire.glb + cover_module.glb onto the procedural arena once the
+ * assets resolve. Cover shells are unit cubes scaled to the exact ARENA_BOXES
+ * bounds, so they can never desync from server-authoritative collision.
+ */
+async function mountArenaLandmarks(
+  scene: THREE.Scene,
+  prismCore: THREE.Group,
+  coverSlots: Array<{ group: THREE.Group; box: ArenaBox }>,
+  isDisposed: () => boolean
+): Promise<void> {
+  const [spire, cover] = await Promise.all([
+    loadModel(MODEL_FILES.spire),
+    loadModel(MODEL_FILES.cover),
+  ]);
+  if (isDisposed()) return;
+
+  if (spire) {
+    const base = spire.getObjectByName('SpireBase');
+    if (base) {
+      const baseInstance = base.clone(true);
+      markModelShadows(baseInstance);
+      // Sits on the central dais deck (top at y = 0.7).
+      baseInstance.position.set(0, 0.7, 0);
+      scene.add(baseInstance);
+    }
+
+    const crystal = spire.getObjectByName('SpireCrystal');
+    if (crystal) {
+      const crystalInstance = crystal.clone(true);
+      markModelShadows(crystalInstance);
+      // Clears the static capital while prismCore bobs at y = 5.2 +- 0.28.
+      crystalInstance.position.set(0, 1.6, 0);
+      // Keep the engine's spin/bob group as the parent of the ornament.
+      for (const child of [...prismCore.children]) prismCore.remove(child);
+      prismCore.add(crystalInstance);
+    }
+
+    const arch = spire.getObjectByName('StadiumArch');
+    if (arch) {
+      const placements: Array<[number, number, number]> = [
+        [0, -24, 0],
+        [0, 24, 0],
+        [-24, 0, Math.PI / 2],
+        [24, 0, Math.PI / 2],
+      ];
+      for (const [x, z, ry] of placements) {
+        const archInstance = arch.clone(true);
+        markModelShadows(archInstance);
+        archInstance.position.set(x, 9.2, z);
+        archInstance.rotation.y = ry;
+        scene.add(archInstance);
+      }
+    }
+  }
+
+  if (cover) {
+    for (const slot of coverSlots) {
+      const { box, group } = slot;
+      const instance = cover.clone(true);
+      const tint =
+        box.team === 'cobalt'
+          ? TEAM_COLORS.cobalt.hex
+          : box.team === 'crimson'
+          ? TEAM_COLORS.crimson.hex
+          : 0xf59e0b;
+      tintCoverModules(instance, tint);
+
+      const w = Math.max(0.05, box.maxX - box.minX);
+      const h = Math.max(0.05, box.maxY - box.minY);
+      const d = Math.max(0.05, box.maxZ - box.minZ);
+      instance.scale.set(w, h, d);
+      // Unit shell pivots at bottom-center; the group pivots at the box center.
+      instance.position.set(0, -h / 2, 0);
+      group.add(instance);
+      for (const child of group.children) {
+        if (child !== instance) child.visible = false;
+      }
+    }
+  }
+}
+
+function tintCoverModules(instance: THREE.Object3D, color: number): void {
+  const cache = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+  instance.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+
+    const swap = (material: THREE.Material): THREE.Material => {
+      if (!(material instanceof THREE.MeshStandardMaterial)) return material;
+      const cached = cache.get(material);
+      if (cached) return cached;
+      const clone = material.clone();
+      clone.name = material.name;
+      if (clone.name === 'Mat_ModuleTrim') {
+        clone.color.setHex(color);
+        clone.emissive.setHex(color);
+        clone.emissiveIntensity = 1.1;
+      }
+      cache.set(material, clone);
+      return clone;
+    };
+
+    mesh.material = Array.isArray(mesh.material)
+      ? mesh.material.map((material) => swap(material))
+      : swap(mesh.material);
+  });
+}
+
 export interface CombatantRig {
   root: THREE.Group;
-  legL: THREE.Mesh;
-  legR: THREE.Mesh;
-  torso: THREE.Group;
+  legL: THREE.Object3D;
+  legR: THREE.Object3D;
+  torso: THREE.Object3D;
   windupOrb: THREE.Mesh;
   hitFlashMaterials: THREE.MeshStandardMaterial[];
   shieldRing: THREE.Mesh;
+  fallbackBody: THREE.Group;
 }
 
 const sharedShadowTex = typeof document !== 'undefined' ? createContactShadowTexture() : null;
@@ -460,22 +680,27 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   });
   hitFlashMaterials.push(armorMat, opticMat);
 
+  // Everything procedural lives in one group so the GLB can replace it.
+  const fallbackBody = new THREE.Group();
+  fallbackBody.name = 'ProceduralBody';
+  root.add(fallbackBody);
+
   // Legs (articulated around hip height y=0.72)
   const legGeo = new THREE.BoxGeometry(0.22, 0.72, 0.24);
   const legL = new THREE.Mesh(legGeo, armorMat);
   legL.position.set(-0.18, 0.36, 0);
   legL.castShadow = true;
-  root.add(legL);
+  fallbackBody.add(legL);
 
   const legR = new THREE.Mesh(legGeo, armorMat);
   legR.position.set(0.18, 0.36, 0);
   legR.castShadow = true;
-  root.add(legR);
+  fallbackBody.add(legR);
 
   // Torso Assembly
   const torso = new THREE.Group();
   torso.position.set(0, 1.12, 0);
-  root.add(torso);
+  fallbackBody.add(torso);
 
   const chestWidth = archetype === 'bastion' ? 0.68 : 0.56;
   const chestGeo = new THREE.BoxGeometry(chestWidth, 0.62, 0.34);
@@ -544,11 +769,11 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     opacity: 0.9,
   });
   const windupOrb = new THREE.Mesh(orbGeo, orbMat);
-  windupOrb.position.set(chestWidth / 2 + 0.12, 0.06, -barrelLen - 0.05);
+  windupOrb.position.set(chestWidth / 2 + 0.12, 1.18, -barrelLen - 0.05);
   windupOrb.visible = false;
-  torso.add(windupOrb);
+  root.add(windupOrb);
 
-  return {
+  const rig: CombatantRig = {
     root,
     legL,
     legR,
@@ -556,7 +781,46 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     windupOrb,
     hitFlashMaterials,
     shieldRing,
+    fallbackBody,
   };
+
+  void upgradeCombatantRig(rig, team, archetype);
+  return rig;
+}
+
+/**
+ * Swaps the procedural body for the Blender-authored GLB once it resolves.
+ * Leg pivots (LegL/LegR, hip at y = 0.72) and Torso stay named so
+ * LaserArenaEngine's walk-cycle and hit-flash code keep working untouched.
+ */
+async function upgradeCombatantRig(
+  rig: CombatantRig,
+  team: TeamId,
+  archetype: BotArchetype
+): Promise<void> {
+  const source = await loadModel(MODEL_FILES[archetype]);
+  if (!source) return;
+
+  const instance = source.clone(true);
+  const slots = cloneInstanceMaterials(instance, team);
+
+  const legL = instance.getObjectByName('LegL');
+  const legR = instance.getObjectByName('LegR');
+  const torso = instance.getObjectByName('Torso');
+  if (!legL || !legR || !torso) {
+    console.warn(`[models] ${MODEL_FILES[archetype]} is missing LegL/LegR/Torso`);
+    return;
+  }
+
+  rig.root.add(instance);
+  rig.root.remove(rig.fallbackBody);
+  rig.legL = legL;
+  rig.legR = legR;
+  rig.torso = torso;
+
+  const armorMat = slots.armor ?? rig.hitFlashMaterials[0];
+  const opticMat = slots.optic ?? rig.hitFlashMaterials[1];
+  rig.hitFlashMaterials.splice(0, rig.hitFlashMaterials.length, armorMat, opticMat);
 }
 
 export interface BlasterViewModel {
@@ -625,7 +889,38 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
   // Position viewmodel comfortably in lower-right FPS frame
   root.position.set(0.28, -0.24, -0.45);
 
+  // Keep the procedural gun as the instant fallback, then swap in the GLB.
+  const fallbackBody = new THREE.Group();
+  fallbackBody.name = 'ProceduralViewmodel';
+  for (const child of [...root.children]) {
+    if (child !== muzzlePoint) fallbackBody.add(child);
+  }
+  root.add(fallbackBody);
+
+  void upgradeBlasterViewModel(root, muzzlePoint, team, fallbackBody);
+
   return { root, muzzlePoint, coreMat };
+}
+
+async function upgradeBlasterViewModel(
+  root: THREE.Group,
+  muzzlePoint: THREE.Object3D,
+  team: TeamId,
+  fallbackBody: THREE.Group
+): Promise<void> {
+  const source = await loadModel(MODEL_FILES.blaster);
+  if (!source) return;
+
+  const instance = source.clone(true);
+  cloneInstanceMaterials(instance, team);
+
+  // Preserve the muzzlePoint identity the engine already captured; the GLB's
+  // own MuzzlePoint node only donates its local transform.
+  const glbMuzzle = instance.getObjectByName('MuzzlePoint');
+  if (glbMuzzle) muzzlePoint.position.copy(glbMuzzle.position);
+
+  root.add(instance);
+  root.remove(fallbackBody);
 }
 
 export function buildPickupRig(kind: PickupKind): THREE.Group {
