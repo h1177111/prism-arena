@@ -5,7 +5,11 @@ interface TouchControlsProps {
   reloading: boolean;
   gadgetCharges: number;
   gadgetCooldownSec: number;
+  breachCharges: number;
+  breachCooldownSec: number;
   crouching: boolean;
+  lean: number;
+  rappelling: boolean;
   hasInteractPrompt: boolean;
   onMove: (right: number, forward: number, sprinting: boolean) => void;
   onLook: (dx: number, dy: number) => void;
@@ -14,7 +18,9 @@ interface TouchControlsProps {
   onJumpEnd: () => void;
   onReload: () => void;
   onGadget: () => void;
+  onBreachCharge: () => void;
   onToggleCrouch: () => void;
+  onLeanChange: (dir: -1 | 0 | 1) => void;
   onInteractChange: (active: boolean) => void;
 }
 
@@ -41,7 +47,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   reloading,
   gadgetCharges,
   gadgetCooldownSec,
+  breachCharges,
+  breachCooldownSec,
   crouching,
+  lean,
+  rappelling,
   hasInteractPrompt,
   onMove,
   onLook,
@@ -50,7 +60,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onJumpEnd,
   onReload,
   onGadget,
+  onBreachCharge,
   onToggleCrouch,
+  onLeanChange,
   onInteractChange,
 }) => {
   const [stick, setStick] = useState<ActiveStick | null>(null);
@@ -237,10 +249,22 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     onGadget();
   };
 
+  const handleBreachDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onBreachCharge();
+  };
+
   const handleCrouchDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
     onToggleCrouch();
+  };
+
+  const handlePeekDown = (dir: -1 | 1) => (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onLeanChange(dir);
   };
 
   return (
@@ -315,6 +339,36 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       <button
         type="button"
         tabIndex={-1}
+        aria-label="Peek Left"
+        data-testid="touch-peek-left"
+        onPointerDown={handlePeekDown(-1)}
+        className={`fixed z-20 right-[74px] bottom-[274px] sm:right-[86px] w-11 h-9 rounded-full border flex items-center justify-center text-[9px] font-display font-bold tracking-wider pointer-events-auto touch-none active:scale-95 transition-colors ${
+          lean < -0.2
+            ? 'border-cyan-300 bg-cyan-500/35 text-cyan-100'
+            : 'border-slate-500/75 bg-[#0b101b]/78 text-slate-200'
+        }`}
+      >
+        PK-L
+      </button>
+
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Peek Right"
+        data-testid="touch-peek-right"
+        onPointerDown={handlePeekDown(1)}
+        className={`fixed z-20 right-4 bottom-[294px] sm:right-6 w-11 h-9 rounded-full border flex items-center justify-center text-[9px] font-display font-bold tracking-wider pointer-events-auto touch-none active:scale-95 transition-colors ${
+          lean > 0.2
+            ? 'border-amber-300 bg-amber-500/35 text-amber-100'
+            : 'border-slate-500/75 bg-[#0b101b]/78 text-slate-200'
+        }`}
+      >
+        PK-R
+      </button>
+
+      <button
+        type="button"
+        tabIndex={-1}
         aria-label="Use Gadget"
         onPointerDown={handleGadgetDown}
         className={`fixed z-20 right-4 bottom-[236px] sm:right-6 w-12 h-12 rounded-full border-2 flex flex-col items-center justify-center text-[9px] font-display font-bold tracking-wider pointer-events-auto touch-none active:scale-95 transition-colors ${
@@ -326,6 +380,23 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         <span>TECH</span>
         <span className="text-[8px] font-mono-num leading-none">
           {gadgetCooldownSec > 0 ? `${gadgetCooldownSec}s` : `${gadgetCharges}`}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Breach Charge"
+        onPointerDown={handleBreachDown}
+        className={`fixed z-20 right-[74px] bottom-[220px] sm:right-[86px] w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center text-[8px] font-display font-bold tracking-wider pointer-events-auto touch-none active:scale-95 transition-colors ${
+          breachCharges > 0 && breachCooldownSec <= 0
+            ? 'border-orange-400/85 bg-[#1f130a]/85 text-orange-200'
+            : 'border-slate-600/75 bg-[#0b101b]/75 text-slate-400'
+        }`}
+      >
+        <span>BRCH</span>
+        <span className="text-[8px] font-mono-num leading-none">
+          {breachCooldownSec > 0 ? `${breachCooldownSec}s` : `${breachCharges}`}
         </span>
       </button>
 
@@ -360,19 +431,19 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       <button
         type="button"
         tabIndex={-1}
-        aria-label="Objective Action"
+        aria-label="Objective Action or Rappel"
         onPointerDown={handleInteractDown}
         onPointerUp={handleInteractUp}
         onPointerCancel={handleInteractUp}
         className={`fixed z-20 right-[152px] bottom-[106px] sm:right-[166px] w-11 h-11 rounded-full border-2 flex items-center justify-center text-[9px] font-display font-bold tracking-wider pointer-events-auto touch-none transition-transform ${
-          interactActive
+          interactActive || rappelling
             ? 'scale-95 border-emerald-300 bg-emerald-400/35 text-emerald-100'
             : hasInteractPrompt
               ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
               : 'border-slate-600/75 bg-[#0b101b]/75 text-slate-300'
         }`}
       >
-        ACT
+        {rappelling ? 'DROP' : 'ACT'}
       </button>
 
       <button

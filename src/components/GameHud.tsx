@@ -1,10 +1,6 @@
 import React from 'react';
-import {
-  ARENA_BOXES,
-  ARENA_HALF_SIZE,
-  OBJECTIVE_SITES,
-  PREP_BARRIER_ABS_X,
-} from '../shared/arena.ts';
+import { ARENA_HALF_SIZE } from '../shared/arena.ts';
+import { getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS } from '../shared/operators.ts';
 import {
   WEAPONS,
@@ -29,7 +25,9 @@ interface GameHudProps {
   onToggleScoreboard: () => void;
   onSelectWeapon: (weapon: WeaponId) => void;
   onTriggerGadget: () => void;
+  onTriggerBreachCharge: () => void;
   onToggleCrouch: () => void;
+  onLeanChange: (dir: -1 | 0 | 1) => void;
   onInteractChange: (active: boolean) => void;
   onTouchMove: (right: number, forward: number, sprinting: boolean) => void;
   onTouchLook: (dx: number, dy: number) => void;
@@ -59,7 +57,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleScoreboard,
   onSelectWeapon,
   onTriggerGadget,
+  onTriggerBreachCharge,
   onToggleCrouch,
+  onLeanChange,
   onInteractChange,
   onTouchMove,
   onTouchLook,
@@ -78,6 +78,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isTactical = snapshot?.mode === 'tactical' && Boolean(snapshot.tactical);
   const tac = snapshot?.tactical;
   const nowEpoch = Date.now();
+  const mapDef = getMapDefinition(snapshot?.mapId ?? hud.mapId);
+  const brokenSet = new Set(
+    (snapshot?.destructibles ?? []).filter((d) => d.broken).map((d) => d.id)
+  );
 
   const aliveCobalt =
     snapshot?.players.filter((p) => p.team === 'cobalt' && !p.eliminated && p.deadUntil <= nowEpoch)
@@ -157,7 +161,11 @@ export const GameHud: React.FC<GameHudProps> = ({
           reloading={hud.reloading}
           gadgetCharges={hud.gadgetCharges}
           gadgetCooldownSec={hud.gadgetCooldownSec}
+          breachCharges={hud.breachCharges}
+          breachCooldownSec={hud.breachCooldownSec}
           crouching={hud.crouching}
+          lean={hud.leanTarget}
+          rappelling={hud.rappelling}
           hasInteractPrompt={Boolean(hud.nearPrompt)}
           onMove={onTouchMove}
           onLook={onTouchLook}
@@ -166,7 +174,9 @@ export const GameHud: React.FC<GameHudProps> = ({
           onJumpEnd={onTouchJumpEnd}
           onReload={onTouchReload}
           onGadget={onTriggerGadget}
+          onBreachCharge={onTriggerBreachCharge}
           onToggleCrouch={onToggleCrouch}
+          onLeanChange={onLeanChange}
           onInteractChange={onInteractChange}
         />
       )}
@@ -182,28 +192,45 @@ export const GameHud: React.FC<GameHudProps> = ({
             className="w-full h-full block"
             aria-label="Arena Radar"
           >
-            {/* Arena geometry obstacles */}
-            {ARENA_BOXES.filter((b) => b.kind !== 'wall').map((box) => {
-              const x = toMapCoord(box.minX);
-              const y = toMapCoord(box.minZ);
-              const w = Math.max(2, toMapCoord(box.maxX) - x);
-              const h = Math.max(2, toMapCoord(box.maxZ) - y);
-              return (
-                <rect
-                  key={box.id}
-                  x={x}
-                  y={y}
-                  width={w}
-                  height={h}
-                  fill={box.kind === 'platform' ? '#1e293b' : '#334155'}
-                  opacity={box.kind === 'platform' ? 0.65 : 0.9}
-                />
-              );
-            })}
+            {/* Dynamic map blueprint geometry & intact destructibles */}
+            {mapDef.boxes
+              .filter(
+                (b) =>
+                  !b.id.startsWith('wall-') &&
+                  b.kind !== 'floor_slab' &&
+                  !brokenSet.has(b.id)
+              )
+              .map((box) => {
+                const x = toMapCoord(box.minX);
+                const y = toMapCoord(box.minZ);
+                const w = Math.max(1.8, toMapCoord(box.maxX) - x);
+                const h = Math.max(1.8, toMapCoord(box.maxZ) - y);
+                const fill =
+                  box.kind === 'soft_wall'
+                    ? '#f59e0b'
+                    : box.kind === 'glass'
+                      ? '#38bdf8'
+                      : box.kind === 'platform'
+                        ? '#1e293b'
+                        : box.kind === 'wall'
+                          ? '#64748b'
+                          : '#334155';
+                return (
+                  <rect
+                    key={box.id}
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    fill={fill}
+                    opacity={box.kind === 'platform' ? 0.55 : 0.88}
+                  />
+                );
+              })}
 
             {/* Tactical Objective Sites & Prep Barrier */}
             {isTactical &&
-              OBJECTIVE_SITES.map((site) => {
+              mapDef.objectiveSites.map((site) => {
                 const sx = toMapCoord(site.x);
                 const sy = toMapCoord(site.z);
                 const sr = (site.radius / (ARENA_HALF_SIZE * 2)) * mapSize;
@@ -232,17 +259,34 @@ export const GameHud: React.FC<GameHudProps> = ({
                 );
               })}
 
-            {isTactical && tac?.roundPhase === 'prep' && (
-              <line
-                x1={toMapCoord(tac.attackingTeam === 'cobalt' ? -PREP_BARRIER_ABS_X : PREP_BARRIER_ABS_X)}
-                y1={0}
-                x2={toMapCoord(tac.attackingTeam === 'cobalt' ? -PREP_BARRIER_ABS_X : PREP_BARRIER_ABS_X)}
-                y2={mapSize}
-                stroke="#f59e0b"
-                strokeWidth="1.5"
-                strokeDasharray="3,3"
-              />
-            )}
+            {isTactical &&
+              tac?.roundPhase === 'prep' &&
+              (mapDef.id === 'labyrinth' ? (
+                <line
+                  x1={toMapCoord(
+                    tac.attackingTeam === 'cobalt' ? -mapDef.prepBarrierAbsX : mapDef.prepBarrierAbsX
+                  )}
+                  y1={0}
+                  x2={toMapCoord(
+                    tac.attackingTeam === 'cobalt' ? -mapDef.prepBarrierAbsX : mapDef.prepBarrierAbsX
+                  )}
+                  y2={mapSize}
+                  stroke="#f59e0b"
+                  strokeWidth="1.5"
+                  strokeDasharray="3,3"
+                />
+              ) : (
+                <rect
+                  x={toMapCoord(-mapDef.prepBarrierAbsX)}
+                  y={toMapCoord(-(mapDef.prepBarrierAbsX - 2))}
+                  width={toMapCoord(mapDef.prepBarrierAbsX) - toMapCoord(-mapDef.prepBarrierAbsX)}
+                  height={toMapCoord(mapDef.prepBarrierAbsX - 2) - toMapCoord(-(mapDef.prepBarrierAbsX - 2))}
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth="1.5"
+                  strokeDasharray="3,3"
+                />
+              ))}
 
             {/* Deployed Gadgets */}
             {snapshot?.gadgets.map((g) => (
@@ -680,6 +724,23 @@ export const GameHud: React.FC<GameHudProps> = ({
               CROUCH
             </span>
           )}
+          {hud.leanTarget !== 0 && (
+            <span
+              data-testid="hud-peek-badge"
+              className={`px-1.5 py-0.5 rounded border ${
+                hud.leanTarget < 0
+                  ? 'bg-cyan-950 border-cyan-400/80 text-cyan-200'
+                  : 'bg-amber-950 border-amber-400/80 text-amber-200'
+              }`}
+            >
+              {hud.leanTarget < 0 ? 'PEEK LEFT' : 'PEEK RIGHT'}
+            </span>
+          )}
+          {hud.rappelling && (
+            <span data-testid="hud-rappel" className="px-1.5 py-0.5 rounded bg-[#18261a] border border-emerald-400/80 text-emerald-200">
+              RAPPEL
+            </span>
+          )}
           {hud.vestArmor && (
             <span className="px-1.5 py-0.5 rounded bg-[#0e2236] border border-cyan-400/70 text-cyan-200">
               VEST
@@ -787,33 +848,100 @@ export const GameHud: React.FC<GameHudProps> = ({
         }`}
       >
         {!touchEnabled && (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="hud-gadget"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onTriggerGadget();
-            }}
-            className={`pointer-events-auto flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
-              hud.jammed
-                ? 'border-purple-500 bg-[#1c0f29]/90 text-purple-200'
-                : hud.gadgetCharges > 0 && hud.gadgetCooldownSec <= 0
-                  ? 'border-cyan-500/70 bg-[#0d1726]/92 text-slate-100 hover:border-cyan-300'
+          <div className="flex flex-col gap-1 items-end pointer-events-auto">
+            <div
+              data-testid="hud-peek"
+              className="flex items-center justify-between gap-1.5 rounded-md border border-slate-700/80 bg-[#0b101b]/90 px-2 py-1 w-[196px] sm:w-72"
+            >
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-peek-left"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onLeanChange(-1);
+                }}
+                className={`px-2 py-0.5 rounded border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
+                  hud.leanTarget < 0
+                    ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
+                    : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                [Q] ◀
+              </button>
+              <span className="text-[10px] sm:text-[11px] font-mono-num uppercase tracking-wider text-slate-300">
+                {hud.leanTarget < 0 ? 'PEEK LEFT' : hud.leanTarget > 0 ? 'PEEK RIGHT' : 'PEEK'}
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-peek-right"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onLeanChange(1);
+                }}
+                className={`px-2 py-0.5 rounded border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
+                  hud.leanTarget > 0
+                    ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                    : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                ▶ [E]
+              </button>
+            </div>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-breach-charge"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTriggerBreachCharge();
+              }}
+              className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
+                hud.breachCharges > 0 && hud.breachCooldownSec <= 0
+                  ? 'border-orange-400/75 bg-[#1a130c]/92 text-orange-100 hover:border-orange-300'
                   : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400'
-            }`}
-          >
-            <span className="text-[10px] sm:text-xs font-semibold truncate">
-              [Q] {opSpec.gadgetName}
-            </span>
-            <span className="text-[10px] sm:text-xs font-mono-num shrink-0 text-cyan-300">
-              {hud.jammed
-                ? 'JAM'
-                : hud.gadgetCooldownSec > 0
-                  ? `${hud.gadgetCooldownSec}s`
-                  : `${hud.gadgetCharges}/${hud.maxGadgetCharges}`}
-            </span>
-          </button>
+              }`}
+            >
+              <span className="text-[10px] sm:text-xs font-semibold truncate">
+                [G] Breach Charge
+              </span>
+              <span className="text-[10px] sm:text-xs font-mono-num shrink-0 text-orange-300">
+                {hud.breachCooldownSec > 0
+                  ? `${hud.breachCooldownSec}s`
+                  : `${hud.breachCharges}/${hud.maxBreachCharges}`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-gadget"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTriggerGadget();
+              }}
+              className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
+                hud.jammed
+                  ? 'border-purple-500 bg-[#1c0f29]/90 text-purple-200'
+                  : hud.gadgetCharges > 0 && hud.gadgetCooldownSec <= 0
+                    ? 'border-cyan-500/70 bg-[#0d1726]/92 text-slate-100 hover:border-cyan-300'
+                    : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400'
+              }`}
+            >
+              <span className="text-[10px] sm:text-xs font-semibold truncate">
+                [X] {opSpec.gadgetName}
+              </span>
+              <span className="text-[10px] sm:text-xs font-mono-num shrink-0 text-cyan-300">
+                {hud.jammed
+                  ? 'JAM'
+                  : hud.gadgetCooldownSec > 0
+                    ? `${hud.gadgetCooldownSec}s`
+                    : `${hud.gadgetCharges}/${hud.maxGadgetCharges}`}
+              </span>
+            </button>
+          </div>
         )}
 
         <div className={`flex items-center pointer-events-auto ${touchEnabled ? 'gap-1' : 'gap-1 sm:gap-1.5'}`}>

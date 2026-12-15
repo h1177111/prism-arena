@@ -5,8 +5,10 @@ import {
   PREP_BARRIER_ABS_X,
   clampToPrepStagingZone,
   findObjectiveSiteAt,
+  hasLineOfSight,
   rayIntersectsPlayerHitbox,
 } from './arena.ts';
+import { MAP_DEFINITIONS } from './maps.ts';
 import {
   ArenaSimulation,
   TACTICAL_ACTION_MS,
@@ -115,14 +117,14 @@ test('Tactical Breach transitions Prep -> Action -> Plant -> Detonate -> Side Sw
   snap = sim.buildSnapshot(actionAt);
   assert.equal(snap.tactical?.roundPhase, 'action');
 
-  // Move attacker onto Site A (0, 0.7, 0) and hold interact to plant
+  // Move attacker onto Annex Site A (0, 0, -10) and hold interact to plant
   sim.handleClientMessage(
     pId,
     {
       type: 'state',
       x: 0,
-      y: 0.7,
-      z: 0,
+      y: 0,
+      z: -10,
       yaw: 0,
       pitch: 0,
       vx: 0,
@@ -170,10 +172,10 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   const actionAt = baseNow + TACTICAL_PREP_MS + 100;
   sim.step(actionAt);
 
-  // Attacker plants on open Site A dais (3.2, 0.7, 0)
+  // Attacker plants on Annex Site A (1.2, 0, -10)
   sim.handleClientMessage(
     atkId,
-    { type: 'state', x: 3.2, y: 0.7, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    { type: 'state', x: 1.2, y: 0, z: -10, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
     actionAt + 20
   );
   sim.handleClientMessage(atkId, { type: 'interact', active: true }, actionAt + 30);
@@ -185,7 +187,7 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   // Defender moves next to planted charge & defuses
   sim.handleClientMessage(
     defId,
-    { type: 'state', x: 3.8, y: 0.7, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    { type: 'state', x: 1.8, y: 0, z: -10, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
     plantedAt + 20
   );
   sim.handleClientMessage(defId, { type: 'interact', active: true }, plantedAt + 30);
@@ -317,3 +319,177 @@ test('Operator gadgets: Siphon pylon intercepts Cinder, Static jams, Bulwark blo
   assert.equal(afterBulwark.shield, beforeBulwark.shield);
   assert.ok(sent3.some((m) => m.type === 'tactical_event' && m.kind === 'shield_block'));
 });
+
+test('Shooting glass shatters pane and opens line of sight; breach_charge explodes soft wall and damages nearby enemies', () => {
+  const { sim, sent } = createSim();
+  const baseNow = Date.now();
+  const atkId = sim.joinPlayer(null, 'Breacher', 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
+  const defId = sim.joinPlayer(null, 'Anchor', 'crimson', 'tactical', 'plate', { mapId: 'annex' });
+
+  const actionAt = baseNow + TACTICAL_PREP_MS + 100;
+  sim.step(actionAt);
+
+  // Position attacker outside West glass pane anx-glass-w1 (x=-19.6, z=8.5)
+  sim.handleClientMessage(
+    atkId,
+    { type: 'state', x: -23, y: 0, z: 8.5, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'rail' },
+    actionAt + 20
+  );
+  sim.handleClientMessage(
+    atkId,
+    { type: 'shoot', origin: [-23, 1.5, 8.5], dir: [1, 0, 0], weapon: 'rail' },
+    actionAt + 30
+  );
+
+  let snap = sim.buildSnapshot(actionAt + 40);
+  const glass = snap.destructibles.find((d) => d.id === 'anx-glass-w1');
+  assert.ok(glass && glass.broken, 'Rail shot should shatter 30 HP glass pane');
+  assert.equal(
+    hasLineOfSight(-23, 1.5, 8.5, -16, 1.5, 8.5, MAP_DEFINITIONS.annex.boxes, new Set(['anx-glass-w1'])),
+    true
+  );
+
+  // Move attacker beside West soft wall anx-soft-w1 (x=-19.6, z=-8) and defender just behind it
+  sim.handleClientMessage(
+    atkId,
+    { type: 'state', x: -22, y: 0, z: -8, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    actionAt + 100
+  );
+  sim.handleClientMessage(
+    defId,
+    { type: 'state', x: -17.5, y: 0, z: -8, yaw: Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    actionAt + 100
+  );
+  const defBefore = sim.buildSnapshot(actionAt + 110).players.find((p) => p.id === defId)!;
+
+  sim.handleClientMessage(
+    atkId,
+    { type: 'breach_charge', origin: [-22, 1.5, -8], dir: [1, 0, 0] },
+    actionAt + 120
+  );
+  // Breach charge armAt is now + 1150ms
+  const detonateAt = actionAt + 1400;
+  sim.step(detonateAt);
+
+  snap = sim.buildSnapshot(detonateAt);
+  const softWall = snap.destructibles.find((d) => d.id === 'anx-soft-w1');
+  assert.ok(softWall && softWall.broken, 'Breach charge must destroy soft_wall');
+  assert.ok(
+    sent.some((m) => m.type === 'explosion' && m.explosion.kind === 'breach'),
+    'Breach charge detonation must broadcast explosion event'
+  );
+  const defAfter = snap.players.find((p) => p.id === defId)!;
+  assert.ok(
+    defAfter.shield + defAfter.hp < defBefore.shield + defBefore.hp || defAfter.eliminated,
+    'Breach blast should damage nearby enemy behind soft wall'
+  );
+});
+
+test('Siege lobby flows Map Vote -> Blueprint Spawn Select -> Live and syncs exterior rappelling', () => {
+  const sent: ServerMessage[] = [];
+  const sim = new ArenaSimulation(
+    {
+      sendToPlayer: (_id, msg) => sent.push(msg),
+      broadcast: (msg) => sent.push(msg),
+    },
+    'tactical',
+    'annex'
+  );
+  const pId = sim.joinPlayer(null, 'SiegeLead', 'cobalt', 'tactical', 'cinder', {
+    mapId: 'annex',
+    useSiegeLobby: true,
+  });
+
+  const t0 = Date.now() + 2500;
+  sim.step(t0);
+  let snap = sim.buildSnapshot(t0);
+  assert.equal(snap.lobby?.stage, 'map_vote');
+  const totalBotVotes = (snap.lobby?.votes ?? []).reduce((sum, v) => sum + v.votes, 0);
+  assert.ok(totalBotVotes > 0, 'Bots should cast map votes over time');
+
+  // Cast vote and lock immediately -> enters deploy_select on winningMapId
+  sim.handleClientMessage(pId, { type: 'vote_map', mapId: 'labyrinth', lockNow: true }, t0 + 50);
+  snap = sim.buildSnapshot(t0 + 60);
+  assert.equal(snap.mapId, snap.lobby?.winningMapId);
+  assert.equal(snap.lobby?.stage, 'deploy_select');
+
+  // Select a valid spawn for cobalt on the active map and deploy
+  const activeSpawnId = MAP_DEFINITIONS[snap.mapId].cobaltSpawns[0].id;
+  sim.handleClientMessage(pId, { type: 'select_spawn', spawnId: activeSpawnId }, t0 + 80);
+  sim.handleClientMessage(pId, { type: 'ready_deploy' }, t0 + 100);
+  snap = sim.buildSnapshot(t0 + 110);
+  assert.equal(snap.lobby?.stage, 'live');
+  const me = snap.players.find((p) => p.id === pId)!;
+  assert.equal(me.selectedSpawnId, activeSpawnId);
+
+  // Switch to Labyrinth explicitly for rappel sync verification
+  sim.handleClientMessage(pId, { type: 'restart', mode: 'tactical', mapId: 'labyrinth', useSiegeLobby: false }, t0 + 150);
+
+  // Advance to Action Phase and sync exterior rappel on Labyrinth North Deck Rappel (lab-rap-n)
+  const actAt = t0 + TACTICAL_PREP_MS + 200;
+  sim.step(actAt);
+  sim.handleClientMessage(
+    pId,
+    {
+      type: 'state',
+      x: 0,
+      y: 2.1,
+      z: -31.2,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      weapon: 'pulse',
+      rappelling: true,
+      rappelAnchorId: 'lab-rap-n',
+    },
+    actAt + 20
+  );
+  const rapMe = sim.buildSnapshot(actAt + 30).players.find((p) => p.id === pId)!;
+  assert.equal(rapMe.rappelling, true);
+  assert.equal(rapMe.rappelAnchorId, 'lab-rap-n');
+  assert.ok(rapMe.y > 1.8 && rapMe.y <= 2.85);
+
+  // Detach rappel and sync Q/E lean -> clamped to [-1, 1] and cleared on rappel
+  sim.handleClientMessage(
+    pId,
+    {
+      type: 'state',
+      x: 0,
+      y: 0,
+      z: -31.2,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      weapon: 'pulse',
+      lean: -1,
+      rappelling: false,
+    },
+    actAt + 50
+  );
+  const leanMe = sim.buildSnapshot(actAt + 60).players.find((p) => p.id === pId)!;
+  assert.equal(leanMe.lean, -1);
+
+  sim.handleClientMessage(
+    pId,
+    {
+      type: 'state',
+      x: 0,
+      y: 0,
+      z: -31.2,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      weapon: 'pulse',
+      lean: 5,
+      rappelling: false,
+    },
+    actAt + 70
+  );
+  const clampedMe = sim.buildSnapshot(actAt + 80).players.find((p) => p.id === pId)!;
+  assert.equal(clampedMe.lean, 1);
+});
+
+

@@ -3,16 +3,20 @@ import type { OperatorId } from './operators.ts';
 export type TeamId = 'cobalt' | 'crimson';
 export type WeaponId = 'pulse' | 'scatter' | 'rail';
 export type BotArchetype = 'striker' | 'marksman' | 'bastion';
-export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover';
 export type PickupKind = 'shield' | 'overcharge';
 
 export type GameMode = 'tactical' | 'classic';
 export type TacticalSide = 'attackers' | 'defenders';
 export type RoundPhase = 'prep' | 'action' | 'round_end';
 export type RoundWinReason = 'elimination' | 'detonated' | 'defused' | 'time_expired';
+export type LobbyStage = 'map_vote' | 'deploy_select' | 'live';
+
+export type MapId = 'annex' | 'foundry' | 'estate' | 'labyrinth';
 
 export type GadgetKind =
   | 'thermic_charge'
+  | 'breach_charge'
   | 'vest_crate'
   | 'disruptor_node'
   | 'arc_coil'
@@ -33,7 +37,10 @@ export type TacticalEventKind =
   | 'sonar_ping'
   | 'heal'
   | 'vest_pickup'
-  | 'shield_block';
+  | 'shield_block'
+  | 'glass_break'
+  | 'wall_breach'
+  | 'rappel';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -56,42 +63,42 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     name: 'Pulse Carbine',
     role: 'Rapid Auto',
     keyHint: '1',
-    fireIntervalMs: 145,
-    damage: 18,
+    fireIntervalMs: 175,
+    damage: 16,
     pellets: 1,
-    spreadRad: 0.012,
-    range: 75,
+    spreadRad: 0.013,
+    range: 72,
     maxEnergy: 24,
     energyCost: 1,
-    reloadMs: 950,
+    reloadMs: 1050,
   },
   scatter: {
     id: 'scatter',
     name: 'Scatter Prism',
     role: '5-Beam Spread',
     keyHint: '2',
-    fireIntervalMs: 520,
-    damage: 12,
+    fireIntervalMs: 600,
+    damage: 11,
     pellets: 5,
     spreadRad: 0.075,
-    range: 34,
+    range: 30,
     maxEnergy: 10,
     energyCost: 1,
-    reloadMs: 1100,
+    reloadMs: 1200,
   },
   rail: {
     id: 'rail',
     name: 'Rail Lance',
     role: 'Precision High-Beam',
     keyHint: '3',
-    fireIntervalMs: 850,
-    damage: 56,
+    fireIntervalMs: 960,
+    damage: 52,
     pellets: 1,
     spreadRad: 0.001,
-    range: 110,
+    range: 105,
     maxEnergy: 6,
     energyCost: 1,
-    reloadMs: 1250,
+    reloadMs: 1350,
   },
 };
 
@@ -110,6 +117,10 @@ export interface PlayerState {
   vx: number;
   vz: number;
   crouching: boolean;
+  lean: number;
+  rappelling: boolean;
+  rappelAnchorId: string | null;
+  selectedSpawnId: string | null;
   hp: number;
   maxHp: number;
   shield: number;
@@ -128,6 +139,9 @@ export interface PlayerState {
   gadgetCharges: number;
   maxGadgetCharges: number;
   gadgetCooldownUntil: number;
+  breachCharges: number;
+  maxBreachCharges: number;
+  breachCooldownUntil: number;
   shieldActiveUntil: number;
   shieldDurability: number;
   cloakUntil: number;
@@ -146,6 +160,14 @@ export interface PickupState {
   z: number;
   active: boolean;
   respawnAt: number;
+}
+
+export interface DestructibleState {
+  id: string;
+  kind: 'glass' | 'soft_wall';
+  hp: number;
+  maxHp: number;
+  broken: boolean;
 }
 
 export interface DeployedGadgetState {
@@ -208,6 +230,20 @@ export interface TacticalStateSnapshot {
   sonarPulses: SonarPingSnapshot[];
 }
 
+export interface MapVoteTally {
+  mapId: MapId;
+  votes: number;
+  voterNames: string[];
+}
+
+export interface LobbyStateSnapshot {
+  stage: LobbyStage;
+  stageTimeRemainingSec: number;
+  winningMapId: MapId;
+  votes: MapVoteTally[];
+  humanVoteMapId: MapId | null;
+}
+
 export interface BeamEvent {
   id: string;
   shooterId: string;
@@ -216,6 +252,17 @@ export interface BeamEvent {
   from: [number, number, number];
   to: [number, number, number];
   hitPlayerId?: string;
+  timestamp: number;
+}
+
+export interface ExplosionEvent {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  team: TeamId;
+  kind: 'breach' | 'thermic' | 'charge';
   timestamp: number;
 }
 
@@ -233,6 +280,7 @@ export interface EliminationEvent {
 
 export interface MatchSnapshot {
   mode: GameMode;
+  mapId: MapId;
   phase: 'active' | 'ended';
   matchId: number;
   timeRemainingSec: number;
@@ -244,6 +292,8 @@ export interface MatchSnapshot {
   players: PlayerState[];
   pickups: PickupState[];
   gadgets: DeployedGadgetState[];
+  destructibles: DestructibleState[];
+  lobby: LobbyStateSnapshot;
   tactical?: TacticalStateSnapshot;
   winner?: TeamId | 'draw';
 }
@@ -255,6 +305,20 @@ export type ClientMessage =
       preferredTeam?: TeamId | 'auto';
       mode?: GameMode;
       operatorId?: OperatorId;
+      mapId?: MapId;
+      useSiegeLobby?: boolean;
+    }
+  | {
+      type: 'vote_map';
+      mapId: MapId;
+      lockNow?: boolean;
+    }
+  | {
+      type: 'select_spawn';
+      spawnId: string;
+    }
+  | {
+      type: 'ready_deploy';
     }
   | {
       type: 'select_operator';
@@ -271,6 +335,9 @@ export type ClientMessage =
       vz: number;
       weapon: WeaponId;
       crouching?: boolean;
+      lean?: number;
+      rappelling?: boolean;
+      rappelAnchorId?: string | null;
     }
   | {
       type: 'shoot';
@@ -287,12 +354,19 @@ export type ClientMessage =
       dir: [number, number, number];
     }
   | {
+      type: 'breach_charge';
+      origin: [number, number, number];
+      dir: [number, number, number];
+    }
+  | {
       type: 'interact';
       active: boolean;
     }
   | {
       type: 'restart';
       mode?: GameMode;
+      mapId?: MapId;
+      useSiegeLobby?: boolean;
     };
 
 export type ServerMessage =
@@ -308,6 +382,10 @@ export type ServerMessage =
   | {
       type: 'beam';
       beam: BeamEvent;
+    }
+  | {
+      type: 'explosion';
+      explosion: ExplosionEvent;
     }
   | {
       type: 'hit';
@@ -339,4 +417,3 @@ export type ServerMessage =
       z?: number;
       label?: string;
     };
-

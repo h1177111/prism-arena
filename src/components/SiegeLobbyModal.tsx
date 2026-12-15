@@ -1,0 +1,538 @@
+import React, { useMemo, useState } from 'react';
+import { ARENA_HALF_SIZE, getTeamSpawnPool } from '../shared/arena.ts';
+import { MAP_LIST, getMapDefinition, type MapDefinition, type NamedSpawnPoint } from '../shared/maps.ts';
+import {
+  OPERATOR_LIST,
+  OPERATORS,
+  type OperatorId,
+  type OperatorRole,
+} from '../shared/operators.ts';
+import { WEAPONS, type MapId, type MatchSnapshot } from '../shared/types.ts';
+
+interface SiegeLobbyModalProps {
+  snapshot: MatchSnapshot;
+  localPlayerId: string | null;
+  selectedOperatorId: OperatorId;
+  onVoteMap: (mapId: MapId, lockNow?: boolean) => void;
+  onSelectOperator: (operatorId: OperatorId) => void;
+  onSelectSpawn: (spawnId: string) => void;
+  onReadyDeploy: () => void;
+  onBackToTitle: () => void;
+}
+
+function toBlueprintCoord(val: number, size: number): number {
+  return ((val + ARENA_HALF_SIZE) / (ARENA_HALF_SIZE * 2)) * size;
+}
+
+const MapBlueprintSvg: React.FC<{
+  mapDef: MapDefinition;
+  size: number;
+  team?: 'cobalt' | 'crimson';
+  spawns?: NamedSpawnPoint[];
+  selectedSpawnId?: string | null;
+  onSelectSpawn?: (spawnId: string) => void;
+  showLabels?: boolean;
+}> = ({ mapDef, size, team, spawns: explicitSpawns, selectedSpawnId, onSelectSpawn, showLabels = false }) => {
+  const spawns = explicitSpawns ?? (team ? (team === 'cobalt' ? mapDef.cobaltSpawns : mapDef.crimsonSpawns) : []);
+  const activeSpawnId = selectedSpawnId ?? spawns[0]?.id ?? null;
+
+  return (
+    <svg
+      viewBox={`0 0 ${size} ${size}`}
+      className="w-full h-full block select-none"
+      role="img"
+      aria-label={`${mapDef.name} Blueprint`}
+    >
+      <rect x={0} y={0} width={size} height={size} fill="#0a0f18" />
+
+      {/* Subtle architectural grid */}
+      {[0.25, 0.5, 0.75].map((f) => (
+        <g key={f} stroke="#162033" strokeWidth={0.7}>
+          <line x1={f * size} y1={0} x2={f * size} y2={size} />
+          <line x1={0} y1={f * size} x2={size} y2={f * size} />
+        </g>
+      ))}
+
+      {/* 2F Floor Slabs & Platforms */}
+      {mapDef.boxes
+        .filter((b) => b.kind === 'floor_slab' || b.kind === 'platform')
+        .map((box) => {
+          const x = toBlueprintCoord(box.minX, size);
+          const y = toBlueprintCoord(box.minZ, size);
+          const w = Math.max(2, toBlueprintCoord(box.maxX, size) - x);
+          const h = Math.max(2, toBlueprintCoord(box.maxZ, size) - y);
+          return (
+            <rect
+              key={box.id}
+              x={x}
+              y={y}
+              width={w}
+              height={h}
+              fill={box.kind === 'floor_slab' ? '#172235' : '#1e293b'}
+              stroke="#2a3a54"
+              strokeWidth={0.6}
+              opacity={0.7}
+            />
+          );
+        })}
+
+      {/* Solid Walls, Cover, Soft Breach Walls & Glass */}
+      {mapDef.boxes
+        .filter((b) => b.kind !== 'floor_slab' && b.kind !== 'platform' && !b.id.startsWith('wall-'))
+        .map((box) => {
+          const x = toBlueprintCoord(box.minX, size);
+          const y = toBlueprintCoord(box.minZ, size);
+          const w = Math.max(1.5, toBlueprintCoord(box.maxX, size) - x);
+          const h = Math.max(1.5, toBlueprintCoord(box.maxZ, size) - y);
+          const fill =
+            box.kind === 'soft_wall'
+              ? '#f59e0b'
+              : box.kind === 'glass'
+                ? '#38bdf8'
+                : box.kind === 'cover' || box.kind === 'pillar'
+                  ? '#475569'
+                  : '#94a3b8';
+          return (
+            <rect
+              key={box.id}
+              x={x}
+              y={y}
+              width={w}
+              height={h}
+              fill={fill}
+              opacity={box.kind === 'glass' ? 0.85 : box.kind === 'soft_wall' ? 0.92 : 0.88}
+            />
+          );
+        })}
+
+      {/* Rappel Points */}
+      {mapDef.rappels.map((r) => {
+        const rx = toBlueprintCoord(r.x, size);
+        const ry = toBlueprintCoord(r.z, size);
+        return (
+          <polygon
+            key={r.id}
+            points={`${rx},${ry - 3.5} ${rx + 3},${ry + 2.5} ${rx - 3},${ry + 2.5}`}
+            fill="#fbbf24"
+          />
+        );
+      })}
+
+      {/* Objective Sites A & B */}
+      {mapDef.objectiveSites.map((site) => {
+        const sx = toBlueprintCoord(site.x, size);
+        const sy = toBlueprintCoord(site.z, size);
+        const sr = Math.max(6, (site.radius / (ARENA_HALF_SIZE * 2)) * size);
+        return (
+          <g key={site.id}>
+            <circle
+              cx={sx}
+              cy={sy}
+              r={sr}
+              fill="rgba(245, 158, 11, 0.16)"
+              stroke={site.code === 'A' ? '#f59e0b' : '#38bdf8'}
+              strokeWidth={1.2}
+            />
+            <text
+              x={sx}
+              y={sy + 3}
+              textAnchor="middle"
+              fontSize={showLabels ? 9 : 7}
+              fontWeight="700"
+              fill="#f8fafc"
+            >
+              {site.code}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* Room Callout Labels */}
+      {showLabels &&
+        mapDef.rooms.map((rm, idx) => (
+          <text
+            key={rm.label}
+            x={toBlueprintCoord(rm.x, size)}
+            y={toBlueprintCoord(rm.z, size) + (idx % 2 === 0 ? -12 : 15)}
+            textAnchor="middle"
+            fontSize={5.5}
+            fontWeight="700"
+            fill="#e2e8f0"
+            stroke="#090d14"
+            strokeWidth={2}
+            paintOrder="stroke"
+          >
+            {rm.label}
+          </text>
+        ))}
+
+      {/* Clickable Spawn Pins */}
+      {spawns.map((sp) => {
+        const sx = toBlueprintCoord(sp.x, size);
+        const sy = toBlueprintCoord(sp.z, size);
+        const active = sp.id === activeSpawnId;
+        const pinColor = team === 'cobalt' ? '#22d3ee' : '#fb7185';
+        return (
+          <g
+            key={sp.id}
+            className={onSelectSpawn ? 'cursor-pointer' : undefined}
+            onClick={() => onSelectSpawn?.(sp.id)}
+          >
+            <circle
+              cx={sx}
+              cy={sy}
+              r={active ? 8.5 : 6}
+              fill={active ? pinColor : 'rgba(15, 23, 42, 0.92)'}
+              stroke={active ? '#fef08a' : pinColor}
+              strokeWidth={active ? 2 : 1.4}
+            />
+            <text
+              x={sx}
+              y={sy + 2.5}
+              textAnchor="middle"
+              fontSize={6}
+              fontWeight="800"
+              fill={active ? '#090d14' : '#f8fafc'}
+            >
+              {sp.floorLabel}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
+  snapshot,
+  localPlayerId,
+  selectedOperatorId,
+  onVoteMap,
+  onSelectOperator,
+  onSelectSpawn,
+  onReadyDeploy,
+  onBackToTitle,
+}) => {
+  const [roleFilter, setRoleFilter] = useState<'all' | OperatorRole>('all');
+  const lobby = snapshot.lobby;
+  const me = snapshot.players.find((p) => p.id === localPlayerId);
+  const myTeam = me?.team ?? 'cobalt';
+  const isTactical = snapshot.mode === 'tactical';
+  const isAttacker = isTactical && snapshot.tactical ? myTeam === snapshot.tactical.attackingTeam : false;
+  const activeMap = getMapDefinition(lobby.winningMapId || snapshot.mapId);
+
+  const filteredOperators = useMemo(() => {
+    if (roleFilter === 'all') return OPERATOR_LIST;
+    return OPERATOR_LIST.filter((op) => op.role === roleFilter);
+  }, [roleFilter]);
+
+  const currentOpId = me?.operatorId ?? selectedOperatorId;
+  const selectedOp = OPERATORS[currentOpId];
+  const selectedWeapon = WEAPONS[selectedOp.defaultWeapon];
+  const attackingTeam = snapshot.tactical?.attackingTeam ?? 'cobalt';
+  const spawnOptions = getTeamSpawnPool(activeMap, snapshot.mode, myTeam, attackingTeam);
+  const activeSpawnId = me?.selectedSpawnId ?? spawnOptions[0]?.id ?? '';
+
+  if (lobby.stage === 'map_vote') {
+    const winningMap = getMapDefinition(lobby.winningMapId);
+    return (
+      <div
+        data-testid="siege-map-vote"
+        className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+        style={{ background: 'rgba(7, 11, 18, 0.88)' }}
+      >
+        <div className="w-full max-w-5xl bg-[#0c121e] border border-slate-700/80 rounded-md p-4 sm:p-6 space-y-4 my-auto">
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <div className="text-[11px] font-mono-num uppercase tracking-wider text-amber-300">
+                {isTactical ? 'Tactical Breach · Phase 1/2' : 'Classic Skirmish · Phase 1/2'} ·{' '}
+                {myTeam.toUpperCase()} {isTactical ? (isAttacker ? '· ATTACKING' : '· DEFENDING') : ''}
+              </div>
+              <h2 className="text-xl sm:text-2xl font-display font-extrabold text-slate-100">
+                Vote Deployment Sector
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <div className="text-[10px] font-mono-num uppercase text-slate-400">Vote Closes</div>
+                <div className="text-lg font-mono-num font-bold text-amber-300 tabular-nums">
+                  {lobby.stageTimeRemainingSec}s
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onBackToTitle}
+                className="px-3 py-1.5 text-xs font-semibold rounded border border-slate-700 text-slate-300 hover:border-slate-500 cursor-pointer"
+              >
+                Leave
+              </button>
+            </div>
+          </div>
+
+          {/* 4-Map Vote Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {MAP_LIST.map((mapDef) => {
+              const tally = lobby.votes.find((v) => v.mapId === mapDef.id);
+              const voteCount = tally?.votes ?? 0;
+              const isMyVote = lobby.humanVoteMapId === mapDef.id;
+              const isLeading = lobby.winningMapId === mapDef.id;
+              const votersPreview =
+                tally && tally.voterNames.length > 0
+                  ? tally.voterNames.slice(0, 3).join(', ') +
+                    (tally.voterNames.length > 3 ? ` +${tally.voterNames.length - 3}` : '')
+                  : 'No votes yet';
+
+              return (
+                <button
+                  key={mapDef.id}
+                  type="button"
+                  data-testid={`vote-map-${mapDef.id}`}
+                  onClick={() => onVoteMap(mapDef.id, false)}
+                  className={`flex flex-col text-left rounded-md border p-2.5 transition-colors cursor-pointer ${
+                    isMyVote
+                      ? 'border-amber-400 bg-[#182235]'
+                      : isLeading
+                        ? 'border-cyan-400/75 bg-[#121c2d]'
+                        : 'border-slate-700/80 bg-[#101725] hover:border-slate-500'
+                  }`}
+                >
+                  <div className="w-full aspect-square rounded border border-slate-800 overflow-hidden mb-2.5">
+                    <MapBlueprintSvg mapDef={mapDef} size={160} />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400">
+                      {mapDef.environmentTag}
+                    </span>
+                    <span
+                      data-testid={`vote-count-${mapDef.id}`}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-mono-num font-bold ${
+                        isMyVote
+                          ? 'bg-amber-400 text-slate-950'
+                          : isLeading
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                            : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {voteCount} {voteCount === 1 ? 'VOTE' : 'VOTES'}
+                    </span>
+                  </div>
+
+                  <div className="text-sm font-display font-bold text-slate-100">{mapDef.name}</div>
+                  <div className="text-[11px] text-slate-400 line-clamp-2 mt-0.5 flex-1">
+                    {mapDef.subtitle}
+                  </div>
+
+                  <div className="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                    <span className="truncate">{votersPreview}</span>
+                    {isMyVote && <span className="text-amber-300 font-bold shrink-0">YOUR VOTE</span>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Footer Action */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="text-xs text-slate-300">
+              Leading Sector:{' '}
+              <span className="font-display font-bold text-amber-300">{winningMap.name}</span> ·{' '}
+              <span className="text-slate-400">
+                Amber = Breachable Soft Wall · Blue = Breakable Glass · Triangles = Rappel Lines
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="lock-map-vote"
+              onClick={() => onVoteMap(lobby.humanVoteMapId ?? lobby.winningMapId, true)}
+              className="px-5 py-2.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-display font-bold tracking-wide cursor-pointer whitespace-nowrap"
+            >
+              Confirm Map & Pick Spawn
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Stage 2: Operator + Architectural Blueprint Spawn Selection
+  return (
+    <div
+      data-testid="siege-deploy-select"
+      className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      style={{ background: 'rgba(7, 11, 18, 0.9)' }}
+    >
+      <div className="w-full max-w-5xl bg-[#0c121e] border border-slate-700/80 rounded-md p-4 sm:p-5 space-y-4 my-auto">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <div className="text-[11px] font-mono-num uppercase tracking-wider text-cyan-300">
+              {activeMap.name} · {myTeam.toUpperCase()}{' '}
+              {isTactical ? (isAttacker ? '· ATTACKING' : '· DEFENDING') : ''}
+            </div>
+            <h2 className="text-xl sm:text-2xl font-display font-extrabold text-slate-100">
+              Select Operator & Insertion Point
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="text-[10px] font-mono-num uppercase text-slate-400">Auto-Breach</div>
+              <div className="text-lg font-mono-num font-bold text-amber-300 tabular-nums">
+                {lobby.stageTimeRemainingSec}s
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="enter-building-btn"
+              onClick={onReadyDeploy}
+              className="px-5 py-2.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-display font-bold tracking-wide cursor-pointer whitespace-nowrap"
+            >
+              Enter Building
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Left: 14-Operator Roster */}
+          <div className="lg:col-span-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                Operator Loadout ({OPERATOR_LIST.length})
+              </span>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'attacker', label: 'ATK' },
+                    { id: 'defender', label: 'DEF' },
+                    { id: 'flex', label: 'FLX' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setRoleFilter(tab.id)}
+                    className={`px-2 py-1 text-[10px] font-semibold uppercase rounded border cursor-pointer ${
+                      roleFilter === tab.id
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-[#111827] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-[320px] overflow-y-auto pr-0.5">
+              {filteredOperators.map((op) => {
+                const selected = op.id === currentOpId;
+                const roleColor =
+                  op.role === 'attacker'
+                    ? 'text-orange-300'
+                    : op.role === 'defender'
+                      ? 'text-cyan-300'
+                      : 'text-amber-300';
+                return (
+                  <button
+                    key={op.id}
+                    type="button"
+                    data-operator={op.id}
+                    onClick={() => onSelectOperator(op.id)}
+                    className={`px-2 py-1.5 rounded border text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-amber-400 bg-[#172235]'
+                        : 'border-slate-700/80 bg-[#101725] hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-display font-bold text-slate-100 truncate">
+                        {op.codename}
+                      </span>
+                      <span className={`text-[9px] font-mono-num uppercase ${roleColor}`}>
+                        {op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              data-testid="lobby-operator-card"
+              className="rounded border border-slate-700/80 bg-[#111928] p-3 space-y-1"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-display font-bold text-slate-100">
+                  {selectedOp.codename} ·{' '}
+                  <span className="text-xs font-medium text-amber-300">{selectedOp.specialty}</span>
+                </span>
+                <span className="text-[10px] font-mono-num text-slate-400">
+                  HP {selectedOp.maxHp} · SHD {selectedOp.baseShield} · {selectedWeapon.name}
+                </span>
+              </div>
+              <div className="text-xs text-slate-200">
+                <span className="font-semibold text-cyan-300">
+                  [X] {selectedOp.gadgetName} ({selectedOp.maxCharges}×):
+                </span>{' '}
+                {selectedOp.gadgetSummary}
+              </div>
+              <div className="text-[11px] text-amber-200/90">
+                + [G] Breach Charge (2×) · [F] Rappel / Objective · [Q]/[E] Peek
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Interactive Floorplan & Spawn Picker */}
+          <div className="lg:col-span-6 space-y-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold uppercase tracking-wider text-slate-300">
+                Architectural Blueprint & Spawn Pins
+              </span>
+              <span className="font-mono-num text-slate-400">Click Pin to Set Entry</span>
+            </div>
+
+            <div className="w-full max-w-[340px] mx-auto aspect-square rounded border border-slate-700/80 overflow-hidden bg-[#0a0f18]">
+              <MapBlueprintSvg
+                mapDef={activeMap}
+                size={260}
+                team={myTeam}
+                spawns={spawnOptions}
+                selectedSpawnId={activeSpawnId}
+                onSelectSpawn={onSelectSpawn}
+                showLabels
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {spawnOptions.map((sp) => {
+                const active = sp.id === activeSpawnId;
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    data-spawn={sp.id}
+                    onClick={() => onSelectSpawn(sp.id)}
+                    className={`px-2.5 py-1.5 rounded border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                      active
+                        ? 'border-amber-400 bg-[#182235] text-amber-200'
+                        : 'border-slate-700/80 bg-[#101725] text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <span className="text-xs font-semibold truncate">{sp.label}</span>
+                    <span className="text-[10px] font-mono-num px-1 py-0.5 rounded bg-slate-800 text-slate-200 shrink-0">
+                      {sp.floorLabel}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

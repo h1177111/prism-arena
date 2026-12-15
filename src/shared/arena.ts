@@ -1,4 +1,28 @@
-import type { PickupKind, TeamId } from './types.ts';
+import type { GameMode, TeamId } from './types.ts';
+import {
+  type ArenaBox,
+  type ArenaRamp,
+  type MapDefinition,
+  type NamedSpawnPoint,
+  type ObjectiveSite,
+  type PickupPad,
+  type RappelAnchor,
+  type SpawnPoint,
+} from './maps.ts';
+
+export type {
+  ArenaBox,
+  ArenaBoxKind,
+  ArenaRamp,
+  MapDefinition,
+  NamedSpawnPoint,
+  NavNode,
+  ObjectiveSite,
+  PickupPad,
+  RappelAnchor,
+  RoomAnnotation,
+  SpawnPoint,
+} from './maps.ts';
 
 export const ARENA_HALF_SIZE = 42;
 export const PLAYER_RADIUS = 0.55;
@@ -8,66 +32,23 @@ export const PLAYER_HEIGHT = 1.88;
 export const PLAYER_CROUCH_HEIGHT = 1.28;
 export const GRAVITY = 24;
 export const JUMP_VELOCITY = 8.8;
-export const BASE_MOVE_SPEED = 9.2;
-export const SPRINT_MULTIPLIER = 1.38;
-export const CROUCH_SPEED_MULTIPLIER = 0.66;
+
+// Deliberate tactical Siege movement pacing
+export const BASE_MOVE_SPEED = 5.2;
+export const SPRINT_MULTIPLIER = 1.26;
+export const CROUCH_SPEED_MULTIPLIER = 0.62;
+export const RAPPEL_CLIMB_SPEED = 3.4;
 export const PREP_BARRIER_ABS_X = 17;
 
-export interface ObjectiveSite {
-  id: string;
-  code: 'A' | 'B';
-  label: string;
-  x: number;
-  y: number;
-  z: number;
-  radius: number;
-}
+export const LEAN_MAX_LATERAL = 0.44;
+export const LEAN_DROP_Y = 0.08;
+export const LEAN_MAX_ROLL_RAD = 0.24;
+export const LEAN_TORSO_ROLL_RAD = 0.30;
 
 export const OBJECTIVE_SITES: ObjectiveSite[] = [
   { id: 'site-a', code: 'A', label: 'Site A · Dais', x: 0, y: 0.7, z: 0, radius: 5.8 },
   { id: 'site-b', code: 'B', label: 'Site B · North Deck', x: 0, y: 1.4, z: -26.5, radius: 4.8 },
 ];
-
-export interface ArenaBox {
-  id: string;
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  minZ: number;
-  maxZ: number;
-  kind: 'wall' | 'pillar' | 'cover' | 'platform' | 'base_arch';
-  team?: TeamId;
-  walkableTop?: boolean;
-}
-
-export interface ArenaRamp {
-  id: string;
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  axis: 'x' | 'z';
-  lowY: number;
-  highY: number;
-  /** Which end has highY: 'max' means maxX/maxZ is highY, 'min' means minX/minZ is highY */
-  highEnd: 'min' | 'max';
-}
-
-export interface SpawnPoint {
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-}
-
-export interface PickupPad {
-  id: string;
-  kind: PickupKind;
-  x: number;
-  y: number;
-  z: number;
-}
 
 export const ARENA_BOXES: ArenaBox[] = [
   // Outer stadium perimeter walls (height 8m)
@@ -90,7 +71,6 @@ export const ARENA_BOXES: ArenaBox[] = [
   // North & South Elevated Catwalk Decks (y = 1.4m)
   { id: 'catwalk-n', minX: -9, maxX: 9, minY: 0, maxY: 1.4, minZ: -29, maxZ: -24, kind: 'platform', walkableTop: true },
   { id: 'catwalk-s', minX: -9, maxX: 9, minY: 0, maxY: 1.4, minZ: 24, maxZ: 29, kind: 'platform', walkableTop: true },
-  // Chest-high cover parapets on catwalks
   { id: 'catwalk-cover-n', minX: -3.2, maxX: 3.2, minY: 1.4, maxY: 2.55, minZ: -25.1, maxZ: -24.1, kind: 'cover' },
   { id: 'catwalk-cover-s', minX: -3.2, maxX: 3.2, minY: 1.4, maxY: 2.55, minZ: 24.1, maxZ: 25.1, kind: 'cover' },
 
@@ -110,7 +90,7 @@ export const ARENA_BOXES: ArenaBox[] = [
   { id: 'cov-mid-n', minX: -4, maxX: 4, minY: 0, maxY: 1.65, minZ: -16.5, maxZ: -14.8, kind: 'cover' },
   { id: 'cov-mid-s', minX: -4, maxX: 4, minY: 0, maxY: 1.65, minZ: 14.8, maxZ: 16.5, kind: 'cover' },
 
-  // Base Staging Side Pylons (frame spawns cleanly without blocking sightlines)
+  // Base Staging Side Pylons
   { id: 'base-w-n', minX: -39, maxX: -36.5, minY: 0, maxY: 4.5, minZ: -13, maxZ: -10.5, kind: 'base_arch', team: 'cobalt' },
   { id: 'base-w-s', minX: -39, maxX: -36.5, minY: 0, maxY: 4.5, minZ: 10.5, maxZ: 13, kind: 'base_arch', team: 'cobalt' },
   { id: 'base-e-n', minX: 36.5, maxX: 39, minY: 0, maxY: 4.5, minZ: -13, maxZ: -10.5, kind: 'base_arch', team: 'crimson' },
@@ -118,13 +98,10 @@ export const ARENA_BOXES: ArenaBox[] = [
 ];
 
 export const ARENA_RAMPS: ArenaRamp[] = [
-  // 4 ramps leading onto the Central Dais
   { id: 'ramp-dais-w', minX: -10, maxX: -6.5, minZ: -2.8, maxZ: 2.8, axis: 'x', lowY: 0, highY: 0.7, highEnd: 'max' },
   { id: 'ramp-dais-e', minX: 6.5, maxX: 10, minZ: -2.8, maxZ: 2.8, axis: 'x', lowY: 0, highY: 0.7, highEnd: 'min' },
   { id: 'ramp-dais-n', minX: -2.8, maxX: 2.8, minZ: -10, maxZ: -6.5, axis: 'z', lowY: 0, highY: 0.7, highEnd: 'max' },
   { id: 'ramp-dais-s', minX: -2.8, maxX: 2.8, minZ: 6.5, maxZ: 10, axis: 'z', lowY: 0, highY: 0.7, highEnd: 'min' },
-
-  // Ramps up to North & South Catwalks
   { id: 'ramp-cat-nw', minX: -14.5, maxX: -9, minZ: -28.5, maxZ: -24.5, axis: 'x', lowY: 0, highY: 1.4, highEnd: 'max' },
   { id: 'ramp-cat-ne', minX: 9, maxX: 14.5, minZ: -28.5, maxZ: -24.5, axis: 'x', lowY: 0, highY: 1.4, highEnd: 'min' },
   { id: 'ramp-cat-sw', minX: -14.5, maxX: -9, minZ: 24.5, maxZ: 28.5, axis: 'x', lowY: 0, highY: 1.4, highEnd: 'max' },
@@ -162,10 +139,16 @@ export const PICKUP_PADS: PickupPad[] = [
   { id: 'pickup-e', kind: 'shield', x: 17, y: 0, z: 0 },
 ];
 
-export function groundHeightAt(x: number, z: number, currentFootY = 0): number {
+export function groundHeightAt(
+  x: number,
+  z: number,
+  currentFootY = 0,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  ramps: ArenaRamp[] = ARENA_RAMPS
+): number {
   let height = 0;
 
-  for (const ramp of ARENA_RAMPS) {
+  for (const ramp of ramps) {
     if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
       const t =
         ramp.axis === 'x'
@@ -179,7 +162,7 @@ export function groundHeightAt(x: number, z: number, currentFootY = 0): number {
     }
   }
 
-  for (const box of ARENA_BOXES) {
+  for (const box of boxes) {
     if (!box.walkableTop) continue;
     if (
       x >= box.minX - PLAYER_RADIUS * 0.6 &&
@@ -200,14 +183,16 @@ export function resolveHorizontalCollision(
   x: number,
   y: number,
   z: number,
-  radius = PLAYER_RADIUS
+  radius = PLAYER_RADIUS,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>
 ): { x: number; z: number } {
   let outX = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, x));
   let outZ = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, z));
 
   for (let pass = 0; pass < 2; pass++) {
-    for (const box of ARENA_BOXES) {
-      // Skip if player is cleanly standing above or below the box
+    for (const box of boxes) {
+      if (brokenIds && brokenIds.has(box.id)) continue;
       if (y + PLAYER_HEIGHT <= box.minY + 0.05) continue;
       if (y >= box.maxY - (box.walkableTop ? 0.35 : 0.05)) continue;
 
@@ -224,7 +209,6 @@ export function resolveHorizontalCollision(
           outX += (dx / dist) * push;
           outZ += (dz / dist) * push;
         } else {
-          // Center inside AABB: push out along shallowest axis
           const penLeft = Math.abs(outX - box.minX);
           const penRight = Math.abs(box.maxX - outX);
           const penTop = Math.abs(outZ - box.minZ);
@@ -255,7 +239,6 @@ export function rayIntersectsBox(
   let tmin = 0;
   let tmax = maxDist;
 
-  // X slab
   if (Math.abs(dx) < 1e-8) {
     if (ox < box.minX || ox > box.maxX) return null;
   } else {
@@ -272,7 +255,6 @@ export function rayIntersectsBox(
     if (tmin > tmax) return null;
   }
 
-  // Y slab
   if (Math.abs(dy) < 1e-8) {
     if (oy < box.minY || oy > box.maxY) return null;
   } else {
@@ -289,7 +271,6 @@ export function rayIntersectsBox(
     if (tmin > tmax) return null;
   }
 
-  // Z slab
   if (Math.abs(dz) < 1e-8) {
     if (oz < box.minZ || oz > box.maxZ) return null;
   } else {
@@ -309,6 +290,30 @@ export function rayIntersectsBox(
   return tmin >= 0 && tmin <= maxDist ? tmin : null;
 }
 
+export function raycastArenaWallsWithHit(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>
+): { dist: number; hitBox: ArenaBox | null } {
+  let closest = maxDist;
+  let hitBox: ArenaBox | null = null;
+  for (const box of boxes) {
+    if (brokenIds && brokenIds.has(box.id)) continue;
+    const t = rayIntersectsBox(ox, oy, oz, dx, dy, dz, box, closest);
+    if (t !== null && t < closest) {
+      closest = t;
+      hitBox = box;
+    }
+  }
+  return { dist: closest, hitBox };
+}
+
 export function raycastArenaWalls(
   ox: number,
   oy: number,
@@ -316,16 +321,11 @@ export function raycastArenaWalls(
   dx: number,
   dy: number,
   dz: number,
-  maxDist: number
+  maxDist: number,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>
 ): number {
-  let closest = maxDist;
-  for (const box of ARENA_BOXES) {
-    const t = rayIntersectsBox(ox, oy, oz, dx, dy, dz, box, closest);
-    if (t !== null && t < closest) {
-      closest = t;
-    }
-  }
-  return closest;
+  return raycastArenaWallsWithHit(ox, oy, oz, dx, dy, dz, maxDist, boxes, brokenIds).dist;
 }
 
 export function rayIntersectsPlayerHitbox(
@@ -367,7 +367,9 @@ export function hasLineOfSight(
   az: number,
   bx: number,
   by: number,
-  bz: number
+  bz: number,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>
 ): boolean {
   const vx = bx - ax;
   const vy = by - ay;
@@ -375,7 +377,17 @@ export function hasLineOfSight(
   const dist = Math.hypot(vx, vy, vz);
   if (dist < 1e-4) return true;
   const inv = 1 / dist;
-  const hitWallDist = raycastArenaWalls(ax, ay, az, vx * inv, vy * inv, vz * inv, dist);
+  const hitWallDist = raycastArenaWalls(
+    ax,
+    ay,
+    az,
+    vx * inv,
+    vy * inv,
+    vz * inv,
+    dist,
+    boxes,
+    brokenIds
+  );
   return hitWallDist >= dist - 0.1;
 }
 
@@ -383,6 +395,64 @@ export function yawToForward(yaw: number): { x: number; z: number } {
   return {
     x: -Math.sin(yaw),
     z: -Math.cos(yaw),
+  };
+}
+
+export function computeLeanCameraOffset(
+  px: number,
+  py: number,
+  pz: number,
+  yaw: number,
+  lean: number,
+  eyeHeight = PLAYER_EYE_HEIGHT,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>
+): { x: number; y: number; z: number } {
+  const clamped = Math.max(-1, Math.min(1, lean));
+  if (Math.abs(clamped) < 0.005) {
+    return { x: 0, y: 0, z: 0 };
+  }
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  const sign = clamped < 0 ? -1 : 1;
+  const desiredMag = Math.abs(clamped) * LEAN_MAX_LATERAL;
+  const clearance = 0.24;
+  const wallDist = raycastArenaWalls(
+    px,
+    py + eyeHeight,
+    pz,
+    sign * rightX,
+    0,
+    sign * rightZ,
+    desiredMag + clearance,
+    boxes,
+    brokenIds
+  );
+  const actualMag = Math.max(0, Math.min(desiredMag, wallDist - clearance));
+  const actualRatio = actualMag / LEAN_MAX_LATERAL;
+  return {
+    x: sign * rightX * actualMag,
+    y: -actualRatio * LEAN_DROP_Y,
+    z: sign * rightZ * actualMag,
+  };
+}
+
+export function computeLeaningHitboxCenter(
+  px: number,
+  pz: number,
+  yaw: number,
+  lean: number
+): { x: number; z: number } {
+  const clamped = Math.max(-1, Math.min(1, lean));
+  if (Math.abs(clamped) < 0.005) {
+    return { x: px, z: pz };
+  }
+  const rightX = Math.cos(yaw);
+  const rightZ = -Math.sin(yaw);
+  const shift = clamped * 0.22;
+  return {
+    x: px + rightX * shift,
+    z: pz + rightZ * shift,
   };
 }
 
@@ -402,8 +472,13 @@ export function computeDamageBreakdown(
   };
 }
 
-export function findObjectiveSiteAt(x: number, y: number, z: number): ObjectiveSite | null {
-  for (const site of OBJECTIVE_SITES) {
+export function findObjectiveSiteAt(
+  x: number,
+  y: number,
+  z: number,
+  sites: ObjectiveSite[] = OBJECTIVE_SITES
+): ObjectiveSite | null {
+  for (const site of sites) {
     if (Math.hypot(x - site.x, z - site.z) <= site.radius && Math.abs(y - site.y) <= 1.8) {
       return site;
     }
@@ -411,17 +486,82 @@ export function findObjectiveSiteAt(x: number, y: number, z: number): ObjectiveS
   return null;
 }
 
+export function findNearbyRappelAnchor(
+  x: number,
+  y: number,
+  z: number,
+  rappels: RappelAnchor[],
+  maxDist = 2.4
+): RappelAnchor | null {
+  let best: RappelAnchor | null = null;
+  let bestD = maxDist;
+  for (const r of rappels) {
+    const dGround = Math.hypot(x - r.x, z - r.z);
+    const dTop = Math.hypot(x - r.topX, z - r.topZ);
+    const d = y > (r.bottomY + r.topY) * 0.5 ? Math.min(dGround, dTop) : dGround;
+    if (d <= bestD && y >= r.bottomY - 0.5 && y <= r.topY + 1.0) {
+      bestD = d;
+      best = r;
+    }
+  }
+  return best;
+}
+
 export function clampToPrepStagingZone(
   x: number,
   team: TeamId,
   attackingTeam: TeamId,
-  radius = PLAYER_RADIUS
+  radius = PLAYER_RADIUS,
+  barrierAbsX = PREP_BARRIER_ABS_X
 ): number {
   if (team !== attackingTeam) return x;
   if (attackingTeam === 'cobalt') {
-    return Math.min(x, -PREP_BARRIER_ABS_X - radius);
+    return Math.min(x, -barrierAbsX - radius);
   }
-  return Math.max(x, PREP_BARRIER_ABS_X + radius);
+  return Math.max(x, barrierAbsX + radius);
+}
+
+export function getTeamSpawnPool(
+  map: MapDefinition,
+  mode: GameMode,
+  team: TeamId,
+  attackingTeam: TeamId
+): NamedSpawnPoint[] {
+  if (mode === 'tactical' && map.id !== 'labyrinth') {
+    return team === attackingTeam ? map.cobaltSpawns : map.crimsonSpawns;
+  }
+  return team === 'cobalt' ? map.cobaltSpawns : map.crimsonSpawns;
+}
+
+export function clampToPrepStagingPosition(
+  x: number,
+  z: number,
+  team: TeamId,
+  attackingTeam: TeamId,
+  map: MapDefinition,
+  radius = PLAYER_RADIUS
+): { x: number; z: number } {
+  if (team !== attackingTeam) return { x, z };
+  if (map.id === 'labyrinth') {
+    return {
+      x: clampToPrepStagingZone(x, team, attackingTeam, radius, map.prepBarrierAbsX),
+      z,
+    };
+  }
+  const bx = map.prepBarrierAbsX + radius;
+  const bz = Math.max(16, map.prepBarrierAbsX - 2) + radius;
+  if (Math.abs(x) < bx && Math.abs(z) < bz) {
+    const pushLeft = Math.abs(-bx - x);
+    const pushRight = Math.abs(bx - x);
+    const pushNorth = Math.abs(-bz - z);
+    const pushSouth = Math.abs(bz - z);
+    const best = Math.min(pushLeft, pushRight, pushNorth, pushSouth);
+    if (best === pushLeft) return { x: -bx, z };
+    if (best === pushRight) return { x: bx, z };
+    if (best === pushNorth) return { x, z: -bz };
+    return { x, z: bz };
+  }
+  return { x, z };
 }
 
 export function rayIntersectsSphere(
@@ -495,3 +635,115 @@ export function rayIntersectsOrientedBarricade(
   );
 }
 
+export function computeSpawnOffsetForIndex(
+  base: { x: number; y: number; z: number; yaw: number },
+  slotIndex: number,
+  boxes: ArenaBox[]
+): SpawnPoint {
+  if (slotIndex === 0) {
+    return { x: base.x, y: base.y, z: base.z, yaw: base.yaw };
+  }
+  const angle = (slotIndex * Math.PI) / 4;
+  const ring = slotIndex <= 4 ? 1.55 : 2.65;
+  const candX = base.x + Math.cos(angle) * ring;
+  const candZ = base.z + Math.sin(angle) * ring;
+  const resolved = resolveHorizontalCollision(candX, base.y, candZ, PLAYER_RADIUS, boxes);
+  return { x: resolved.x, y: base.y, z: resolved.z, yaw: base.yaw };
+}
+
+export function getMapNavStep(
+  map: MapDefinition,
+  fromX: number,
+  fromY: number,
+  fromZ: number,
+  goalX: number,
+  goalY: number,
+  goalZ: number,
+  brokenIds?: ReadonlySet<string>
+): { x: number; z: number } {
+  // If direct line of sight exists on similar elevation, move directly
+  if (
+    Math.abs(fromY - goalY) < 1.2 &&
+    hasLineOfSight(fromX, fromY + 1.1, fromZ, goalX, goalY + 1.1, goalZ, map.boxes, brokenIds)
+  ) {
+    return { x: goalX, z: goalZ };
+  }
+
+  const nodes = map.navNodes;
+  if (nodes.length === 0) return { x: goalX, z: goalZ };
+
+  // Find closest reachable start node & closest node to goal
+  let startIdx = 0;
+  let bestStartD = Infinity;
+  let endIdx = 0;
+  let bestEndD = Infinity;
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const ds = Math.hypot(n.x - fromX, n.z - fromZ) + Math.abs(n.y - fromY) * 2.5;
+    if (ds < bestStartD) {
+      bestStartD = ds;
+      startIdx = i;
+    }
+    const de = Math.hypot(n.x - goalX, n.z - goalZ) + Math.abs(n.y - goalY) * 2.5;
+    if (de < bestEndD) {
+      bestEndD = de;
+      endIdx = i;
+    }
+  }
+
+  if (startIdx === endIdx) {
+    const node = nodes[startIdx];
+    if (Math.hypot(node.x - fromX, node.z - fromZ) < 1.8) {
+      return { x: goalX, z: goalZ };
+    }
+    return { x: node.x, z: node.z };
+  }
+
+  // BFS / Dijkstra from startIdx to endIdx
+  const idToIdx = new Map<string, number>();
+  for (let i = 0; i < nodes.length; i++) idToIdx.set(nodes[i].id, i);
+
+  const dist = new Float64Array(nodes.length).fill(Infinity);
+  const prev = new Int32Array(nodes.length).fill(-1);
+  const visited = new Uint8Array(nodes.length);
+  dist[startIdx] = 0;
+
+  for (let step = 0; step < nodes.length; step++) {
+    let u = -1;
+    let bestU = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      if (!visited[i] && dist[i] < bestU) {
+        bestU = dist[i];
+        u = i;
+      }
+    }
+    if (u === -1 || u === endIdx) break;
+    visited[u] = 1;
+    const nu = nodes[u];
+    for (const nbId of nu.neighbors) {
+      const v = idToIdx.get(nbId);
+      if (v === undefined || visited[v]) continue;
+      const nv = nodes[v];
+      const w = Math.hypot(nv.x - nu.x, nv.z - nu.z) + Math.abs(nv.y - nu.y) * 2;
+      if (dist[u] + w < dist[v]) {
+        dist[v] = dist[u] + w;
+        prev[v] = u;
+      }
+    }
+  }
+
+  // Backtrack to first hop after startIdx
+  let cur = endIdx;
+  if (prev[cur] === -1) {
+    return { x: nodes[startIdx].x, z: nodes[startIdx].z };
+  }
+  while (prev[cur] !== -1 && prev[cur] !== startIdx) {
+    cur = prev[cur];
+  }
+  const targetNode =
+    Math.hypot(nodes[startIdx].x - fromX, nodes[startIdx].z - fromZ) > 2.2
+      ? nodes[startIdx]
+      : nodes[cur];
+  return { x: targetNode.x, z: targetNode.z };
+}

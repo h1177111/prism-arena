@@ -221,6 +221,15 @@ class SoundEngine {
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + 0.21);
+    } else if (kind === 'glass_break') {
+      this.playGlassBreak(volumeScale);
+      return;
+    } else if (kind === 'wall_breach') {
+      this.playExplosion(volumeScale * 0.85);
+      return;
+    } else if (kind === 'rappel') {
+      this.playRappel(true);
+      return;
     } else {
       osc.type = 'square';
       osc.frequency.setValueAtTime(340, now);
@@ -232,6 +241,114 @@ class SoundEngine {
       osc.start(now);
       osc.stop(now + 0.14);
     }
+  }
+
+  public playExplosion(volumeScale = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const duration = 0.65;
+    const sampleRate = ctx.sampleRate;
+    const frameCount = Math.max(1, Math.floor(sampleRate * duration));
+    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i++) {
+      const env = Math.pow(1 - i / frameCount, 1.8);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1100, now);
+    filter.frequency.exponentialRampToValueAtTime(85, now + duration);
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.32 * volumeScale, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + duration);
+
+    // Sub-bass concussive thump
+    const subOsc = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    subOsc.type = 'triangle';
+    subOsc.frequency.setValueAtTime(125, now);
+    subOsc.frequency.exponentialRampToValueAtTime(28, now + 0.42);
+    subGain.gain.setValueAtTime(0.26 * volumeScale, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    subOsc.connect(subGain);
+    subGain.connect(ctx.destination);
+    subOsc.start(now);
+    subOsc.stop(now + 0.46);
+  }
+
+  public playGlassBreak(volumeScale = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // High-pass crystalline shatter noise burst
+    const duration = 0.22;
+    const frameCount = Math.max(1, Math.floor(ctx.sampleRate * duration));
+    const buffer = ctx.createBuffer(1, frameCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i++) {
+      const env = Math.pow(1 - i / frameCount, 2.2);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2200, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.16 * volumeScale, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + duration);
+
+    // Staggered glass shard chimes
+    const freqs = [2450, 3280, 4120, 2890];
+    freqs.forEach((f, idx) => {
+      const t = now + idx * 0.025;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f + Math.random() * 260, t);
+      g.gain.setValueAtTime(0.075 * volumeScale, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.1);
+    });
+  }
+
+  public playRappel(attach = true): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(attach ? 220 : 480, now);
+    osc.frequency.exponentialRampToValueAtTime(attach ? 520 : 190, now + 0.14);
+    gain.gain.setValueAtTime(0.085, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
   }
 
   public playFootstep(): void {

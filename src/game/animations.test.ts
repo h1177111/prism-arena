@@ -75,3 +75,60 @@ test('computeCombatantPose animates stride, spawn pop-in, and eased KO topple', 
   });
   assert.equal(koDone.visible, false);
 });
+
+test('computeViewmodelTransform and computeCombatantPose react cleanly to Q/E lean', () => {
+  const vmCenter = computeViewmodelTransform({
+    walkDist: 0,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+    lean: 0,
+  });
+  const vmLeft = computeViewmodelTransform({
+    walkDist: 0,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+    lean: -1,
+  });
+  const vmRight = computeViewmodelTransform({
+    walkDist: 0,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+    lean: 1,
+  });
+  assert.ok(vmLeft.rotZ > vmCenter.rotZ && vmLeft.x < vmCenter.x);
+  assert.ok(vmRight.rotZ < vmCenter.rotZ && vmRight.x > vmCenter.x);
+
+  const poseLeft = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    lean: -1,
+  });
+  const poseRight = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    lean: 1,
+  });
+  assert.ok(poseLeft.torsoRoll > 0.25 && poseLeft.torsoOffsetX < -0.15);
+  assert.ok(poseRight.torsoRoll < -0.25 && poseRight.torsoOffsetX > 0.15);
+});
+

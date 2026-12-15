@@ -210,7 +210,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               data-start="true"
               className="w-full py-3 px-5 text-sm sm:text-base font-display font-bold tracking-wide text-slate-950 bg-amber-400 hover:bg-amber-300 active:bg-amber-500 rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
-              {gameMode === 'tactical' ? 'Deploy Operator' : 'Enter Arena'}
+              Enter Map Vote
             </button>
           </div>
 
@@ -286,7 +286,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <div
               data-testid="selected-operator-card"
               className="rounded border border-slate-700/80 bg-[#111928] p-2.5 sm:p-3 space-y-1.5"
-              style={{ borderLeftWidth: 4, borderLeftColor: selectedOp.accentHex }}
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="flex items-baseline gap-2">
@@ -315,8 +314,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       {/* Bottom Safe Margin Control Hint */}
       <div className="text-[10px] sm:text-xs text-slate-400 tracking-wide hud-text-shadow">
         {touchEnabled
-          ? 'Left Move · Drag Aim · Fire / Jump / Vent · Gadget / Crouch / Act · Tap Weapons'
-          : 'WASD Move · Mouse / ← → Aim · Click / F Fire · Q Gadget · E Plant/Defuse · C Crouch · 1–3 Weapons · R Vent · Space Jump · Tab Standings'}
+          ? 'Left Move · Drag Aim · Fire / Jump / Vent · PK-L / PK-R Peek · Tech / Breach / Duck / Act · Tap Weapons'
+          : 'WASD Move · Mouse / ← → Aim · Q / E Peek · Click Fire · X Gadget · G Breach Charge · F Rappel / Plant / Defuse · C Crouch · 1–3 Weapons · R Vent · Space Jump'}
       </div>
     </div>
   );

@@ -53,7 +53,8 @@ export class LaserGameServer {
             msg.name,
             msg.preferredTeam,
             msg.mode,
-            msg.operatorId
+            msg.operatorId,
+            { mapId: msg.mapId, useSiegeLobby: msg.useSiegeLobby }
           );
           joinedPlayerId = id;
           this.clients.set(id, ws);

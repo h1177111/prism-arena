@@ -6,6 +6,7 @@ export interface ViewmodelMotionInput {
   lookSwayX: number;
   lookSwayY: number;
   landingDip: number;
+  lean?: number; // -1 = peek left, 0 = center, +1 = peek right
 }
 
 export interface ViewmodelTransform {
@@ -27,8 +28,10 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
     lookSwayX,
     lookSwayY,
     landingDip,
+    lean = 0,
   } = input;
 
+  const clampedLean = Math.max(-1, Math.min(1, lean));
   const swapEase = 1 - Math.pow(1 - Math.max(0, Math.min(1, swapProgress)), 3);
   const swapDip = (1 - swapEase) * -0.18;
   const swapRoll = (1 - swapEase) * 0.35;
@@ -40,12 +43,12 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
   const reloadBack = reloadProgress * 0.06;
 
   return {
-    x: 0.28 + swayX + reloadProgress * 0.04,
-    y: -0.24 + swayY + reloadDip + swapDip,
+    x: 0.28 + swayX + reloadProgress * 0.04 + clampedLean * 0.024,
+    y: -0.24 + swayY + reloadDip + swapDip + Math.abs(clampedLean) * 0.012,
     z: -0.45 + recoil + reloadBack,
     rotX: recoil * 1.45 - reloadProgress * 0.48 - landingDip * 0.65 - (1 - swapEase) * 0.32,
-    rotY: lookSwayX * 1.15 - reloadProgress * 0.28,
-    rotZ: swapRoll + reloadProgress * 0.24 - lookSwayX * 0.9,
+    rotY: lookSwayX * 1.15 - reloadProgress * 0.28 - clampedLean * 0.03,
+    rotZ: swapRoll + reloadProgress * 0.24 - lookSwayX * 0.9 - clampedLean * 0.14,
     coreIntensity: Math.max(0.45, 1.4 - reloadProgress * 0.85 + recoil * 4.5 + (1 - swapEase) * 0.6),
   };
 }
@@ -57,12 +60,15 @@ export interface CombatantMotionInput {
   spawnElapsedSec: number;
   koElapsedSec: number;
   isDead: boolean;
+  lean?: number; // -1 = left, 0 = center, +1 = right
 }
 
 export interface CombatantMotionPose {
   legSwing: number;
   torsoTwist: number;
   torsoLean: number;
+  torsoRoll: number;
+  torsoOffsetX: number;
   bobY: number;
   scaleX: number;
   scaleY: number;
@@ -80,6 +86,7 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     spawnElapsedSec,
     koElapsedSec,
     isDead,
+    lean = 0,
   } = input;
 
   if (isDead) {
@@ -88,6 +95,8 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
         legSwing: 0,
         torsoTwist: 0,
         torsoLean: 0,
+        torsoRoll: 0,
+        torsoOffsetX: 0,
         bobY: 0,
         scaleX: 0.55,
         scaleY: 0.55,
@@ -104,6 +113,8 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
       legSwing: 0,
       torsoTwist: 0,
       torsoLean: 0,
+      torsoRoll: 0,
+      torsoOffsetX: 0,
       bobY: -eased * 0.15,
       scaleX: shrink,
       scaleY: shrink,
@@ -114,10 +125,13 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     };
   }
 
+  const clampedLean = Math.max(-1, Math.min(1, lean));
   const speedFactor = Math.min(1, horizontalSpeed / 7.5);
   const legSwing = Math.sin(stridePhase) * Math.min(0.58, speedFactor * 0.56);
   const torsoTwist = Math.sin(stridePhase) * 0.085 * speedFactor;
   const torsoLean = -speedFactor * 0.075;
+  const torsoRoll = clampedLean * -0.30;
+  const torsoOffsetX = clampedLean * 0.18;
   const bobY = Math.abs(Math.sin(stridePhase)) * 0.055 * speedFactor;
 
   // Squash/stretch on vertical movement
@@ -138,6 +152,8 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     legSwing,
     torsoTwist,
     torsoLean,
+    torsoRoll,
+    torsoOffsetX,
     bobY,
     scaleX: stretchXZ,
     scaleY: stretchY,

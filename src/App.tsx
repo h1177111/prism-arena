@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud.tsx';
+import { SiegeLobbyModal } from './components/SiegeLobbyModal.tsx';
 import { GameOverModal, PauseModal, ScoreboardOverlay } from './components/StatusModals.tsx';
 import { TitleOverlay } from './components/TitleOverlay.tsx';
 import { LaserArenaEngine, type EngineHudFrame } from './game/LaserArenaEngine.ts';
@@ -10,12 +11,14 @@ import {
   isOfflineModeForced,
   resolveWebSocketUrl,
 } from './game/mobile.ts';
+import { DEFAULT_MAP_ID } from './shared/maps.ts';
 import type { OperatorId } from './shared/operators.ts';
 import type {
   ClientMessage,
   EliminationEvent,
   GameMode,
   GamePhase,
+  MapId,
   MatchSnapshot,
   ServerMessage,
   TeamId,
@@ -23,6 +26,7 @@ import type {
 } from './shared/types.ts';
 
 const INITIAL_HUD: EngineHudFrame = {
+  mapId: DEFAULT_MAP_ID,
   hp: 100,
   maxHp: 100,
   shield: 50,
@@ -58,7 +62,13 @@ const INITIAL_HUD: EngineHudFrame = {
   gadgetCharges: 2,
   maxGadgetCharges: 2,
   gadgetCooldownSec: 0,
+  breachCharges: 2,
+  maxBreachCharges: 2,
+  breachCooldownSec: 0,
   crouching: false,
+  lean: 0,
+  leanTarget: 0,
+  rappelling: false,
   shieldActive: false,
   shieldDurability: 0,
   cloaked: false,
@@ -69,11 +79,11 @@ const INITIAL_HUD: EngineHudFrame = {
   nearPrompt: null,
 };
 
-const INITIAL_PHASE: GamePhase =
+const AUTOSTART =
   typeof window !== 'undefined' &&
-  new URLSearchParams(window.location.search).get('autostart') === '1'
-    ? 'playing'
-    : 'title';
+  new URLSearchParams(window.location.search).get('autostart') === '1';
+
+const INITIAL_PHASE: GamePhase = AUTOSTART ? 'playing' : 'title';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -126,6 +136,24 @@ export default function App() {
     }, 3200);
   }, []);
 
+  const syncPhaseFromSnapshot = useCallback(
+    (snap: MatchSnapshot) => {
+      if (phaseRef.current === 'title' || phaseRef.current === 'paused') return;
+      if (snap.lobby && snap.lobby.stage !== 'live') {
+        if (phaseRef.current !== 'lobby') {
+          setPhase('lobby');
+        }
+        return;
+      }
+      if (snap.phase === 'ended' && phaseRef.current !== 'gameover') {
+        setPhase('gameover');
+      } else if (snap.phase === 'active' && (phaseRef.current === 'lobby' || phaseRef.current === 'gameover')) {
+        setPhase('playing');
+      }
+    },
+    [setPhase]
+  );
+
   const handleServerMessage = useCallback(
     (msg: ServerMessage) => {
       if (msg.type === 'welcome') {
@@ -133,16 +161,15 @@ export default function App() {
         engineRef.current?.setLocalPlayerId(msg.playerId);
         setSnapshot(msg.snapshot);
         engineRef.current?.ingestSnapshot(msg.snapshot);
+        syncPhaseFromSnapshot(msg.snapshot);
       } else if (msg.type === 'snapshot') {
         setSnapshot(msg.snapshot);
         engineRef.current?.ingestSnapshot(msg.snapshot);
-        if (msg.snapshot.phase === 'ended' && phaseRef.current === 'playing') {
-          setPhase('gameover');
-        } else if (msg.snapshot.phase === 'active' && phaseRef.current === 'gameover') {
-          setPhase('playing');
-        }
+        syncPhaseFromSnapshot(msg.snapshot);
       } else if (msg.type === 'beam') {
         engineRef.current?.spawnBeam(msg.beam);
+      } else if (msg.type === 'explosion') {
+        engineRef.current?.handleExplosionEvent(msg.explosion);
       } else if (msg.type === 'hit') {
         engineRef.current?.handleHitEvent(
           msg.targetId,
@@ -164,7 +191,7 @@ export default function App() {
         }
       }
     },
-    [setPhase, showBanner]
+    [showBanner, syncPhaseFromSnapshot]
   );
 
   const sendMessage = useCallback((msg: ClientMessage) => {
@@ -184,18 +211,52 @@ export default function App() {
       document.activeElement.blur();
     }
     joinedRef.current = true;
+    const useSiegeLobby = !AUTOSTART;
+    setPhase(useSiegeLobby ? 'lobby' : 'playing');
     sendMessage({
       type: 'join',
       name: callsignRef.current.trim() || 'Striker',
       preferredTeam: preferredTeamRef.current,
       mode: gameModeRef.current,
       operatorId: operatorIdRef.current,
+      useSiegeLobby,
     });
-    setPhase('playing');
   }, [sendMessage, setPhase]);
 
   const handleRestartMatch = useCallback(() => {
-    sendMessage({ type: 'restart', mode: gameModeRef.current });
+    const useSiegeLobby = !AUTOSTART;
+    setPhase(useSiegeLobby ? 'lobby' : 'playing');
+    sendMessage({
+      type: 'restart',
+      mode: gameModeRef.current,
+      useSiegeLobby,
+    });
+  }, [sendMessage, setPhase]);
+
+  const handleVoteMap = useCallback(
+    (mapId: MapId, lockNow = false) => {
+      sendMessage({ type: 'vote_map', mapId, lockNow });
+    },
+    [sendMessage]
+  );
+
+  const handleSelectLobbyOperator = useCallback(
+    (id: OperatorId) => {
+      setOperatorId(id);
+      sendMessage({ type: 'select_operator', operatorId: id });
+    },
+    [sendMessage]
+  );
+
+  const handleSelectSpawn = useCallback(
+    (spawnId: string) => {
+      sendMessage({ type: 'select_spawn', spawnId });
+    },
+    [sendMessage]
+  );
+
+  const handleReadyDeploy = useCallback(() => {
+    sendMessage({ type: 'ready_deploy' });
     setPhase('playing');
   }, [sendMessage, setPhase]);
 
@@ -231,6 +292,9 @@ export default function App() {
       onGadgetCommand: (origin, dir) => {
         sendMessage({ type: 'gadget', origin, dir });
       },
+      onBreachChargeCommand: (origin, dir) => {
+        sendMessage({ type: 'breach_charge', origin, dir });
+      },
       onInteractChange: (active) => {
         sendMessage({ type: 'interact', active });
       },
@@ -255,7 +319,7 @@ export default function App() {
       if (closed || localSessionRef.current) return;
       const session = new LocalArenaSession(handleServerMessage);
       localSessionRef.current = session;
-      if (phaseRef.current === 'playing' || joinedRef.current) {
+      if (phaseRef.current === 'playing' || phaseRef.current === 'lobby' || joinedRef.current) {
         joinedRef.current = true;
         session.send({
           type: 'join',
@@ -263,6 +327,7 @@ export default function App() {
           preferredTeam: preferredTeamRef.current,
           mode: gameModeRef.current,
           operatorId: operatorIdRef.current,
+          useSiegeLobby: phaseRef.current === 'lobby',
         });
       }
     };
@@ -307,7 +372,7 @@ export default function App() {
           fallbackTimer = null;
         }
         stopLocalFallback();
-        if (phaseRef.current === 'playing' || joinedRef.current) {
+        if (phaseRef.current === 'playing' || phaseRef.current === 'lobby' || joinedRef.current) {
           joinedRef.current = true;
           ws.send(
             JSON.stringify({
@@ -316,6 +381,7 @@ export default function App() {
               preferredTeam: preferredTeamRef.current,
               mode: gameModeRef.current,
               operatorId: operatorIdRef.current,
+              useSiegeLobby: phaseRef.current === 'lobby',
             } satisfies ClientMessage)
           );
         }
@@ -401,8 +467,16 @@ export default function App() {
     engineRef.current?.triggerGadget();
   }, []);
 
+  const handleTriggerBreachCharge = useCallback(() => {
+    engineRef.current?.triggerBreachCharge();
+  }, []);
+
   const handleToggleCrouch = useCallback(() => {
     engineRef.current?.toggleCrouch();
+  }, []);
+
+  const handleLeanChange = useCallback((dir: -1 | 0 | 1) => {
+    engineRef.current?.setTouchLean(dir);
   }, []);
 
   const handleInteractChange = useCallback((active: boolean) => {
@@ -467,6 +541,19 @@ export default function App() {
         />
       )}
 
+      {phase === 'lobby' && snapshot && (
+        <SiegeLobbyModal
+          snapshot={snapshot}
+          localPlayerId={localPlayerId}
+          selectedOperatorId={operatorId}
+          onVoteMap={handleVoteMap}
+          onSelectOperator={handleSelectLobbyOperator}
+          onSelectSpawn={handleSelectSpawn}
+          onReadyDeploy={handleReadyDeploy}
+          onBackToTitle={() => setPhase('title')}
+        />
+      )}
+
       {phase === 'playing' && (
         <GameHud
           hud={hud}
@@ -482,7 +569,9 @@ export default function App() {
           onToggleScoreboard={() => setShowScoreboard((s) => !s)}
           onSelectWeapon={handleSelectWeapon}
           onTriggerGadget={handleTriggerGadget}
+          onTriggerBreachCharge={handleTriggerBreachCharge}
           onToggleCrouch={handleToggleCrouch}
+          onLeanChange={handleLeanChange}
           onInteractChange={handleInteractChange}
           onTouchMove={handleTouchMove}
           onTouchLook={handleTouchLook}
