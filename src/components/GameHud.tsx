@@ -2,12 +2,13 @@ import React from 'react';
 import { ARENA_HALF_SIZE } from '../shared/arena.ts';
 import { getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS } from '../shared/operators.ts';
-import {
-  WEAPONS,
-  type EliminationEvent,
-  type MatchSnapshot,
-  type WeaponId,
+import type {
+  EliminationEvent,
+  MapId,
+  MatchSnapshot,
+  WeaponId,
 } from '../shared/types.ts';
+import { WEAPONS } from '../shared/types.ts';
 import type { EngineHudFrame } from '../game/LaserArenaEngine.ts';
 import { TouchControls } from './TouchControls.tsx';
 
@@ -27,6 +28,7 @@ interface GameHudProps {
   onTriggerGadget: () => void;
   onTriggerBreachCharge: () => void;
   onToggleCrouch: () => void;
+  onToggleProne: () => void;
   onLeanChange: (dir: -1 | 0 | 1) => void;
   onInteractChange: (active: boolean) => void;
   onTouchMove: (right: number, forward: number, sprinting: boolean) => void;
@@ -42,6 +44,54 @@ function formatClock(sec: number): string {
   const s = sec % 60;
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
+
+const RadarStaticLayer = React.memo(function RadarStaticLayer({
+  mapId,
+  mapSize,
+}: {
+  mapId: MapId;
+  mapSize: number;
+}) {
+  const mapDef = getMapDefinition(mapId);
+  const toMapCoord = (worldVal: number) =>
+    ((worldVal + ARENA_HALF_SIZE) / (ARENA_HALF_SIZE * 2)) * mapSize;
+
+  return (
+    <g>
+      {mapDef.boxes
+        .filter(
+          (b) =>
+            !b.id.startsWith('wall-') &&
+            b.kind !== 'floor_slab' &&
+            b.kind !== 'soft_wall' &&
+            b.kind !== 'glass'
+        )
+        .map((box) => {
+          const x = toMapCoord(box.minX);
+          const y = toMapCoord(box.minZ);
+          const w = Math.max(1.8, toMapCoord(box.maxX) - x);
+          const h = Math.max(1.8, toMapCoord(box.maxZ) - y);
+          const fill =
+            box.kind === 'platform'
+              ? '#1e293b'
+              : box.kind === 'wall'
+                ? '#64748b'
+                : '#334155';
+          return (
+            <rect
+              key={box.id}
+              x={x}
+              y={y}
+              width={w}
+              height={h}
+              fill={fill}
+              opacity={box.kind === 'platform' ? 0.55 : 0.88}
+            />
+          );
+        })}
+    </g>
+  );
+});
 
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
@@ -59,6 +109,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTriggerGadget,
   onTriggerBreachCharge,
   onToggleCrouch,
+  onToggleProne,
   onLeanChange,
   onInteractChange,
   onTouchMove,
@@ -164,6 +215,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           breachCharges={hud.breachCharges}
           breachCooldownSec={hud.breachCooldownSec}
           crouching={hud.crouching}
+          prone={hud.prone}
           lean={hud.leanTarget}
           rappelling={hud.rappelling}
           hasInteractPrompt={Boolean(hud.nearPrompt)}
@@ -176,6 +228,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           onGadget={onTriggerGadget}
           onBreachCharge={onTriggerBreachCharge}
           onToggleCrouch={onToggleCrouch}
+          onToggleProne={onToggleProne}
           onLeanChange={onLeanChange}
           onInteractChange={onInteractChange}
         />
@@ -183,21 +236,19 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* TOP-LEFT: Corner Radar Minimap */}
       <div className="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-col gap-1">
-        <div
-          className="relative w-[62px] h-[62px] sm:w-[136px] sm:h-[136px] rounded-md border border-slate-700/80 overflow-hidden"
-          style={{ backgroundColor: 'rgba(10, 15, 24, 0.86)' }}
-        >
+        <div className="relative w-[62px] h-[62px] sm:w-[136px] sm:h-[136px] sci-panel sci-chamfer-sm overflow-hidden">
           <svg
             viewBox={`0 0 ${mapSize} ${mapSize}`}
             className="w-full h-full block"
             aria-label="Arena Radar"
           >
-            {/* Dynamic map blueprint geometry & intact destructibles */}
+            <RadarStaticLayer mapId={mapDef.id} mapSize={mapSize} />
+
+            {/* Intact Destructibles (Soft Walls & Tempered Glass) */}
             {mapDef.boxes
               .filter(
                 (b) =>
-                  !b.id.startsWith('wall-') &&
-                  b.kind !== 'floor_slab' &&
+                  (b.kind === 'soft_wall' || b.kind === 'glass') &&
                   !brokenSet.has(b.id)
               )
               .map((box) => {
@@ -205,16 +256,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                 const y = toMapCoord(box.minZ);
                 const w = Math.max(1.8, toMapCoord(box.maxX) - x);
                 const h = Math.max(1.8, toMapCoord(box.maxZ) - y);
-                const fill =
-                  box.kind === 'soft_wall'
-                    ? '#f59e0b'
-                    : box.kind === 'glass'
-                      ? '#38bdf8'
-                      : box.kind === 'platform'
-                        ? '#1e293b'
-                        : box.kind === 'wall'
-                          ? '#64748b'
-                          : '#334155';
                 return (
                   <rect
                     key={box.id}
@@ -222,8 +263,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                     y={y}
                     width={w}
                     height={h}
-                    fill={fill}
-                    opacity={box.kind === 'platform' ? 0.55 : 0.88}
+                    fill={box.kind === 'soft_wall' ? '#f59e0b' : '#38bdf8'}
+                    opacity={0.9}
                   />
                 );
               })}
@@ -374,7 +415,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* TOP-CENTER: Tactical Round / Score Cluster */}
       <div className="fixed top-2.5 sm:top-4 left-[164px] sm:left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1">
-        <div className="flex items-center gap-1 sm:gap-3 px-1.5 py-1 sm:px-4 sm:py-1.5 rounded-md border border-slate-700/80 bg-[#0b101b]/92">
+        <div className="flex items-center gap-1 sm:gap-3 px-2 py-1 sm:px-4 sm:py-1.5 sci-panel sci-chamfer-sm">
           <div className="flex items-center gap-1 sm:gap-2">
             <span className="hidden sm:inline text-[11px] uppercase tracking-wider text-cyan-300 font-semibold">
               Cobalt
@@ -418,7 +459,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <div
                   data-testid="round-clock"
                   className={`text-xs sm:text-base font-mono-num font-bold leading-none mt-0.5 ${
-                    tac.plantedSiteId ? 'text-rose-400 animate-pulse' : 'text-slate-100'
+                    tac.plantedSiteId ? 'text-rose-400' : 'text-slate-100'
                   }`}
                 >
                   {tac.plantedSiteId
@@ -453,7 +494,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
 
         {isTactical && (
-          <div className="flex items-center gap-2 sm:gap-3 text-[8px] sm:text-[10px] font-mono-num text-slate-300 bg-[#0b101b]/88 border border-slate-800 rounded px-2 sm:px-2.5 py-0.5 whitespace-nowrap">
+          <div className="flex items-center gap-2 sm:gap-3 text-[8px] sm:text-[10px] font-mono-num text-slate-300 sci-panel sci-chamfer-sm px-2 sm:px-2.5 py-0.5 whitespace-nowrap">
             <span className="text-cyan-300">ALIVE {aliveCobalt}</span>
             <span className="hidden sm:inline text-slate-500">FIRST TO {targetScore}</span>
             <span className="text-rose-300">ALIVE {aliveCrimson}</span>
@@ -715,19 +756,24 @@ export const GameHud: React.FC<GameHudProps> = ({
         <div className="flex flex-wrap items-center gap-1 text-[9px] sm:text-[10px] font-mono-num">
           <span
             data-testid="hud-operator"
-            className="px-1.5 py-0.5 rounded bg-[#0b101b]/92 border border-slate-700 text-slate-100 font-bold uppercase"
+            className="px-1.5 py-0.5 sci-chamfer-sm bg-[#0b111e] border border-cyan-500/40 text-slate-100 font-bold uppercase"
           >
             {opSpec.codename}
           </span>
-          {hud.crouching && (
-            <span data-testid="hud-crouch" className="px-1.5 py-0.5 rounded bg-slate-800 border border-amber-400/70 text-amber-200">
+          {hud.prone && (
+            <span data-testid="hud-prone" className="px-1.5 py-0.5 sci-chamfer-sm bg-[#0d1f2d] border border-cyan-400/80 text-cyan-200">
+              PRONE
+            </span>
+          )}
+          {hud.crouching && !hud.prone && (
+            <span data-testid="hud-crouch" className="px-1.5 py-0.5 sci-chamfer-sm bg-slate-800 border border-amber-400/70 text-amber-200">
               CROUCH
             </span>
           )}
           {hud.leanTarget !== 0 && (
             <span
               data-testid="hud-peek-badge"
-              className={`px-1.5 py-0.5 rounded border ${
+              className={`px-1.5 py-0.5 sci-chamfer-sm border ${
                 hud.leanTarget < 0
                   ? 'bg-cyan-950 border-cyan-400/80 text-cyan-200'
                   : 'bg-amber-950 border-amber-400/80 text-amber-200'
@@ -737,44 +783,44 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           )}
           {hud.rappelling && (
-            <span data-testid="hud-rappel" className="px-1.5 py-0.5 rounded bg-[#18261a] border border-emerald-400/80 text-emerald-200">
+            <span data-testid="hud-rappel" className="px-1.5 py-0.5 sci-chamfer-sm bg-[#18261a] border border-emerald-400/80 text-emerald-200">
               RAPPEL
             </span>
           )}
           {hud.vestArmor && (
-            <span className="px-1.5 py-0.5 rounded bg-[#0e2236] border border-cyan-400/70 text-cyan-200">
+            <span className="px-1.5 py-0.5 sci-chamfer-sm bg-[#0e2236] border border-cyan-400/70 text-cyan-200">
               VEST
             </span>
           )}
           {hud.shieldActive && (
-            <span className="px-1.5 py-0.5 rounded bg-[#0e2236] border border-sky-400 text-sky-200">
+            <span className="px-1.5 py-0.5 sci-chamfer-sm bg-[#0e2236] border border-sky-400 text-sky-200">
               SHD {Math.round(hud.shieldDurability)}
             </span>
           )}
           {hud.cloaked && (
-            <span className="px-1.5 py-0.5 rounded bg-indigo-950 border border-indigo-400 text-indigo-200">
+            <span className="px-1.5 py-0.5 sci-chamfer-sm bg-indigo-950 border border-indigo-400 text-indigo-200">
               CLOAKED
             </span>
           )}
           {hud.revealed && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-400 text-amber-200">
+            <span className="px-1.5 py-0.5 sci-chamfer-sm bg-amber-950 border border-amber-400 text-amber-200">
               SPOTTED
             </span>
           )}
           {hud.jammed && (
-            <span className="px-1.5 py-0.5 rounded bg-purple-950 border border-purple-400 text-purple-200">
+            <span className="px-1.5 py-0.5 sci-chamfer-sm bg-purple-950 border border-purple-400 text-purple-200">
               JAMMED
             </span>
           )}
           {hud.slowed && (
-            <span className="px-1.5 py-0.5 rounded bg-rose-950 border border-rose-400 text-rose-200">
+            <span className="px-1.5 py-0.5 sci-chamfer-sm bg-rose-950 border border-rose-400 text-rose-200">
               SNARED
             </span>
           )}
         </div>
 
         <div
-          className={`rounded-md border bg-[#0b101b]/90 transition-colors ${
+          className={`sci-panel sci-chamfer-sm transition-colors ${
             touchEnabled
               ? 'w-[156px] sm:w-52 px-2.5 py-1.5 space-y-1'
               : 'w-[156px] sm:w-64 px-2.5 py-1.5 sm:px-3.5 sm:py-3 space-y-1 sm:space-y-2'
@@ -783,7 +829,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               ? 'border-amber-400/80 anim-overcharge-glow'
               : lowHp
                 ? 'border-rose-500/70'
-                : 'border-slate-700/80'
+                : ''
           }`}
         >
           <div className="flex items-baseline justify-between">
@@ -794,7 +840,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               {Math.round(hud.shield)}
             </span>
           </div>
-          <div className={`relative bg-slate-800 rounded-sm overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2'}`}>
+          <div className={`relative bg-slate-800 overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2'}`}>
             <div
               className="absolute inset-y-0 left-0 bg-cyan-200/45 transition-[width] duration-350 ease-out"
               style={{ width: `${Math.max(0, Math.min(100, (hud.shield / hud.maxShield) * 100))}%` }}
@@ -818,7 +864,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               {Math.round(hud.hp)}
             </span>
           </div>
-          <div className={`relative bg-slate-800 rounded-sm overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2.5'}`}>
+          <div className={`relative bg-slate-800 overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2.5'}`}>
             <div
               className="absolute inset-y-0 left-0 bg-rose-300/55 transition-[width] duration-400 ease-out"
               style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
@@ -832,7 +878,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           {hud.overcharged && (
-            <div className={`font-mono-num text-amber-300 pt-0.5 animate-pulse truncate ${touchEnabled ? 'text-[9px]' : 'text-[9px] sm:text-[11px]'}`}>
+            <div className={`font-mono-num text-amber-300 pt-0.5 truncate ${touchEnabled ? 'text-[9px]' : 'text-[9px] sm:text-[11px]'}`}>
               OVERCHARGE · 1.35x
             </div>
           )}
@@ -849,9 +895,44 @@ export const GameHud: React.FC<GameHudProps> = ({
       >
         {!touchEnabled && (
           <div className="flex flex-col gap-1 items-end pointer-events-auto">
+            <div className="grid grid-cols-2 gap-1 w-[196px] sm:w-72">
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-stance-crouch"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleCrouch();
+                }}
+                className={`px-2 py-0.5 sci-chamfer-sm border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
+                  hud.crouching && !hud.prone
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                [C] CROUCH
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-stance-prone"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleProne();
+                }}
+                className={`px-2 py-0.5 sci-chamfer-sm border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
+                  hud.prone
+                    ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
+                    : 'border-slate-700 bg-[#0b111e] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                [Z] PRONE
+              </button>
+            </div>
+
             <div
               data-testid="hud-peek"
-              className="flex items-center justify-between gap-1.5 rounded-md border border-slate-700/80 bg-[#0b101b]/90 px-2 py-1 w-[196px] sm:w-72"
+              className="flex items-center justify-between gap-1.5 sci-panel sci-chamfer-sm px-2 py-1 w-[196px] sm:w-72"
             >
               <button
                 type="button"
@@ -861,7 +942,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onLeanChange(-1);
                 }}
-                className={`px-2 py-0.5 rounded border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
                   hud.leanTarget < 0
                     ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
                     : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
@@ -880,7 +961,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onLeanChange(1);
                 }}
-                className={`px-2 py-0.5 rounded border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 border text-[10px] sm:text-xs font-mono-num font-bold transition-colors cursor-pointer ${
                   hud.leanTarget > 0
                     ? 'border-amber-400 bg-amber-500/25 text-amber-200'
                     : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
@@ -898,10 +979,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onTriggerBreachCharge();
               }}
-              className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
+              className={`flex items-center justify-between gap-2 sci-chamfer-sm border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
                 hud.breachCharges > 0 && hud.breachCooldownSec <= 0
-                  ? 'border-orange-400/75 bg-[#1a130c]/92 text-orange-100 hover:border-orange-300'
-                  : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400'
+                  ? 'border-orange-400/75 bg-[#1a130c] text-orange-100 hover:border-orange-300'
+                  : 'border-slate-700/80 bg-[#0b111e] text-slate-400'
               }`}
             >
               <span className="text-[10px] sm:text-xs font-semibold truncate">
@@ -922,12 +1003,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onTriggerGadget();
               }}
-              className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
+              className={`flex items-center justify-between gap-2 sci-chamfer-sm border px-2.5 py-1 text-left transition-colors cursor-pointer w-[196px] sm:w-72 ${
                 hud.jammed
-                  ? 'border-purple-500 bg-[#1c0f29]/90 text-purple-200'
+                  ? 'border-purple-500 bg-[#1c0f29] text-purple-200'
                   : hud.gadgetCharges > 0 && hud.gadgetCooldownSec <= 0
-                    ? 'border-cyan-500/70 bg-[#0d1726]/92 text-slate-100 hover:border-cyan-300'
-                    : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400'
+                    ? 'border-cyan-500/70 bg-[#0d1726] text-slate-100 hover:border-cyan-300'
+                    : 'border-slate-700/80 bg-[#0b111e] text-slate-400'
               }`}
             >
               <span className="text-[10px] sm:text-xs font-semibold truncate">
@@ -958,12 +1039,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onSelectWeapon(wid);
                 }}
-                className={`rounded-md border text-left transition-all duration-150 cursor-pointer active:scale-[0.97] ${
+                className={`sci-chamfer-sm border text-left transition-all duration-150 cursor-pointer active:scale-[0.97] ${
                   touchEnabled ? 'px-2 py-1' : 'px-2 py-1 sm:px-2.5 sm:py-1.5'
                 } ${
                   active
                     ? 'border-amber-400 bg-[#172033] text-slate-100 -translate-y-0.5'
-                    : 'border-slate-700/80 bg-[#0b101b]/88 text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                    : 'border-slate-700/80 bg-[#0b111e] text-slate-400 hover:text-slate-200 hover:border-slate-500'
                 }`}
               >
                 <div className={`font-semibold whitespace-nowrap ${touchEnabled ? 'text-[10px]' : 'text-[10px] sm:text-[11px]'}`}>
@@ -985,7 +1066,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
 
         <div
-          className={`rounded-md border border-slate-700/80 bg-[#0b101b]/90 ${
+          className={`sci-panel sci-chamfer-sm ${
             touchEnabled ? 'w-[196px] sm:w-52 px-2.5 py-1.5' : 'w-[196px] sm:w-72 px-2.5 py-1.5 sm:px-3.5 sm:py-2.5'
           }`}
         >
@@ -1004,10 +1085,10 @@ export const GameHud: React.FC<GameHudProps> = ({
               {Math.round(hud.energy)}/{spec.maxEnergy}
             </span>
           </div>
-          <div className={`bg-slate-800 rounded-sm overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2'}`}>
+          <div className={`bg-slate-800 overflow-hidden ${touchEnabled ? 'h-1.5' : 'h-1.5 sm:h-2'}`}>
             <div
               className={`h-full transition-[width] duration-75 ${
-                hud.reloading ? 'bg-amber-200 animate-pulse' : 'bg-amber-400'
+                hud.reloading ? 'bg-cyan-300' : 'bg-amber-400'
               }`}
               style={{ width: `${Math.max(0, Math.min(100, (hud.energy / spec.maxEnergy) * 100))}%` }}
             />

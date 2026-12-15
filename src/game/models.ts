@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ARENA_HALF_SIZE, type ArenaBox } from '../shared/arena.ts';
 import { getMapDefinition, type MapDefinition } from '../shared/maps.ts';
 import type { BotArchetype, GadgetKind, PickupKind, TeamId } from '../shared/types.ts';
@@ -443,6 +444,31 @@ export function buildArenaScene(
     cableMat
   );
 
+  const staticBuckets = {
+    wallNoShadow: [] as THREE.BufferGeometry[],
+    wallShadow: [] as THREE.BufferGeometry[],
+    slab: [] as THREE.BufferGeometry[],
+    deck: [] as THREE.BufferGeometry[],
+    plinth: [] as THREE.BufferGeometry[],
+    trimNeutral: [] as THREE.BufferGeometry[],
+    trimCobalt: [] as THREE.BufferGeometry[],
+    trimCrimson: [] as THREE.BufferGeometry[],
+  };
+
+  const pushBox = (
+    bucket: THREE.BufferGeometry[],
+    w: number,
+    h: number,
+    d: number,
+    tx: number,
+    ty: number,
+    tz: number
+  ) => {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    geo.translate(tx, ty, tz);
+    bucket.push(geo);
+  };
+
   for (const box of mapDef.boxes) {
     const w = Math.max(0.05, box.maxX - box.minX);
     const h = Math.max(0.05, box.maxY - box.minY);
@@ -451,29 +477,18 @@ export function buildArenaScene(
     const cy = (box.minY + box.maxY) / 2;
     const cz = (box.minZ + box.maxZ) / 2;
 
-    const group = new THREE.Group();
-    group.position.set(cx, cy, cz);
-
-    const bodyGeo = new THREE.BoxGeometry(w, h, d);
-    const bodyMat =
-      box.kind === 'glass'
-        ? glassMat
-        : box.kind === 'soft_wall'
-          ? softWallMat
-          : box.kind === 'floor_slab'
-            ? slabMat
-            : box.kind === 'platform'
-              ? deckMat
-              : wallMat;
-    const body = new THREE.Mesh(bodyGeo, bodyMat);
-    body.castShadow = box.kind !== 'wall' && box.kind !== 'glass';
-    body.receiveShadow = box.kind !== 'glass';
-    group.add(body);
-    wallMeshes.push(body);
-    disposables.push(bodyGeo);
-
     if (box.kind === 'glass') {
-      // Aluminum window frame mullions around glass pane
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      const body = new THREE.Mesh(bodyGeo, glassMat);
+      body.castShadow = false;
+      body.receiveShadow = false;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
       const frameH = 0.09;
       const topFrameGeo = new THREE.BoxGeometry(w + 0.08, frameH, d + 0.08);
       const topFrame = new THREE.Mesh(topFrameGeo, plinthMat);
@@ -486,8 +501,22 @@ export function buildArenaScene(
       disposables.push(topFrameGeo);
 
       destructibleMeshes.set(box.id, { group, box });
-    } else if (box.kind === 'soft_wall') {
-      // Tactical breach frame rails top and bottom
+      root.add(group);
+      continue;
+    }
+
+    if (box.kind === 'soft_wall') {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      const body = new THREE.Mesh(bodyGeo, softWallMat);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
       const railGeo = new THREE.BoxGeometry(w + 0.06, 0.14, d + 0.06);
       const topRail = new THREE.Mesh(railGeo, trimNeutralMat);
       topRail.position.y = h / 2 - 0.12;
@@ -499,7 +528,25 @@ export function buildArenaScene(
       disposables.push(railGeo);
 
       destructibleMeshes.set(box.id, { group, box });
-    } else if (box.kind === 'cover' || box.kind === 'pillar' || box.kind === 'base_arch') {
+      root.add(group);
+      continue;
+    }
+
+    if (
+      detailedModelsEnabled &&
+      (box.kind === 'cover' || box.kind === 'pillar' || box.kind === 'base_arch')
+    ) {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      const body = new THREE.Mesh(bodyGeo, wallMat);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
       const trimMat =
         box.team === 'cobalt'
           ? trimCobaltMat
@@ -520,42 +567,52 @@ export function buildArenaScene(
       disposables.push(plinthGeo);
 
       coverSlots.push({ group, box });
-    } else if (box.kind === 'platform' || box.kind === 'floor_slab') {
-      const edgeGeo = new THREE.BoxGeometry(w + 0.08, 0.08, d + 0.08);
-      const edge = new THREE.Mesh(edgeGeo, box.kind === 'platform' ? trimNeutralMat : plinthMat);
-      edge.position.y = h / 2 - 0.04;
-      group.add(edge);
-      disposables.push(edgeGeo);
-    } else if (box.kind === 'wall') {
-      const trimMat =
-        box.team === 'cobalt'
-          ? trimCobaltMat
-          : box.team === 'crimson'
-            ? trimCrimsonMat
-            : plinthMat;
-      const bandGeo = new THREE.BoxGeometry(
-        w > d ? Math.max(0.1, w - 0.2) : w + 0.06,
-        0.14,
-        d > w ? Math.max(0.1, d - 0.2) : d + 0.06
-      );
-      const band = new THREE.Mesh(bandGeo, trimMat);
-      band.position.y = h / 2 - 0.16;
-      group.add(band);
-
-      if (box.minY < 0.2) {
-        const baseGeo = new THREE.BoxGeometry(w + 0.08, 0.22, d + 0.08);
-        const basePlinth = new THREE.Mesh(baseGeo, plinthMat);
-        basePlinth.position.y = -h / 2 + 0.11;
-        group.add(basePlinth);
-        disposables.push(baseGeo);
-      }
-      disposables.push(bandGeo);
+      root.add(group);
+      continue;
     }
 
-    root.add(group);
+    // Batch all static boxes into merged geometry buckets to slash GPU draw calls
+    if (box.kind === 'floor_slab') {
+      pushBox(staticBuckets.slab, w, h, d, cx, cy, cz);
+      pushBox(staticBuckets.plinth, w + 0.08, 0.08, d + 0.08, cx, cy + h / 2 - 0.04, cz);
+    } else if (box.kind === 'platform') {
+      pushBox(staticBuckets.deck, w, h, d, cx, cy, cz);
+      pushBox(staticBuckets.trimNeutral, w + 0.08, 0.08, d + 0.08, cx, cy + h / 2 - 0.04, cz);
+    } else if (box.kind === 'cover' || box.kind === 'pillar' || box.kind === 'base_arch') {
+      pushBox(staticBuckets.wallShadow, w, h, d, cx, cy, cz);
+      const trimBucket =
+        box.team === 'cobalt'
+          ? staticBuckets.trimCobalt
+          : box.team === 'crimson'
+            ? staticBuckets.trimCrimson
+            : staticBuckets.trimNeutral;
+      pushBox(trimBucket, w + 0.08, 0.1, d + 0.08, cx, cy + h / 2 - 0.18, cz);
+      pushBox(staticBuckets.plinth, w + 0.2, 0.22, d + 0.2, cx, cy - h / 2 + 0.11, cz);
+    } else {
+      // wall
+      pushBox(staticBuckets.wallNoShadow, w, h, d, cx, cy, cz);
+      const bandBucket =
+        box.team === 'cobalt'
+          ? staticBuckets.trimCobalt
+          : box.team === 'crimson'
+            ? staticBuckets.trimCrimson
+            : staticBuckets.plinth;
+      pushBox(
+        bandBucket,
+        w > d ? Math.max(0.1, w - 0.2) : w + 0.06,
+        0.14,
+        d > w ? Math.max(0.1, d - 0.2) : d + 0.06,
+        cx,
+        cy + h / 2 - 0.16,
+        cz
+      );
+      if (box.minY < 0.2) {
+        pushBox(staticBuckets.plinth, w + 0.08, 0.22, d + 0.08, cx, cy - h / 2 + 0.11, cz);
+      }
+    }
   }
 
-  // Ramps & Interior Staircases
+  // Ramps & Interior Staircases (batch treads into trimNeutral bucket)
   for (const ramp of mapDef.ramps) {
     const w = ramp.maxX - ramp.minX;
     const d = ramp.maxZ - ramp.minZ;
@@ -583,26 +640,48 @@ export function buildArenaScene(
     root.add(mesh);
     disposables.push(geo);
 
-    // Add readable stair tread ribs on full-story staircases
     if (rise > 1.2) {
       const steps = 10;
-      const treadGeo =
-        ramp.axis === 'x'
-          ? new THREE.BoxGeometry(0.14, 0.06, Math.max(0.4, d - 0.3))
-          : new THREE.BoxGeometry(Math.max(0.4, w - 0.3), 0.06, 0.14);
-      disposables.push(treadGeo);
+      const tw = ramp.axis === 'x' ? 0.14 : Math.max(0.4, w - 0.3);
+      const td = ramp.axis === 'x' ? Math.max(0.4, d - 0.3) : 0.14;
       for (let i = 1; i < steps; i++) {
         const t = i / steps;
         const frac = ramp.highEnd === 'max' ? t : 1 - t;
         const sx = ramp.axis === 'x' ? ramp.minX + t * w : (ramp.minX + ramp.maxX) / 2;
         const sz = ramp.axis === 'z' ? ramp.minZ + t * d : (ramp.minZ + ramp.maxZ) / 2;
         const sy = ramp.lowY + frac * rise + 0.03;
-        const tread = new THREE.Mesh(treadGeo, trimNeutralMat);
-        tread.position.set(sx, sy, sz);
-        root.add(tread);
+        pushBox(staticBuckets.trimNeutral, tw, 0.06, td, sx, sy, sz);
       }
     }
   }
+
+  // Emit batched static BufferGeometry meshes (~7 draw calls instead of ~220)
+  const emitMerged = (
+    geos: THREE.BufferGeometry[],
+    mat: THREE.Material,
+    castShadow: boolean,
+    receiveShadow: boolean
+  ) => {
+    if (geos.length === 0) return;
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    root.add(mesh);
+    wallMeshes.push(mesh);
+    disposables.push(merged);
+  };
+
+  emitMerged(staticBuckets.wallNoShadow, wallMat, false, true);
+  emitMerged(staticBuckets.wallShadow, wallMat, true, true);
+  emitMerged(staticBuckets.slab, slabMat, true, true);
+  emitMerged(staticBuckets.deck, deckMat, true, true);
+  emitMerged(staticBuckets.plinth, plinthMat, false, true);
+  emitMerged(staticBuckets.trimNeutral, trimNeutralMat, false, false);
+  emitMerged(staticBuckets.trimCobalt, trimCobaltMat, false, false);
+  emitMerged(staticBuckets.trimCrimson, trimCrimsonMat, false, false);
 
   // Exterior Rappel Anchor Lines & Carabiners
   for (const r of mapDef.rappels) {
@@ -679,6 +758,9 @@ export function buildArenaScene(
   ring2.name = 'prismRing2';
   ring2.rotation.y = Math.PI / 3;
   prismCore.add(ring2);
+
+  prismCore.userData.ring1 = ring1;
+  prismCore.userData.ring2 = ring2;
 
   root.add(prismCore);
   disposables.push(outerOctGeo, outerOctMat, ringGeo, ringMat);
@@ -786,6 +868,7 @@ function tintCoverModules(instance: THREE.Object3D, color: number): void {
 
 export interface CombatantRig {
   root: THREE.Group;
+  bodyPivot: THREE.Group;
   legL: THREE.Object3D;
   legR: THREE.Object3D;
   torso: THREE.Object3D;
@@ -831,6 +914,10 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   shieldRing.visible = false;
   root.add(shieldRing);
 
+  const bodyPivot = new THREE.Group();
+  bodyPivot.name = 'BodyPivot';
+  root.add(bodyPivot);
+
   const armorMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
     roughness: 0.65,
@@ -852,7 +939,7 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
 
   const fallbackBody = new THREE.Group();
   fallbackBody.name = 'ProceduralBody';
-  root.add(fallbackBody);
+  bodyPivot.add(fallbackBody);
 
   const legGeo = new THREE.BoxGeometry(0.22, 0.72, 0.24);
   const legL = new THREE.Mesh(legGeo, armorMat);
@@ -933,7 +1020,7 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   const windupOrb = new THREE.Mesh(orbGeo, orbMat);
   windupOrb.position.set(chestWidth / 2 + 0.12, 1.18, -barrelLen - 0.05);
   windupOrb.visible = false;
-  root.add(windupOrb);
+  bodyPivot.add(windupOrb);
 
   const fShieldGeo = new THREE.BoxGeometry(1.15, 1.38, 0.08);
   const fShieldMat = new THREE.MeshBasicMaterial({
@@ -957,10 +1044,11 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   const sonarBeacon = new THREE.Mesh(beaconGeo, beaconMat);
   sonarBeacon.position.set(0, 2.38, 0);
   sonarBeacon.visible = false;
-  root.add(sonarBeacon);
+  bodyPivot.add(sonarBeacon);
 
   const rig: CombatantRig = {
     root,
+    bodyPivot,
     legL,
     legR,
     torso,
@@ -995,8 +1083,8 @@ async function upgradeCombatantRig(
     return;
   }
 
-  rig.root.add(instance);
-  rig.root.remove(rig.fallbackBody);
+  rig.bodyPivot.add(instance);
+  rig.bodyPivot.remove(rig.fallbackBody);
   rig.legL = legL;
   rig.legR = legR;
   rig.torso = torso;
@@ -1136,6 +1224,9 @@ export function buildPickupRig(kind: PickupKind): THREE.Group {
   ring.name = 'ring';
   group.add(ring);
 
+  group.userData.crystal = crystal;
+  group.userData.ring = ring;
+
   return group;
 }
 
@@ -1239,6 +1330,8 @@ export function buildTacticalWorldVisuals(
   pulseRing.position.y = 0.05;
   pulseRing.name = 'chargeRing';
   plantedCharge.add(pulseRing);
+  plantedCharge.userData.chargeCore = core;
+  plantedCharge.userData.chargeRing = pulseRing;
 
   plantedCharge.visible = false;
   root.add(plantedCharge);
@@ -1278,6 +1371,7 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     beacon.position.y = 0.3;
     beacon.name = 'pulseNode';
     group.add(beacon);
+    group.userData.pulseNode = beacon;
 
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xf97316,
@@ -1323,6 +1417,7 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     sphere.position.y = 1.65;
     sphere.name = 'smokeCore';
     group.add(sphere);
+    group.userData.smokeCore = sphere;
 
     const outerMat = new THREE.MeshBasicMaterial({
       color: 0x64748b,
@@ -1346,6 +1441,7 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     strip.position.y = 0.46;
     strip.name = 'pulseNode';
     group.add(strip);
+    group.userData.pulseNode = strip;
     return group;
   }
 
@@ -1374,6 +1470,7 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
   core.position.y = kind === 'interceptor_pylon' ? 0.52 : 0.42;
   core.name = 'pulseNode';
   group.add(core);
+  group.userData.pulseNode = core;
 
   const ringMat = new THREE.MeshBasicMaterial({
     color: accentHex,
@@ -1389,4 +1486,449 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
   group.add(ring);
 
   return group;
+}
+
+export interface RangeHitDot {
+  x: number; // normalized [-1..1] horizontal on bullseye board
+  y: number; // normalized [-1..1] vertical on bullseye board
+  critical: boolean;
+}
+
+export interface FiringRangeScene {
+  root: THREE.Group;
+  carriageGroup: THREE.Group;
+  bullseyeGroup: THREE.Group;
+  dummyGroup: THREE.Group;
+  dummyRig: CombatantRig;
+  bullseyeCenterY: number;
+  bullseyeRadius: number;
+  setTargetMode: (mode: 'bullseye' | 'dummy') => void;
+  setHitDots: (dots: RangeHitDot[]) => void;
+  updateConsole: (opts: {
+    distanceM: 5 | 10 | 20 | 30;
+    liveDistanceM: number;
+    targetMode: 'bullseye' | 'dummy';
+    dots: RangeHitDot[];
+  }) => void;
+  dispose: () => void;
+}
+
+export function buildFiringRangeScene(
+  scene: THREE.Scene,
+  maxAnisotropy: number
+): FiringRangeScene {
+  const root = new THREE.Group();
+  root.name = 'FiringRangeBay';
+  root.visible = false;
+  scene.add(root);
+
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  // 1. Structural bay floor, threshold stripe, steel walls & ceiling
+  const floorTex = createArenaFloorTextures(maxAnisotropy);
+  floorTex.map.repeat.set(4, 14);
+  floorTex.bumpMap.repeat.set(4, 14);
+  disposables.push(floorTex.map, floorTex.bumpMap);
+
+  const bayFloorGeo = new THREE.PlaneGeometry(13.6, 40);
+  const bayFloorMat = new THREE.MeshStandardMaterial({
+    color: 0xd0d9e6,
+    map: floorTex.map,
+    bumpMap: floorTex.bumpMap,
+    bumpScale: 0.025,
+    roughness: 0.62,
+    metalness: 0.22,
+  });
+  const bayFloor = new THREE.Mesh(bayFloorGeo, bayFloorMat);
+  bayFloor.rotation.x = -Math.PI / 2;
+  bayFloor.position.set(0, 0, -15.5);
+  bayFloor.receiveShadow = true;
+  root.add(bayFloor);
+  disposables.push(bayFloorGeo, bayFloorMat);
+
+  const steelWallMat = new THREE.MeshStandardMaterial({
+    color: 0x263246,
+    roughness: 0.56,
+    metalness: 0.48,
+  });
+  const darkFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x101724,
+    roughness: 0.45,
+    metalness: 0.78,
+  });
+  const railMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    roughness: 0.28,
+    metalness: 0.85,
+  });
+  const amberAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.65,
+    roughness: 0.28,
+    metalness: 0.35,
+  });
+  const coolLightStripMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+  const warmCrateMat = new THREE.MeshStandardMaterial({
+    color: 0xeab308,
+    roughness: 0.45,
+    metalness: 0.12,
+  });
+  disposables.push(
+    steelWallMat,
+    darkFrameMat,
+    railMetalMat,
+    amberAccentMat,
+    coolLightStripMat,
+    warmCrateMat
+  );
+
+  // Batch bay perimeter walls & structural ribs cleanly
+  const wallGeos: THREE.BufferGeometry[] = [];
+  const frameGeos: THREE.BufferGeometry[] = [];
+  const pushGeo = (arr: THREE.BufferGeometry[], w: number, h: number, d: number, x: number, y: number, z: number) => {
+    const g = new THREE.BoxGeometry(w, h, d);
+    g.translate(x, y, z);
+    arr.push(g);
+  };
+  // Left, Right, Back-end & Behind-shooter walls + Ceiling
+  pushGeo(wallGeos, 0.5, 4.8, 40, -6.5, 2.4, -15.5);
+  pushGeo(wallGeos, 0.5, 4.8, 40, 6.5, 2.4, -15.5);
+  pushGeo(wallGeos, 13.5, 4.8, 0.6, 0, 2.4, -35.2);
+  pushGeo(wallGeos, 13.5, 4.8, 0.6, 0, 2.4, 4.5);
+  pushGeo(frameGeos, 13.5, 0.4, 40, 0, 4.75, -15.5);
+
+  // Side wall ribs & overhead gantry crossbeams every 4.5m
+  for (let z = 1.5; z >= -33; z -= 4.5) {
+    pushGeo(frameGeos, 0.28, 4.6, 0.42, -6.15, 2.3, z);
+    pushGeo(frameGeos, 0.28, 4.6, 0.42, 6.15, 2.3, z);
+    pushGeo(frameGeos, 12.6, 0.36, 0.42, 0, 4.42, z);
+  }
+  // Center track trolley guide rails (-1.8 to -33.8)
+  pushGeo(frameGeos, 0.14, 0.08, 32.5, -0.78, 0.04, -17.8);
+  pushGeo(frameGeos, 0.14, 0.08, 32.5, 0.78, 0.04, -17.8);
+  // Left & Right workbenches
+  pushGeo(frameGeos, 1.3, 0.88, 3.6, -4.3, 0.44, -1.6);
+  pushGeo(frameGeos, 1.3, 0.88, 3.6, 4.3, 0.44, -1.6);
+  // Safety threshold waist barrier frame beside benches (clear center shooting lane)
+  pushGeo(frameGeos, 2.6, 0.92, 0.12, -3.1, 0.46, -1.8);
+  pushGeo(frameGeos, 2.6, 0.92, 0.12, 3.1, 0.46, -1.8);
+
+  const mergedBayWalls = mergeGeometries(wallGeos, false);
+  for (const g of wallGeos) g.dispose();
+  if (mergedBayWalls) {
+    const m = new THREE.Mesh(mergedBayWalls, steelWallMat);
+    m.receiveShadow = true;
+    root.add(m);
+    disposables.push(mergedBayWalls);
+  }
+
+  const mergedBayFrames = mergeGeometries(frameGeos, false);
+  for (const g of frameGeos) g.dispose();
+  if (mergedBayFrames) {
+    const m = new THREE.Mesh(mergedBayFrames, darkFrameMat);
+    m.receiveShadow = true;
+    root.add(m);
+    disposables.push(mergedBayFrames);
+  }
+
+  // Yellow "DO NOT CROSS" floor hazard plate at z = -1.75
+  const hazardCanvas = document.createElement('canvas');
+  hazardCanvas.width = 512;
+  hazardCanvas.height = 128;
+  const hCtx = hazardCanvas.getContext('2d')!;
+  hCtx.fillStyle = '#eab308';
+  hCtx.fillRect(0, 0, 512, 128);
+  hCtx.fillStyle = '#111827';
+  for (let x = -128; x < 640; x += 48) {
+    hCtx.beginPath();
+    hCtx.moveTo(x, 0);
+    hCtx.lineTo(x + 24, 0);
+    hCtx.lineTo(x - 16, 128);
+    hCtx.lineTo(x - 40, 128);
+    hCtx.closePath();
+    hCtx.fill();
+  }
+  hCtx.fillStyle = '#090d14';
+  hCtx.fillRect(110, 32, 292, 64);
+  hCtx.fillStyle = '#facc15';
+  hCtx.font = 'bold 34px Oxanium, sans-serif';
+  hCtx.textAlign = 'center';
+  hCtx.textBaseline = 'middle';
+  hCtx.fillText('DO NOT CROSS', 256, 65);
+  const hazardTex = new THREE.CanvasTexture(hazardCanvas);
+  hazardTex.colorSpace = THREE.SRGBColorSpace;
+  hazardTex.anisotropy = maxAnisotropy;
+  disposables.push(hazardTex);
+
+  const hazardGeo = new THREE.PlaneGeometry(5.6, 0.52);
+  const hazardMat = new THREE.MeshBasicMaterial({ map: hazardTex });
+  const hazardPlate = new THREE.Mesh(hazardGeo, hazardMat);
+  hazardPlate.rotation.x = -Math.PI / 2;
+  hazardPlate.position.set(0, 0.025, -1.75);
+  root.add(hazardPlate);
+  disposables.push(hazardGeo, hazardMat);
+
+  // Overhead bay light strips & workbench target cases
+  const stripGeo = new THREE.BoxGeometry(0.18, 0.05, 3.2);
+  disposables.push(stripGeo);
+  for (let z = -2; z >= -31; z -= 6.5) {
+    const lightStripL = new THREE.Mesh(stripGeo, coolLightStripMat);
+    lightStripL.position.set(-2.4, 4.5, z);
+    root.add(lightStripL);
+    const lightStripR = new THREE.Mesh(stripGeo, coolLightStripMat);
+    lightStripR.position.set(2.4, 4.5, z);
+    root.add(lightStripR);
+  }
+  const crateGeo = new THREE.BoxGeometry(0.38, 0.22, 0.28);
+  disposables.push(crateGeo);
+  const crateL = new THREE.Mesh(crateGeo, warmCrateMat);
+  crateL.position.set(-4.1, 0.99, -1.1);
+  root.add(crateL);
+  const crateR = new THREE.Mesh(crateGeo, warmCrateMat);
+  crateR.position.set(4.1, 0.99, -1.1);
+  root.add(crateR);
+
+  // Dedicated range lights inside root so they automatically hide outside Firing Range
+  const rangeSpot = new THREE.PointLight(0xfff1d6, 26, 26, 1.3);
+  rangeSpot.position.set(0, 3.8, -5.5);
+  root.add(rangeSpot);
+  const farSpot = new THREE.PointLight(0xbae6fd, 24, 28, 1.3);
+  farSpot.position.set(0, 3.8, -20);
+  root.add(farSpot);
+
+  // 2. Left-Wall Diegetic Range Console Screen (matches Siege reference left panel)
+  const consoleCanvas = document.createElement('canvas');
+  consoleCanvas.width = 512;
+  consoleCanvas.height = 384;
+  const consoleCtx = consoleCanvas.getContext('2d')!;
+  const consoleTex = new THREE.CanvasTexture(consoleCanvas);
+  consoleTex.colorSpace = THREE.SRGBColorSpace;
+  consoleTex.anisotropy = maxAnisotropy;
+  disposables.push(consoleTex);
+
+  const consoleFrameGeo = new THREE.BoxGeometry(2.35, 1.75, 0.1);
+  const consoleFrame = new THREE.Mesh(consoleFrameGeo, darkFrameMat);
+  consoleFrame.position.set(-3.95, 2.02, -4.4);
+  consoleFrame.rotation.y = 0.34;
+  root.add(consoleFrame);
+
+  const consoleScreenGeo = new THREE.PlaneGeometry(2.18, 1.58);
+  const consoleScreenMat = new THREE.MeshBasicMaterial({ map: consoleTex });
+  const consoleScreen = new THREE.Mesh(consoleScreenGeo, consoleScreenMat);
+  consoleScreen.position.z = 0.056;
+  consoleFrame.add(consoleScreen);
+  disposables.push(consoleFrameGeo, consoleScreenGeo, consoleScreenMat);
+
+  // 3. Motorized Target Carriage Group
+  const carriageGroup = new THREE.Group();
+  carriageGroup.position.set(0, 0, -10);
+  root.add(carriageGroup);
+
+  const baseChassisGeo = new THREE.BoxGeometry(2.15, 0.2, 1.25);
+  const baseChassis = new THREE.Mesh(baseChassisGeo, darkFrameMat);
+  baseChassis.position.set(0, 0.1, 0);
+  carriageGroup.add(baseChassis);
+
+  const bumperGeo = new THREE.BoxGeometry(2.22, 0.14, 0.14);
+  const bumper = new THREE.Mesh(bumperGeo, amberAccentMat);
+  bumper.position.set(0, 0.1, 0.6);
+  carriageGroup.add(bumper);
+  disposables.push(baseChassisGeo, bumperGeo);
+
+  // Bullseye Target Assembly
+  const bullseyeGroup = new THREE.Group();
+  carriageGroup.add(bullseyeGroup);
+
+  const bullseyeCenterY = 1.48;
+  const bullseyeRadius = 0.82;
+  const boardGeo = new THREE.BoxGeometry(2.05, 2.15, 0.12);
+  const boardMesh = new THREE.Mesh(boardGeo, railMetalMat);
+  boardMesh.position.set(0, bullseyeCenterY, -0.08);
+  bullseyeGroup.add(boardMesh);
+  disposables.push(boardGeo);
+
+  const targetCanvas = document.createElement('canvas');
+  targetCanvas.width = 512;
+  targetCanvas.height = 512;
+  const tCtx = targetCanvas.getContext('2d')!;
+  tCtx.fillStyle = '#cfd8e3';
+  tCtx.fillRect(0, 0, 512, 512);
+  // Concentric scoring rings matching reference screenshot
+  const ringRadii = [232, 194, 156, 118, 80, 44];
+  ringRadii.forEach((r, idx) => {
+    tCtx.beginPath();
+    tCtx.arc(256, 256, r, 0, Math.PI * 2);
+    tCtx.fillStyle = idx === 5 ? '#e11d48' : idx % 2 === 0 ? '#1e293b' : '#475569';
+    tCtx.fill();
+    tCtx.lineWidth = 3;
+    tCtx.strokeStyle = '#94a3b8';
+    tCtx.stroke();
+  });
+  tCtx.strokeStyle = 'rgba(248, 250, 252, 0.45)';
+  tCtx.lineWidth = 2;
+  tCtx.beginPath();
+  tCtx.moveTo(256, 18);
+  tCtx.lineTo(256, 494);
+  tCtx.moveTo(18, 256);
+  tCtx.lineTo(494, 256);
+  tCtx.stroke();
+
+  const targetTex = new THREE.CanvasTexture(targetCanvas);
+  targetTex.colorSpace = THREE.SRGBColorSpace;
+  targetTex.anisotropy = maxAnisotropy;
+  disposables.push(targetTex);
+
+  const faceGeo = new THREE.PlaneGeometry(1.88, 1.88);
+  const faceMat = new THREE.MeshBasicMaterial({ map: targetTex });
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.position.set(0, bullseyeCenterY, -0.014);
+  bullseyeGroup.add(faceMesh);
+  disposables.push(faceGeo, faceMat);
+
+  // Pre-allocated 3D bullet impact markers on the bullseye board
+  const hitDotGeo = new THREE.CircleGeometry(0.032, 12);
+  const hitDotNormalMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+  const hitDotCritMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const hitDotMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < 36; i++) {
+    const dot = new THREE.Mesh(hitDotGeo, hitDotNormalMat);
+    dot.visible = false;
+    dot.position.set(0, bullseyeCenterY, 0.004 + i * 0.0002);
+    bullseyeGroup.add(dot);
+    hitDotMeshes.push(dot);
+  }
+  disposables.push(hitDotGeo, hitDotNormalMat, hitDotCritMat);
+
+  // Combat Dummy Assembly (Crimson striker rig mounted on carriage plinth)
+  const dummyGroup = new THREE.Group();
+  dummyGroup.visible = false;
+  carriageGroup.add(dummyGroup);
+
+  const dummyRig = buildCombatantRig('crimson', 'striker');
+  dummyRig.root.position.set(0, 0.2, 0);
+  dummyGroup.add(dummyRig.root);
+
+  const updateConsole = (opts: {
+    distanceM: 5 | 10 | 20 | 30;
+    liveDistanceM: number;
+    targetMode: 'bullseye' | 'dummy';
+    dots: RangeHitDot[];
+  }) => {
+    consoleCtx.fillStyle = '#090e17';
+    consoleCtx.fillRect(0, 0, 512, 384);
+    consoleCtx.strokeStyle = '#38bdf8';
+    consoleCtx.lineWidth = 4;
+    consoleCtx.strokeRect(6, 6, 500, 372);
+
+    // Left distance stack
+    const dists: Array<5 | 10 | 20 | 30> = [5, 10, 20, 30];
+    dists.forEach((d, idx) => {
+      const y = 32 + idx * 72;
+      const active = opts.distanceM === d;
+      consoleCtx.fillStyle = active ? 'rgba(14, 165, 233, 0.28)' : 'rgba(15, 23, 42, 0.9)';
+      consoleCtx.fillRect(22, y, 138, 56);
+      consoleCtx.strokeStyle = active ? '#22d3ee' : '#334155';
+      consoleCtx.lineWidth = active ? 3 : 2;
+      consoleCtx.strokeRect(22, y, 138, 56);
+      consoleCtx.fillStyle = active ? '#e0f2fe' : '#94a3b8';
+      consoleCtx.font = 'bold 26px JetBrains Mono, monospace';
+      consoleCtx.textAlign = 'center';
+      consoleCtx.textBaseline = 'middle';
+      consoleCtx.fillText(`${d} M`, 91, y + 29);
+    });
+
+    consoleCtx.fillStyle = '#38bdf8';
+    consoleCtx.font = 'bold 28px JetBrains Mono, monospace';
+    consoleCtx.textAlign = 'center';
+    consoleCtx.fillText(`${Math.round(opts.liveDistanceM)} M`, 91, 344);
+
+    // Right panel header + Bullseye / Dummy summary + live scatter preview
+    consoleCtx.fillStyle = '#94a3b8';
+    consoleCtx.font = 'bold 20px Oxanium, sans-serif';
+    consoleCtx.fillText('TARGET MODE', 340, 38);
+
+    consoleCtx.fillStyle = opts.targetMode === 'bullseye' ? '#0284c7' : '#e11d48';
+    consoleCtx.fillRect(235, 56, 210, 34);
+    consoleCtx.fillStyle = '#f8fafc';
+    consoleCtx.font = 'bold 20px Oxanium, sans-serif';
+    consoleCtx.fillText(opts.targetMode === 'bullseye' ? 'BULLSEYE BOARD' : 'COMBAT DUMMY', 340, 74);
+
+    // Concentric preview circles
+    consoleCtx.strokeStyle = '#64748b';
+    consoleCtx.lineWidth = 2;
+    for (const r of [96, 72, 48, 24]) {
+      consoleCtx.beginPath();
+      consoleCtx.arc(340, 208, r, 0, Math.PI * 2);
+      consoleCtx.stroke();
+    }
+    consoleCtx.fillStyle = 'rgba(225, 29, 72, 0.85)';
+    consoleCtx.beginPath();
+    consoleCtx.arc(340, 208, 16, 0, Math.PI * 2);
+    consoleCtx.fill();
+
+    // Live hit dots on console display
+    for (const dot of opts.dots.slice(-28)) {
+      consoleCtx.fillStyle = dot.critical ? '#fef08a' : '#fb7185';
+      consoleCtx.beginPath();
+      consoleCtx.arc(340 + dot.x * 88, 208 - dot.y * 88, 4.5, 0, Math.PI * 2);
+      consoleCtx.fill();
+    }
+
+    consoleCtx.fillStyle = '#1e293b';
+    consoleCtx.fillRect(216, 324, 248, 38);
+    consoleCtx.strokeStyle = '#64748b';
+    consoleCtx.lineWidth = 2;
+    consoleCtx.strokeRect(216, 324, 248, 38);
+    consoleCtx.fillStyle = '#f8fafc';
+    consoleCtx.font = 'bold 20px Oxanium, sans-serif';
+    consoleCtx.fillText(`HITS: ${opts.dots.length}`, 340, 344);
+
+    consoleTex.needsUpdate = true;
+  };
+
+  const setHitDots = (dots: RangeHitDot[]) => {
+    const startIdx = Math.max(0, dots.length - hitDotMeshes.length);
+    for (let i = 0; i < hitDotMeshes.length; i++) {
+      const m = hitDotMeshes[i];
+      const dot = dots[startIdx + i];
+      if (!dot) {
+        m.visible = false;
+      } else {
+        m.visible = true;
+        m.material = dot.critical ? hitDotCritMat : hitDotNormalMat;
+        m.position.x = dot.x * bullseyeRadius;
+        m.position.y = bullseyeCenterY + dot.y * bullseyeRadius;
+      }
+    }
+  };
+
+  const setTargetMode = (mode: 'bullseye' | 'dummy') => {
+    bullseyeGroup.visible = mode === 'bullseye';
+    dummyGroup.visible = mode === 'dummy';
+  };
+
+  updateConsole({
+    distanceM: 10,
+    liveDistanceM: 10,
+    targetMode: 'bullseye',
+    dots: [],
+  });
+
+  return {
+    root,
+    carriageGroup,
+    bullseyeGroup,
+    dummyGroup,
+    dummyRig,
+    bullseyeCenterY,
+    bullseyeRadius,
+    setTargetMode,
+    setHitDots,
+    updateConsole,
+    dispose: () => {
+      scene.remove(root);
+      for (const d of disposables) d.dispose();
+    },
+  };
 }

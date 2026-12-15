@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud.tsx';
+import { OperatorsRangeView } from './components/OperatorsRangeView.tsx';
 import { SiegeLobbyModal } from './components/SiegeLobbyModal.tsx';
 import { GameOverModal, PauseModal, ScoreboardOverlay } from './components/StatusModals.tsx';
 import { TitleOverlay } from './components/TitleOverlay.tsx';
-import { LaserArenaEngine, type EngineHudFrame } from './game/LaserArenaEngine.ts';
+import {
+  LaserArenaEngine,
+  type EngineHudFrame,
+  type RangeHudStats,
+} from './game/LaserArenaEngine.ts';
 import { soundEngine } from './game/audio.ts';
 import { LocalArenaSession } from './game/localArenaSession.ts';
 import {
@@ -66,6 +71,7 @@ const INITIAL_HUD: EngineHudFrame = {
   maxBreachCharges: 2,
   breachCooldownSec: 0,
   crouching: false,
+  prone: false,
   lean: 0,
   leanTarget: 0,
   rappelling: false,
@@ -77,6 +83,23 @@ const INITIAL_HUD: EngineHudFrame = {
   revealed: false,
   vestArmor: false,
   nearPrompt: null,
+};
+
+const INITIAL_RANGE_STATS: RangeHudStats = {
+  operatorId: 'cinder',
+  distanceM: 10,
+  liveDistanceM: 10,
+  targetMode: 'bullseye',
+  shotsFired: 0,
+  hits: 0,
+  bullseyeHits: 0,
+  totalDamage: 0,
+  lastHitDamage: 0,
+  dummyHp: 100,
+  dummyMaxHp: 100,
+  dummyShield: 50,
+  dummyMaxShield: 50,
+  hitPoints: [],
 };
 
 const AUTOSTART =
@@ -101,6 +124,7 @@ export default function App() {
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<MatchSnapshot | null>(null);
   const [hud, setHud] = useState<EngineHudFrame>(INITIAL_HUD);
+  const [rangeStats, setRangeStats] = useState<RangeHudStats>(INITIAL_RANGE_STATS);
   const [killFeed, setKillFeed] = useState<EliminationEvent[]>([]);
   const [tacticalBanner, setTacticalBanner] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
@@ -138,7 +162,14 @@ export default function App() {
 
   const syncPhaseFromSnapshot = useCallback(
     (snap: MatchSnapshot) => {
-      if (phaseRef.current === 'title' || phaseRef.current === 'paused') return;
+      if (
+        phaseRef.current === 'title' ||
+        phaseRef.current === 'paused' ||
+        phaseRef.current === 'operators' ||
+        phaseRef.current === 'range'
+      ) {
+        return;
+      }
       if (snap.lobby && snap.lobby.stage !== 'live') {
         if (phaseRef.current !== 'lobby') {
           setPhase('lobby');
@@ -280,6 +311,7 @@ export default function App() {
 
     const engine = new LaserArenaEngine(container, {
       onHudUpdate: (frame) => setHud(frame),
+      onRangeUpdate: (stats) => setRangeStats(stats),
       onShootCommand: (origin, dir, weapon) => {
         sendMessage({ type: 'shoot', origin, dir, weapon });
       },
@@ -439,6 +471,27 @@ export default function App() {
         return;
       }
 
+      if (phaseRef.current === 'operators') {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          setPhase('title');
+        }
+        return;
+      }
+
+      if (phaseRef.current === 'range') {
+        if (e.code === 'KeyM' && !inInput) {
+          handleToggleMute();
+        } else if (e.code === 'Tab') {
+          e.preventDefault();
+          setPhase('operators');
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          setPhase('title');
+        }
+        return;
+      }
+
       if (e.code === 'KeyM' && !inInput) {
         handleToggleMute();
       } else if (e.code === 'KeyP' || e.code === 'Escape') {
@@ -473,6 +526,44 @@ export default function App() {
 
   const handleToggleCrouch = useCallback(() => {
     engineRef.current?.toggleCrouch();
+  }, []);
+
+  const handleToggleProne = useCallback(() => {
+    engineRef.current?.toggleProne();
+  }, []);
+
+  const handleSelectTopTab = useCallback(
+    (tab: 'combat' | 'operators') => {
+      if (tab === 'operators') {
+        engineRef.current?.setRangeOperator(operatorIdRef.current);
+        setPhase('operators');
+      } else {
+        setPhase('title');
+      }
+    },
+    [setPhase]
+  );
+
+  const handleSelectRangeOperator = useCallback((id: OperatorId) => {
+    setOperatorId(id);
+    engineRef.current?.setRangeOperator(id);
+  }, []);
+
+  const handleEnterRange = useCallback(() => {
+    engineRef.current?.setRangeOperator(operatorIdRef.current);
+    setPhase('range');
+  }, [setPhase]);
+
+  const handleSetRangeDistance = useCallback((m: 5 | 10 | 20 | 30) => {
+    engineRef.current?.setRangeDistance(m);
+  }, []);
+
+  const handleSetRangeTargetMode = useCallback((mode: 'bullseye' | 'dummy') => {
+    engineRef.current?.setRangeTargetMode(mode);
+  }, []);
+
+  const handleClearRangeHits = useCallback(() => {
+    engineRef.current?.clearRangeHits();
   }, []);
 
   const handleLeanChange = useCallback((dir: -1 | 0 | 1) => {
@@ -534,10 +625,45 @@ export default function App() {
           gameMode={gameMode}
           onGameModeChange={setGameMode}
           operatorId={operatorId}
-          onOperatorChange={setOperatorId}
+          onSelectTab={handleSelectTopTab}
+          onOpenRange={handleEnterRange}
           onStart={startGame}
           activeCombatants={snapshot?.players.length ?? 16}
           touchEnabled={touchEnabled}
+        />
+      )}
+
+      {(phase === 'operators' || phase === 'range') && (
+        <OperatorsRangeView
+          inRange={phase === 'range'}
+          operatorId={operatorId}
+          activeCombatants={snapshot?.players.length ?? 16}
+          hud={hud}
+          rangeStats={rangeStats}
+          muted={muted}
+          touchEnabled={touchEnabled}
+          onSelectTab={handleSelectTopTab}
+          onSelectOperator={handleSelectRangeOperator}
+          onEnterRange={handleEnterRange}
+          onExitRangeToOperators={() => setPhase('operators')}
+          onExitToCombat={() => setPhase('title')}
+          onSetDistance={handleSetRangeDistance}
+          onSetTargetMode={handleSetRangeTargetMode}
+          onClearHits={handleClearRangeHits}
+          onToggleMute={handleToggleMute}
+          onToggleTouch={handleToggleTouch}
+          onSelectWeapon={handleSelectWeapon}
+          onTriggerGadget={handleTriggerGadget}
+          onTriggerBreachCharge={handleTriggerBreachCharge}
+          onToggleCrouch={handleToggleCrouch}
+          onToggleProne={handleToggleProne}
+          onLeanChange={handleLeanChange}
+          onTouchMove={handleTouchMove}
+          onTouchLook={handleTouchLook}
+          onTouchFireChange={handleTouchFireChange}
+          onTouchJumpStart={handleTouchJumpStart}
+          onTouchJumpEnd={handleTouchJumpEnd}
+          onTouchReload={handleTouchReload}
         />
       )}
 
@@ -571,6 +697,7 @@ export default function App() {
           onTriggerGadget={handleTriggerGadget}
           onTriggerBreachCharge={handleTriggerBreachCharge}
           onToggleCrouch={handleToggleCrouch}
+          onToggleProne={handleToggleProne}
           onLeanChange={handleLeanChange}
           onInteractChange={handleInteractChange}
           onTouchMove={handleTouchMove}

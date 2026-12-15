@@ -132,3 +132,57 @@ test('computeViewmodelTransform and computeCombatantPose react cleanly to Q/E le
   assert.ok(poseRight.torsoRoll < -0.25 && poseRight.torsoOffsetX > 0.15);
 });
 
+test('computeCombatantPose and computeViewmodelTransform support crouch and prone stances cleanly', () => {
+  const standPose = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+  });
+  const crouchPose = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    crouching: true,
+  });
+  const pronePose = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    crouching: true,
+    prone: true,
+  });
+
+  assert.ok(crouchPose.scaleY < standPose.scaleY * 0.8);
+  assert.ok(pronePose.bodyPitch > 1.2 && pronePose.bodyOffsetY > 0.2);
+
+  const vmStand = computeViewmodelTransform({
+    walkDist: 1,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+  });
+  const vmProne = computeViewmodelTransform({
+    walkDist: 1,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+    prone: true,
+  });
+  assert.ok(vmProne.rotZ > vmStand.rotZ && vmProne.y !== vmStand.y);
+});
+

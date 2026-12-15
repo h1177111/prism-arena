@@ -239,13 +239,13 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
       <div
         data-testid="siege-map-vote"
         className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
-        style={{ background: 'rgba(7, 11, 18, 0.88)' }}
+        style={{ background: 'rgba(6, 9, 17, 0.9)' }}
       >
-        <div className="w-full max-w-5xl bg-[#0c121e] border border-slate-700/80 rounded-md p-4 sm:p-6 space-y-4 my-auto">
+        <div className="w-full max-w-5xl sci-panel sci-chamfer sci-grid-bg sci-corner-brackets p-4 sm:p-6 space-y-4 my-auto anim-modal-card">
           {/* Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
             <div>
-              <div className="text-[11px] font-mono-num uppercase tracking-wider text-amber-300">
+              <div className="text-[11px] font-mono-num uppercase tracking-wider text-cyan-300">
                 {isTactical ? 'Tactical Breach · Phase 1/2' : 'Classic Skirmish · Phase 1/2'} ·{' '}
                 {myTeam.toUpperCase()} {isTactical ? (isAttacker ? '· ATTACKING' : '· DEFENDING') : ''}
               </div>
@@ -264,7 +264,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               <button
                 type="button"
                 onClick={onBackToTitle}
-                className="px-3 py-1.5 text-xs font-semibold rounded border border-slate-700 text-slate-300 hover:border-slate-500 cursor-pointer"
+                className="px-3 py-1.5 text-xs font-semibold sci-chamfer-sm border border-slate-700 bg-[#0d1424] text-slate-300 hover:border-cyan-400 cursor-pointer"
               >
                 Leave
               </button>
@@ -290,15 +290,15 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                   type="button"
                   data-testid={`vote-map-${mapDef.id}`}
                   onClick={() => onVoteMap(mapDef.id, false)}
-                  className={`flex flex-col text-left rounded-md border p-2.5 transition-colors cursor-pointer ${
+                  className={`flex flex-col text-left sci-chamfer-sm border p-2.5 transition-colors cursor-pointer ${
                     isMyVote
-                      ? 'border-amber-400 bg-[#182235]'
+                      ? 'border-amber-400 bg-[#172135]'
                       : isLeading
-                        ? 'border-cyan-400/75 bg-[#121c2d]'
-                        : 'border-slate-700/80 bg-[#101725] hover:border-slate-500'
+                        ? 'border-cyan-400/75 bg-[#111b2e]'
+                        : 'border-slate-700/80 bg-[#0d1424] hover:border-cyan-400/60'
                   }`}
                 >
-                  <div className="w-full aspect-square rounded border border-slate-800 overflow-hidden mb-2.5">
+                  <div className="w-full aspect-square border border-slate-800 overflow-hidden mb-2.5">
                     <MapBlueprintSvg mapDef={mapDef} size={160} />
                   </div>
 
@@ -308,7 +308,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                     </span>
                     <span
                       data-testid={`vote-count-${mapDef.id}`}
-                      className={`px-1.5 py-0.5 rounded text-[11px] font-mono-num font-bold ${
+                      className={`px-1.5 py-0.5 text-[11px] font-mono-num font-bold ${
                         isMyVote
                           ? 'bg-amber-400 text-slate-950'
                           : isLeading
@@ -347,9 +347,9 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               type="button"
               data-testid="lock-map-vote"
               onClick={() => onVoteMap(lobby.humanVoteMapId ?? lobby.winningMapId, true)}
-              className="px-5 py-2.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-display font-bold tracking-wide cursor-pointer whitespace-nowrap"
+              className="px-5 py-2.5 sci-chamfer-sm sci-btn-primary text-sm font-display font-extrabold uppercase tracking-wide cursor-pointer whitespace-nowrap"
             >
-              Confirm Map & Pick Spawn
+              Confirm Map & Select Operator
             </button>
           </div>
         </div>
@@ -362,13 +362,13 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
     <div
       data-testid="siege-deploy-select"
       className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
-      style={{ background: 'rgba(7, 11, 18, 0.9)' }}
+      style={{ background: 'rgba(6, 9, 17, 0.92)' }}
     >
-      <div className="w-full max-w-5xl bg-[#0c121e] border border-slate-700/80 rounded-md p-4 sm:p-5 space-y-4 my-auto">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+      <div className="w-full max-w-5xl sci-panel sci-chamfer sci-grid-bg sci-corner-brackets p-4 sm:p-5 space-y-4 my-auto anim-modal-card">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
             <div className="text-[11px] font-mono-num uppercase tracking-wider text-cyan-300">
-              {activeMap.name} · {myTeam.toUpperCase()}{' '}
+              {activeMap.name} · Phase 2/2 · {myTeam.toUpperCase()}{' '}
               {isTactical ? (isAttacker ? '· ATTACKING' : '· DEFENDING') : ''}
             </div>
             <h2 className="text-xl sm:text-2xl font-display font-extrabold text-slate-100">
@@ -378,7 +378,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
 
           <div className="flex items-center gap-3">
             <div className="text-right">
-              <div className="text-[10px] font-mono-num uppercase text-slate-400">Auto-Breach</div>
+              <div className="text-[10px] font-mono-num uppercase text-slate-400">Auto-Deploy</div>
               <div className="text-lg font-mono-num font-bold text-amber-300 tabular-nums">
                 {lobby.stageTimeRemainingSec}s
               </div>
@@ -387,7 +387,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               type="button"
               data-testid="enter-building-btn"
               onClick={onReadyDeploy}
-              className="px-5 py-2.5 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-display font-bold tracking-wide cursor-pointer whitespace-nowrap"
+              className="px-5 py-2.5 sci-chamfer-sm sci-btn-primary text-sm font-display font-extrabold uppercase tracking-wide cursor-pointer whitespace-nowrap"
             >
               Enter Building
             </button>
@@ -481,7 +481,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                 {selectedOp.gadgetSummary}
               </div>
               <div className="text-[11px] text-amber-200/90">
-                + [G] Breach Charge (2×) · [F] Rappel / Objective · [Q]/[E] Peek
+                + [G] Breach Charge · [F] Rappel / Objective · [Q]/[E] Peek · [C] Crouch · [Z] Prone
               </div>
             </div>
           </div>

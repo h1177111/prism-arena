@@ -5,10 +5,20 @@ import {
   BASE_MOVE_SPEED,
   COBALT_SPAWNS,
   CRIMSON_SPAWNS,
+  PLAYER_CROUCH_EYE_HEIGHT,
+  PLAYER_CROUCH_HEIGHT,
+  PLAYER_EYE_HEIGHT,
+  PLAYER_HEIGHT,
+  PLAYER_PRONE_EYE_HEIGHT,
+  PLAYER_PRONE_HEIGHT,
   PLAYER_RADIUS,
+  PRONE_SPEED_MULTIPLIER,
   computeDamageBreakdown,
   computeLeanCameraOffset,
   computeLeaningHitboxCenter,
+  getEyeHeightForStance,
+  getHitboxHeightForStance,
+  getMapNavStep,
   groundHeightAt,
   hasLineOfSight,
   rayIntersectsPlayerHitbox,
@@ -135,4 +145,33 @@ test('computeLeanCameraOffset shifts laterally by yaw without clipping adjacent 
   assert.ok(hbRight.x > 0.2);
 });
 
+test('stance helpers lower eye height, hitbox height, and movement speed when crouching or prone', () => {
+  assert.equal(getEyeHeightForStance(false, false), PLAYER_EYE_HEIGHT);
+  assert.equal(getEyeHeightForStance(true, false), PLAYER_CROUCH_EYE_HEIGHT);
+  assert.equal(getEyeHeightForStance(false, true), PLAYER_PRONE_EYE_HEIGHT);
+  assert.equal(getEyeHeightForStance(true, true), PLAYER_PRONE_EYE_HEIGHT);
 
+  assert.equal(getHitboxHeightForStance(false, false), PLAYER_HEIGHT);
+  assert.equal(getHitboxHeightForStance(true, false), PLAYER_CROUCH_HEIGHT);
+  assert.equal(getHitboxHeightForStance(false, true), PLAYER_PRONE_HEIGHT);
+  assert.ok(PRONE_SPEED_MULTIPLIER > 0 && PRONE_SPEED_MULTIPLIER < 0.5);
+
+  // Standing shot at y = 1.25 hits standing & crouched players, but misses prone player (height 0.58)
+  const hitStanding = rayIntersectsPlayerHitbox(-10, 1.25, 0, 1, 0, 0, 0, 0, 0, 20, PLAYER_HEIGHT);
+  const hitProne = rayIntersectsPlayerHitbox(-10, 1.25, 0, 1, 0, 0, 0, 0, 0, 20, PLAYER_PRONE_HEIGHT);
+  assert.ok(hitStanding !== null);
+  assert.equal(hitProne, null);
+});
+
+test('getMapNavStep computes valid multi-floor and obstacle-aware waypoints across all 4 maps', () => {
+  for (const map of MAP_LIST) {
+    assert.ok(map.navNodes.length >= 10, `${map.id} should have rich nav graph`);
+    const spawn = map.cobaltSpawns[0];
+    const site = map.objectiveSites[0];
+    const step = getMapNavStep(map, spawn.x, spawn.y, spawn.z, site.x, site.y, site.z);
+    assert.ok(Number.isFinite(step.x) && Number.isFinite(step.y) && Number.isFinite(step.z));
+    // First nav step must be reachable & outside wall interiors
+    const resolved = resolveHorizontalCollision(step.x, step.y, step.z, PLAYER_RADIUS, map.boxes);
+    assert.ok(Math.hypot(resolved.x - step.x, resolved.z - step.z) < 0.25, `${map.id} nav waypoint clips wall`);
+  }
+});

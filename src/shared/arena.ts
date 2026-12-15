@@ -28,8 +28,10 @@ export const ARENA_HALF_SIZE = 42;
 export const PLAYER_RADIUS = 0.55;
 export const PLAYER_EYE_HEIGHT = 1.62;
 export const PLAYER_CROUCH_EYE_HEIGHT = 1.04;
+export const PLAYER_PRONE_EYE_HEIGHT = 0.42;
 export const PLAYER_HEIGHT = 1.88;
 export const PLAYER_CROUCH_HEIGHT = 1.28;
+export const PLAYER_PRONE_HEIGHT = 0.58;
 export const GRAVITY = 24;
 export const JUMP_VELOCITY = 8.8;
 
@@ -37,8 +39,19 @@ export const JUMP_VELOCITY = 8.8;
 export const BASE_MOVE_SPEED = 5.2;
 export const SPRINT_MULTIPLIER = 1.26;
 export const CROUCH_SPEED_MULTIPLIER = 0.62;
+export const PRONE_SPEED_MULTIPLIER = 0.38;
 export const RAPPEL_CLIMB_SPEED = 3.4;
 export const PREP_BARRIER_ABS_X = 17;
+
+export function getEyeHeightForStance(crouching: boolean, prone = false): number {
+  if (prone) return PLAYER_PRONE_EYE_HEIGHT;
+  return crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+}
+
+export function getHitboxHeightForStance(crouching: boolean, prone = false): number {
+  if (prone) return PLAYER_PRONE_HEIGHT;
+  return crouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+}
 
 export const LEAN_MAX_LATERAL = 0.44;
 export const LEAN_DROP_Y = 0.08;
@@ -185,7 +198,8 @@ export function resolveHorizontalCollision(
   z: number,
   radius = PLAYER_RADIUS,
   boxes: ArenaBox[] = ARENA_BOXES,
-  brokenIds?: ReadonlySet<string>
+  brokenIds?: ReadonlySet<string>,
+  stanceHeight = PLAYER_HEIGHT
 ): { x: number; z: number } {
   let outX = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, x));
   let outZ = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, z));
@@ -193,7 +207,7 @@ export function resolveHorizontalCollision(
   for (let pass = 0; pass < 2; pass++) {
     for (const box of boxes) {
       if (brokenIds && brokenIds.has(box.id)) continue;
-      if (y + PLAYER_HEIGHT <= box.minY + 0.05) continue;
+      if (y + stanceHeight <= box.minY + 0.05) continue;
       if (y >= box.maxY - (box.walkableTop ? 0.35 : 0.05)) continue;
 
       const closestX = Math.max(box.minX, Math.min(outX, box.maxX));
@@ -651,6 +665,68 @@ export function computeSpawnOffsetForIndex(
   return { x: resolved.x, y: base.y, z: resolved.z, yaw: base.yaw };
 }
 
+interface CachedNavTable {
+  n: number;
+  /** nextHop[s * n + t] holds the index of the first step from s toward t (-1 if unreachable) */
+  nextHop: Int16Array;
+}
+
+const navCache = new WeakMap<MapDefinition, CachedNavTable>();
+
+function getNavTable(map: MapDefinition): CachedNavTable {
+  const existing = navCache.get(map);
+  if (existing) return existing;
+
+  const nodes = map.navNodes;
+  const n = nodes.length;
+  const nextHop = new Int16Array(n * n).fill(-1);
+  if (n > 0) {
+    const idToIdx = new Map<string, number>();
+    for (let i = 0; i < n; i++) idToIdx.set(nodes[i].id, i);
+
+    const dist = new Float64Array(n * n).fill(Infinity);
+    for (let i = 0; i < n; i++) {
+      dist[i * n + i] = 0;
+      nextHop[i * n + i] = i;
+      const nu = nodes[i];
+      for (const nbId of nu.neighbors) {
+        const j = idToIdx.get(nbId);
+        if (j === undefined || j === i) continue;
+        const nv = nodes[j];
+        const w = Math.hypot(nv.x - nu.x, nv.z - nu.z) + Math.abs(nv.y - nu.y) * 2.1;
+        if (w < dist[i * n + j]) {
+          dist[i * n + j] = w;
+          nextHop[i * n + j] = j;
+        }
+        // Treat map waypoints as walkable in both directions unless explicitly blocked
+        if (w < dist[j * n + i]) {
+          dist[j * n + i] = w;
+          nextHop[j * n + i] = i;
+        }
+      }
+    }
+
+    // Floyd-Warshall over small nav graph (n <= 32): zero allocations at runtime!
+    for (let k = 0; k < n; k++) {
+      for (let i = 0; i < n; i++) {
+        const ik = dist[i * n + k];
+        if (!Number.isFinite(ik)) continue;
+        for (let j = 0; j < n; j++) {
+          const throughK = ik + dist[k * n + j];
+          if (throughK < dist[i * n + j]) {
+            dist[i * n + j] = throughK;
+            nextHop[i * n + j] = nextHop[i * n + k];
+          }
+        }
+      }
+    }
+  }
+
+  const table: CachedNavTable = { n, nextHop };
+  navCache.set(map, table);
+  return table;
+}
+
 export function getMapNavStep(
   map: MapDefinition,
   fromX: number,
@@ -660,90 +736,67 @@ export function getMapNavStep(
   goalY: number,
   goalZ: number,
   brokenIds?: ReadonlySet<string>
-): { x: number; z: number } {
-  // If direct line of sight exists on similar elevation, move directly
+): { x: number; y: number; z: number } {
+  const nodes = map.navNodes;
+  if (nodes.length === 0) return { x: goalX, y: goalY, z: goalZ };
+
+  // Direct unobstructed line of sight on same elevation skips graph completely
   if (
-    Math.abs(fromY - goalY) < 1.2 &&
-    hasLineOfSight(fromX, fromY + 1.1, fromZ, goalX, goalY + 1.1, goalZ, map.boxes, brokenIds)
+    Math.abs(fromY - goalY) < 1.15 &&
+    hasLineOfSight(fromX, fromY + 1.0, fromZ, goalX, goalY + 1.0, goalZ, map.boxes, brokenIds)
   ) {
-    return { x: goalX, z: goalZ };
+    return { x: goalX, y: goalY, z: goalZ };
   }
 
-  const nodes = map.navNodes;
-  if (nodes.length === 0) return { x: goalX, z: goalZ };
+  const table = getNavTable(map);
+  const n = table.n;
 
-  // Find closest reachable start node & closest node to goal
+  // Prefer nearest visible node on matching elevation; fall back to closest overall
   let startIdx = 0;
-  let bestStartD = Infinity;
+  let bestStartScore = Infinity;
   let endIdx = 0;
-  let bestEndD = Infinity;
+  let bestEndScore = Infinity;
 
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    const ds = Math.hypot(n.x - fromX, n.z - fromZ) + Math.abs(n.y - fromY) * 2.5;
-    if (ds < bestStartD) {
-      bestStartD = ds;
+  for (let i = 0; i < n; i++) {
+    const node = nodes[i];
+    const startElevPenalty = Math.abs(node.y - fromY) * 3.2;
+    const ds = Math.hypot(node.x - fromX, node.z - fromZ) + startElevPenalty;
+    if (ds < bestStartScore) {
+      bestStartScore = ds;
       startIdx = i;
     }
-    const de = Math.hypot(n.x - goalX, n.z - goalZ) + Math.abs(n.y - goalY) * 2.5;
-    if (de < bestEndD) {
-      bestEndD = de;
+
+    const endElevPenalty = Math.abs(node.y - goalY) * 3.2;
+    const de = Math.hypot(node.x - goalX, node.z - goalZ) + endElevPenalty;
+    if (de < bestEndScore) {
+      bestEndScore = de;
       endIdx = i;
     }
   }
 
   if (startIdx === endIdx) {
     const node = nodes[startIdx];
-    if (Math.hypot(node.x - fromX, node.z - fromZ) < 1.8) {
-      return { x: goalX, z: goalZ };
+    if (Math.hypot(node.x - fromX, node.z - fromZ) < 1.9 && Math.abs(node.y - fromY) < 1.2) {
+      return { x: goalX, y: goalY, z: goalZ };
     }
-    return { x: node.x, z: node.z };
+    return { x: node.x, y: node.y, z: node.z };
   }
 
-  // BFS / Dijkstra from startIdx to endIdx
-  const idToIdx = new Map<string, number>();
-  for (let i = 0; i < nodes.length; i++) idToIdx.set(nodes[i].id, i);
-
-  const dist = new Float64Array(nodes.length).fill(Infinity);
-  const prev = new Int32Array(nodes.length).fill(-1);
-  const visited = new Uint8Array(nodes.length);
-  dist[startIdx] = 0;
-
-  for (let step = 0; step < nodes.length; step++) {
-    let u = -1;
-    let bestU = Infinity;
-    for (let i = 0; i < nodes.length; i++) {
-      if (!visited[i] && dist[i] < bestU) {
-        bestU = dist[i];
-        u = i;
-      }
-    }
-    if (u === -1 || u === endIdx) break;
-    visited[u] = 1;
-    const nu = nodes[u];
-    for (const nbId of nu.neighbors) {
-      const v = idToIdx.get(nbId);
-      if (v === undefined || visited[v]) continue;
-      const nv = nodes[v];
-      const w = Math.hypot(nv.x - nu.x, nv.z - nu.z) + Math.abs(nv.y - nu.y) * 2;
-      if (dist[u] + w < dist[v]) {
-        dist[v] = dist[u] + w;
-        prev[v] = u;
-      }
-    }
+  const startNode = nodes[startIdx];
+  const distToStart = Math.hypot(startNode.x - fromX, startNode.z - fromZ);
+  const hopIdx = table.nextHop[startIdx * n + endIdx];
+  if (hopIdx < 0) {
+    return { x: startNode.x, y: startNode.y, z: startNode.z };
   }
 
-  // Backtrack to first hop after startIdx
-  let cur = endIdx;
-  if (prev[cur] === -1) {
-    return { x: nodes[startIdx].x, z: nodes[startIdx].z };
+  // If already close to startNode (or hopNode is directly visible on same floor), advance to hopNode
+  const hopNode = nodes[hopIdx];
+  if (
+    distToStart < 2.2 ||
+    (Math.abs(hopNode.y - fromY) < 1.0 &&
+      hasLineOfSight(fromX, fromY + 1.0, fromZ, hopNode.x, hopNode.y + 1.0, hopNode.z, map.boxes, brokenIds))
+  ) {
+    return { x: hopNode.x, y: hopNode.y, z: hopNode.z };
   }
-  while (prev[cur] !== -1 && prev[cur] !== startIdx) {
-    cur = prev[cur];
-  }
-  const targetNode =
-    Math.hypot(nodes[startIdx].x - fromX, nodes[startIdx].z - fromZ) > 2.2
-      ? nodes[startIdx]
-      : nodes[cur];
-  return { x: targetNode.x, z: targetNode.z };
+  return { x: startNode.x, y: startNode.y, z: startNode.z };
 }

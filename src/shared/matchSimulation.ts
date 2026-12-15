@@ -1,13 +1,13 @@
 import {
-  PLAYER_CROUCH_EYE_HEIGHT,
-  PLAYER_CROUCH_HEIGHT,
   PLAYER_EYE_HEIGHT,
-  PLAYER_HEIGHT,
+  PRONE_SPEED_MULTIPLIER,
   clampToPrepStagingPosition,
   computeDamageBreakdown,
   computeLeaningHitboxCenter,
   computeSpawnOffsetForIndex,
   findObjectiveSiteAt,
+  getEyeHeightForStance,
+  getHitboxHeightForStance,
   getMapNavStep,
   getTeamSpawnPool,
   groundHeightAt,
@@ -16,6 +16,7 @@ import {
   rayIntersectsOrientedBarricade,
   rayIntersectsPlayerHitbox,
   rayIntersectsSphere,
+  raycastArenaWalls,
   raycastArenaWallsWithHit,
   resolveHorizontalCollision,
   yawToForward,
@@ -106,6 +107,20 @@ interface BotBrain {
   goalX: number;
   goalY: number;
   goalZ: number;
+  waypointX: number;
+  waypointY: number;
+  waypointZ: number;
+  repathAt: number;
+  nextScanAt: number;
+  cachedClosestId: string | null;
+  cachedVisibleId: string | null;
+  lastCheckX: number;
+  lastCheckZ: number;
+  stuckTicks: number;
+  escapeUntil: number;
+  escapeDirX: number;
+  escapeDirZ: number;
+  nextStanceCheckAt: number;
   lastFireAt: number;
   pendingTargetId: string | null;
   spottedTargetId: string | null;
@@ -189,6 +204,7 @@ export class ArenaSimulation {
   private lastTickAt = Date.now();
   private botAttackWindowResetAt = 0;
   private botAttacksInWindow = 0;
+  private activeSmokes: InternalGadget[] = [];
 
   constructor(
     sink: ArenaSimulationSink,
@@ -365,12 +381,14 @@ export class ArenaSimulation {
     const targetMap = options?.mapId && isValidMapId(options.mapId) ? options.mapId : this.mapId;
     const useLobby = Boolean(options?.useSiegeLobby);
 
-    if (otherHumanCount === 0 && !existingPlayerId) {
+    if (
+      otherHumanCount === 0 &&
+      (useLobby ||
+        !existingPlayerId ||
+        (mode && mode !== this.mode) ||
+        (options?.mapId && targetMap !== this.mapId))
+    ) {
       this.initMatch(mode ?? this.mode, targetMap, useLobby);
-    } else if ((mode && mode !== this.mode) || (options?.mapId && targetMap !== this.mapId)) {
-      if (otherHumanCount === 0) {
-        this.initMatch(mode ?? this.mode, targetMap, useLobby);
-      }
     }
 
     if (existingPlayerId && this.players.has(existingPlayerId)) {
@@ -419,6 +437,7 @@ export class ArenaSimulation {
       vx: 0,
       vz: 0,
       crouching: false,
+      prone: false,
       lean: 0,
       rappelling: false,
       rappelAnchorId: null,
@@ -537,6 +556,9 @@ export class ArenaSimulation {
           ? map.rappels.find((r) => r.id === msg.rappelAnchorId) ?? null
           : null;
 
+      const wantProne = Boolean(msg.prone) && !Boolean(anchor);
+      const wantCrouch = Boolean(msg.crouching) && !Boolean(anchor) && !wantProne;
+
       if (anchor) {
         player.rappelling = true;
         player.rappelAnchorId = anchor.id;
@@ -549,13 +571,15 @@ export class ArenaSimulation {
       } else {
         player.rappelling = false;
         player.rappelAnchorId = null;
+        const stanceH = getHitboxHeightForStance(wantCrouch, wantProne);
         const resolved = resolveHorizontalCollision(
           msg.x,
           msg.y,
           msg.z,
           undefined,
           map.boxes,
-          this.brokenIds
+          this.brokenIds,
+          stanceH
         );
         let nextX = resolved.x;
         let nextZ = resolved.z;
@@ -583,7 +607,8 @@ export class ArenaSimulation {
         : player.pitch;
       player.vx = Number.isFinite(msg.vx) ? msg.vx : 0;
       player.vz = Number.isFinite(msg.vz) ? msg.vz : 0;
-      player.crouching = Boolean(msg.crouching) && !player.rappelling;
+      player.crouching = wantCrouch;
+      player.prone = wantProne;
       player.lean =
         !player.rappelling && Number.isFinite(msg.lean)
           ? Math.max(-1, Math.min(1, Number(msg.lean)))
@@ -631,6 +656,13 @@ export class ArenaSimulation {
   public step(now = Date.now()): void {
     const dt = Math.min(0.1, Math.max(0, (now - this.lastTickAt) / 1000));
     this.lastTickAt = now;
+
+    this.activeSmokes.length = 0;
+    for (const g of this.gadgets) {
+      if (g.kind === 'smoke_cloud' && g.expiresAt > now) {
+        this.activeSmokes.push(g);
+      }
+    }
 
     if (this.lobbyStage === 'map_vote') {
       for (const item of this.botVoteSchedule) {
@@ -823,6 +855,12 @@ export class ArenaSimulation {
           player.bot.nextBreachAt = now + TACTICAL_PREP_MS + 2500 + botRank * 700;
           player.bot.channelingObjective = false;
           player.bot.nextDecisionAt = 0;
+          player.bot.repathAt = 0;
+          player.bot.nextScanAt = 0;
+          player.bot.cachedClosestId = null;
+          player.bot.cachedVisibleId = null;
+          player.bot.stuckTicks = 0;
+          player.bot.escapeUntil = 0;
           player.bot.spottedTargetId = null;
         }
       } else if (player.pendingOperatorId) {
@@ -2013,6 +2051,7 @@ export class ArenaSimulation {
             vx: 0,
             vz: 0,
             crouching: false,
+            prone: false,
             lean: 0,
             rappelling: false,
             rappelAnchorId: null,
@@ -2055,6 +2094,20 @@ export class ArenaSimulation {
               goalX: 0,
               goalY: 0,
               goalZ: 0,
+              waypointX: 0,
+              waypointY: 0,
+              waypointZ: 0,
+              repathAt: 0,
+              nextScanAt: 0,
+              cachedClosestId: null,
+              cachedVisibleId: null,
+              lastCheckX: 0,
+              lastCheckZ: 0,
+              stuckTicks: 0,
+              escapeUntil: 0,
+              escapeDirX: 0,
+              escapeDirZ: 0,
+              nextStanceCheckAt: 0,
               lastFireAt: 0,
               pendingTargetId: null,
               spottedTargetId: null,
@@ -2103,6 +2156,7 @@ export class ArenaSimulation {
     player.vx = 0;
     player.vz = 0;
     player.crouching = false;
+    player.prone = false;
     player.lean = 0;
     player.rappelling = false;
     player.rappelAnchorId = null;
@@ -2130,6 +2184,16 @@ export class ArenaSimulation {
     player.slowedUntil = 0;
     player.vestArmor = false;
     player.resilienceUntil = 0;
+    if (player.bot) {
+      player.bot.lastCheckX = sp.x;
+      player.bot.lastCheckZ = sp.z;
+      player.bot.stuckTicks = 0;
+      player.bot.repathAt = 0;
+      player.bot.nextScanAt = 0;
+      player.bot.cachedClosestId = null;
+      player.bot.cachedVisibleId = null;
+      player.bot.escapeUntil = 0;
+    }
   }
 
   private sanitizeName(raw: string): string {
@@ -2181,7 +2245,7 @@ export class ArenaSimulation {
       shooter.reloadingUntil = now + spec.reloadMs;
     }
 
-    const eyeH = shooter.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+    const eyeH = getEyeHeightForStance(shooter.crouching, shooter.prone);
     const authOx = shooter.x;
     const authOy = shooter.y + eyeH;
     const authOz = shooter.z;
@@ -2242,7 +2306,7 @@ export class ArenaSimulation {
           if (candidate.id === shooter.id || candidate.team === shooter.team) continue;
           if (candidate.eliminated || candidate.deadUntil > now || candidate.invulnUntil > now) continue;
 
-          const hitHeight = candidate.crouching ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+          const hitHeight = getHitboxHeightForStance(candidate.crouching, candidate.prone);
           const hitCenter = computeLeaningHitboxCenter(
             candidate.x,
             candidate.z,
@@ -2460,11 +2524,12 @@ export class ArenaSimulation {
     az: number,
     bx: number,
     by: number,
-    bz: number,
-    now: number
+    bz: number
   ): boolean {
     const map = this.getMap();
     if (!hasLineOfSight(ax, ay, az, bx, by, bz, map.boxes, this.brokenIds)) return false;
+    if (this.activeSmokes.length === 0) return true;
+
     const vx = bx - ax;
     const vy = by - ay;
     const vz = bz - az;
@@ -2475,8 +2540,7 @@ export class ArenaSimulation {
     const dy = vy * inv;
     const dz = vz * inv;
 
-    for (const g of this.gadgets) {
-      if (g.kind !== 'smoke_cloud' || g.expiresAt <= now) continue;
+    for (const g of this.activeSmokes) {
       const t = rayIntersectsSphere(ax, ay, az, dx, dy, dz, g.x, g.y + 1.4, g.z, g.radius * 0.82, dist);
       if (t !== null) return false;
     }
@@ -2516,16 +2580,22 @@ export class ArenaSimulation {
         if (!this.plantedSiteId && isAttacker && !this.activeChannel && botPlayer.jammedUntil <= now) {
           const site = findObjectiveSiteAt(botPlayer.x, botPlayer.y, botPlayer.z, map.objectiveSites);
           if (site) {
-            const enemyNear = Array.from(this.players.values()).some(
-              (o) =>
+            let enemyNear = false;
+            for (const o of this.players.values()) {
+              if (
                 o.team !== botPlayer.team &&
                 !o.eliminated &&
                 o.deadUntil <= now &&
                 Math.hypot(o.x - botPlayer.x, o.z - botPlayer.z) < 8.5
-            );
+              ) {
+                enemyNear = true;
+                break;
+              }
+            }
             if (!enemyNear) {
               brain.channelingObjective = true;
               botPlayer.crouching = true;
+              botPlayer.prone = false;
               botPlayer.vx = 0;
               botPlayer.vz = 0;
               return;
@@ -2536,6 +2606,7 @@ export class ArenaSimulation {
           if (distToPlant <= 3.2 && !this.activeChannel) {
             brain.channelingObjective = true;
             botPlayer.crouching = true;
+            botPlayer.prone = false;
             botPlayer.vx = 0;
             botPlayer.vz = 0;
             return;
@@ -2544,44 +2615,74 @@ export class ArenaSimulation {
 
         if (brain.channelingObjective && this.activeChannel?.playerId === botPlayer.id) {
           botPlayer.crouching = true;
+          botPlayer.prone = false;
           botPlayer.vx = 0;
           botPlayer.vz = 0;
           return;
         }
         brain.channelingObjective = false;
-        botPlayer.crouching = false;
       }
     }
 
-    // Target Scanning
+    // Staggered target scanning (every ~150ms per bot to avoid O(N^2) raycast spikes)
     let closestEnemy: InternalPlayer | null = null;
     let closestDist = Infinity;
     let visibleEnemy: InternalPlayer | null = null;
-    let visibleDist = Infinity;
 
-    for (const other of this.players.values()) {
-      if (other.team === botPlayer.team || other.eliminated || other.deadUntil > now) continue;
-      const d = Math.hypot(other.x - botPlayer.x, other.z - botPlayer.z);
-      const cloaked = other.cloakUntil > now && other.revealedUntil <= now && d > 5.0;
-      if (!cloaked && d < closestDist) {
-        closestDist = d;
-        closestEnemy = other;
+    if (now >= brain.nextScanAt) {
+      brain.nextScanAt = now + 140 + (botPlayer.spawnIndex % 4) * 25;
+      let visibleDist = Infinity;
+      const botEyeY = botPlayer.y + getEyeHeightForStance(botPlayer.crouching, botPlayer.prone);
+
+      for (const other of this.players.values()) {
+        if (other.team === botPlayer.team || other.eliminated || other.deadUntil > now) continue;
+        const d = Math.hypot(other.x - botPlayer.x, other.z - botPlayer.z);
+        const cloaked = other.cloakUntil > now && other.revealedUntil <= now && d > 5.0;
+        if (!cloaked && d < closestDist) {
+          closestDist = d;
+          closestEnemy = other;
+        }
+        if (
+          !cloaked &&
+          d < 58 &&
+          d < visibleDist &&
+          this.hasLineOfSightWithSmoke(
+            botPlayer.x,
+            botEyeY,
+            botPlayer.z,
+            other.x,
+            other.y + getEyeHeightForStance(other.crouching, other.prone),
+            other.z
+          )
+        ) {
+          visibleDist = d;
+          visibleEnemy = other;
+        }
       }
-      if (
-        !cloaked &&
-        d < visibleDist &&
-        this.hasLineOfSightWithSmoke(
-          botPlayer.x,
-          botPlayer.y + PLAYER_EYE_HEIGHT,
-          botPlayer.z,
-          other.x,
-          other.y + (other.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT),
-          other.z,
-          now
-        )
-      ) {
-        visibleDist = d;
-        visibleEnemy = other;
+      brain.cachedClosestId = closestEnemy?.id ?? null;
+      brain.cachedVisibleId = visibleEnemy?.id ?? null;
+    } else {
+      if (brain.cachedClosestId) {
+        const c = this.players.get(brain.cachedClosestId);
+        if (c && !c.eliminated && c.deadUntil <= now) {
+          closestEnemy = c;
+          closestDist = Math.hypot(c.x - botPlayer.x, c.z - botPlayer.z);
+        } else {
+          brain.cachedClosestId = null;
+        }
+      }
+      if (brain.cachedVisibleId) {
+        const v = this.players.get(brain.cachedVisibleId);
+        if (
+          v &&
+          !v.eliminated &&
+          v.deadUntil <= now &&
+          !(v.cloakUntil > now && v.revealedUntil <= now && Math.hypot(v.x - botPlayer.x, v.z - botPlayer.z) > 5.0)
+        ) {
+          visibleEnemy = v;
+        } else {
+          brain.cachedVisibleId = null;
+        }
       }
     }
 
@@ -2618,26 +2719,26 @@ export class ArenaSimulation {
               brain.goalZ = lanes[botPlayer.spawnIndex % lanes.length];
             }
           } else {
-            brain.goalX = primarySite.x + (Math.random() - 0.5) * 7;
+            brain.goalX = primarySite.x + (Math.random() - 0.5) * 6;
             brain.goalY = primarySite.y;
-            brain.goalZ = primarySite.z + (Math.random() - 0.5) * 7;
+            brain.goalZ = primarySite.z + (Math.random() - 0.5) * 6;
           }
         } else if (this.plantedSiteId && this.plantPos) {
-          brain.goalX = this.plantPos[0] + (isAttacker ? (Math.random() - 0.5) * 5 : 0);
+          brain.goalX = this.plantPos[0] + (isAttacker ? (Math.random() - 0.5) * 4.5 : 0);
           brain.goalY = this.plantPos[1];
-          brain.goalZ = this.plantPos[2] + (isAttacker ? (Math.random() - 0.5) * 5 : 0);
+          brain.goalZ = this.plantPos[2] + (isAttacker ? (Math.random() - 0.5) * 4.5 : 0);
         } else if (isAttacker) {
-          brain.goalX = primarySite.x + (Math.random() - 0.5) * 4;
+          brain.goalX = primarySite.x + (Math.random() - 0.5) * 3.5;
           brain.goalY = primarySite.y;
-          brain.goalZ = primarySite.z + (Math.random() - 0.5) * 4;
+          brain.goalZ = primarySite.z + (Math.random() - 0.5) * 3.5;
         } else if (closestEnemy && closestDist < 14) {
           brain.goalX = closestEnemy.x;
           brain.goalY = closestEnemy.y;
           brain.goalZ = closestEnemy.z;
         } else {
-          brain.goalX = primarySite.x + (Math.random() - 0.5) * 7;
+          brain.goalX = primarySite.x + (Math.random() - 0.5) * 6;
           brain.goalY = primarySite.y;
-          brain.goalZ = primarySite.z + (Math.random() - 0.5) * 7;
+          brain.goalZ = primarySite.z + (Math.random() - 0.5) * 6;
         }
       } else {
         const site = map.objectiveSites[botPlayer.spawnIndex % map.objectiveSites.length];
@@ -2648,9 +2749,9 @@ export class ArenaSimulation {
             brain.goalY = shieldPad.y;
             brain.goalZ = shieldPad.z;
           } else {
-            brain.goalX = site.x + (Math.random() - 0.5) * 6;
+            brain.goalX = site.x + (Math.random() - 0.5) * 5.5;
             brain.goalY = site.y;
-            brain.goalZ = site.z + (Math.random() - 0.5) * 6;
+            brain.goalZ = site.z + (Math.random() - 0.5) * 5.5;
           }
         } else if (closestEnemy) {
           brain.goalX = closestEnemy.x;
@@ -2662,6 +2763,37 @@ export class ArenaSimulation {
           brain.goalZ = site.z;
         }
       }
+      brain.repathAt = 0; // trigger immediate waypoint refresh for new goal
+    }
+
+    // Tactical Stance Decisions (Crouch / Prone / Peek Lean)
+    if (now >= brain.nextStanceCheckAt) {
+      brain.nextStanceCheckAt = now + 650 + Math.random() * 450;
+      const distGoal = Math.hypot(brain.goalX - botPlayer.x, brain.goalZ - botPlayer.z);
+      const isHolding = !visibleEnemy && distGoal < 4.5;
+      const lowHealth = botPlayer.hp < botPlayer.maxHp * 0.42;
+      if (visibleEnemy) {
+        const distEnemy = Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z);
+        if (lowHealth && brain.archetype !== 'striker' && distEnemy > 11) {
+          botPlayer.prone = true;
+          botPlayer.crouching = false;
+        } else if (brain.archetype === 'marksman' && distEnemy > 14) {
+          botPlayer.crouching = true;
+          botPlayer.prone = false;
+        } else {
+          botPlayer.crouching = false;
+          botPlayer.prone = false;
+        }
+        botPlayer.lean = brain.strafeDir * 0.72;
+      } else if (isHolding && this.mode === 'tactical') {
+        botPlayer.crouching = brain.spawnIndex % 3 !== 0;
+        botPlayer.prone = brain.spawnIndex % 3 === 0 && lowHealth;
+        botPlayer.lean = 0;
+      } else {
+        botPlayer.crouching = false;
+        botPlayer.prone = false;
+        botPlayer.lean = 0;
+      }
     }
 
     let moveX = 0;
@@ -2669,12 +2801,18 @@ export class ArenaSimulation {
     // Slower, deliberate Siege bot speeds
     const baseBotSpeed =
       brain.archetype === 'striker' ? 4.4 : brain.archetype === 'marksman' ? 3.8 : 3.5;
+    const stanceMult = botPlayer.prone ? PRONE_SPEED_MULTIPLIER : botPlayer.crouching ? 0.65 : 1;
     const speed =
       baseBotSpeed *
       OPERATORS[botPlayer.operatorId].speedMultiplier *
+      stanceMult *
       (botPlayer.slowedUntil > now ? 0.55 : 1);
 
-    if (visibleEnemy && (this.mode === 'classic' || this.roundPhase === 'action')) {
+    if (now < brain.escapeUntil) {
+      moveX = brain.escapeDirX;
+      moveZ = brain.escapeDirZ;
+      botPlayer.prone = false;
+    } else if (visibleEnemy && (this.mode === 'classic' || this.roundPhase === 'action')) {
       const toEnemyX = visibleEnemy.x - botPlayer.x;
       const toEnemyZ = visibleEnemy.z - botPlayer.z;
       const dist = Math.hypot(toEnemyX, toEnemyZ) || 1;
@@ -2695,23 +2833,50 @@ export class ArenaSimulation {
         moveX -= fwdX * 0.6;
         moveZ -= fwdZ * 0.6;
       }
-      moveX += rightX * brain.strafeDir * 0.65;
-      moveZ += rightZ * brain.strafeDir * 0.65;
-    } else {
-      const nextHop = getMapNavStep(
-        map,
+
+      // Check lateral wall clearance before strafing into walls
+      const strafeX = rightX * brain.strafeDir;
+      const strafeZ = rightZ * brain.strafeDir;
+      const sideClear = raycastArenaWalls(
         botPlayer.x,
-        botPlayer.y,
+        botPlayer.y + 1.1,
         botPlayer.z,
-        brain.goalX,
-        brain.goalY,
-        brain.goalZ,
+        strafeX,
+        0,
+        strafeZ,
+        2.0,
+        map.boxes,
         this.brokenIds
       );
-      const toGoalX = nextHop.x - botPlayer.x;
-      const toGoalZ = nextHop.z - botPlayer.z;
+      if (sideClear < 1.2) {
+        brain.strafeDir *= -1;
+      } else {
+        moveX += strafeX * 0.65;
+        moveZ += strafeZ * 0.65;
+      }
+    } else {
+      const distWp = Math.hypot(botPlayer.x - brain.waypointX, botPlayer.z - brain.waypointZ);
+      if (now >= brain.repathAt || distWp < 1.15) {
+        brain.repathAt = now + 260;
+        const nextHop = getMapNavStep(
+          map,
+          botPlayer.x,
+          botPlayer.y,
+          botPlayer.z,
+          brain.goalX,
+          brain.goalY,
+          brain.goalZ,
+          this.brokenIds
+        );
+        brain.waypointX = nextHop.x;
+        brain.waypointY = nextHop.y;
+        brain.waypointZ = nextHop.z;
+      }
+
+      const toGoalX = brain.waypointX - botPlayer.x;
+      const toGoalZ = brain.waypointZ - botPlayer.z;
       const dist = Math.hypot(toGoalX, toGoalZ);
-      if (dist > 0.8) {
+      if (dist > 0.65) {
         moveX = toGoalX / dist;
         moveZ = toGoalZ / dist;
         botPlayer.yaw = Math.atan2(-moveX, -moveZ);
@@ -2754,6 +2919,15 @@ export class ArenaSimulation {
             [fwd.x, 0, fwd.z],
             now
           );
+        } else if (frontHit.hitBox?.kind === 'soft_wall' && botPlayer.reloadingUntil <= now) {
+          // Shoot through soft wall if out of breach charges
+          this.handleShoot(
+            botPlayer,
+            [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
+            [fwd.x, 0, fwd.z],
+            botPlayer.weapon,
+            now
+          );
         }
       }
     }
@@ -2764,13 +2938,15 @@ export class ArenaSimulation {
       botPlayer.vz = (moveZ / moveLen) * speed;
       const nextX = botPlayer.x + botPlayer.vx * dt;
       const nextZ = botPlayer.z + botPlayer.vz * dt;
+      const stanceH = getHitboxHeightForStance(botPlayer.crouching, botPlayer.prone);
       const resolved = resolveHorizontalCollision(
         nextX,
         botPlayer.y,
         nextZ,
         undefined,
         map.boxes,
-        this.brokenIds
+        this.brokenIds,
+        stanceH
       );
       let clampedX = resolved.x;
       let clampedZ = resolved.z;
@@ -2785,8 +2961,24 @@ export class ArenaSimulation {
         clampedX = staged.x;
         clampedZ = staged.z;
       }
-      if (Math.hypot(clampedX - botPlayer.x, clampedZ - botPlayer.z) < speed * dt * 0.25) {
+      const actualMoved = Math.hypot(clampedX - botPlayer.x, clampedZ - botPlayer.z);
+      if (actualMoved < speed * dt * 0.22) {
+        brain.stuckTicks += 1;
         brain.strafeDir *= -1;
+        if (brain.stuckTicks >= 4) {
+          brain.stuckTicks = 0;
+          brain.repathAt = 0;
+          const nX = moveX / moveLen;
+          const nZ = moveZ / moveLen;
+          const sideSign = brain.strafeDir >= 0 ? 1 : -1;
+          brain.escapeDirX = -nZ * sideSign;
+          brain.escapeDirZ = nX * sideSign;
+          brain.escapeUntil = now + 480;
+          botPlayer.crouching = false;
+          botPlayer.prone = false;
+        }
+      } else {
+        brain.stuckTicks = 0;
       }
       botPlayer.x = clampedX;
       botPlayer.z = clampedZ;
@@ -2831,11 +3023,11 @@ export class ArenaSimulation {
 
   private fireBotAt(botPlayer: InternalPlayer, target: InternalPlayer, now: number): void {
     const ox = botPlayer.x;
-    const oy = botPlayer.y + PLAYER_EYE_HEIGHT;
+    const oy = botPlayer.y + getEyeHeightForStance(botPlayer.crouching, botPlayer.prone);
     const oz = botPlayer.z;
-    const aimH = target.crouching ? 0.85 : 1.15;
+    const aimH = target.prone ? 0.34 : target.crouching ? 0.82 : 1.15;
     const tx = target.x + (Math.random() - 0.5) * 0.95;
-    const ty = target.y + aimH + (Math.random() - 0.5) * 0.5;
+    const ty = target.y + aimH + (Math.random() - 0.5) * 0.45;
     const tz = target.z + (Math.random() - 0.5) * 0.95;
     const dx = tx - ox;
     const dy = ty - oy;
@@ -2871,6 +3063,7 @@ export class ArenaSimulation {
         vx: Number(p.vx.toFixed(2)),
         vz: Number(p.vz.toFixed(2)),
         crouching: p.crouching,
+        prone: p.prone,
         lean: Number(p.lean.toFixed(3)),
         rappelling: p.rappelling,
         rappelAnchorId: p.rappelAnchorId,

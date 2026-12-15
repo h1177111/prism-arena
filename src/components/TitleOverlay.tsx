@@ -1,11 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import {
-  OPERATOR_LIST,
-  OPERATORS,
-  type OperatorId,
-  type OperatorRole,
-} from '../shared/operators.ts';
+import React from 'react';
+import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import { WEAPONS, type GameMode, type TeamId } from '../shared/types.ts';
+import { TopNavBar } from './OperatorsRangeView.tsx';
 
 interface TitleOverlayProps {
   callsign: string;
@@ -15,7 +11,8 @@ interface TitleOverlayProps {
   gameMode: GameMode;
   onGameModeChange: (mode: GameMode) => void;
   operatorId: OperatorId;
-  onOperatorChange: (id: OperatorId) => void;
+  onSelectTab: (tab: 'combat' | 'operators') => void;
+  onOpenRange: () => void;
   onStart: () => void;
   activeCombatants: number;
   touchEnabled: boolean;
@@ -29,18 +26,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   gameMode,
   onGameModeChange,
   operatorId,
-  onOperatorChange,
+  onSelectTab,
+  onOpenRange,
   onStart,
   activeCombatants,
   touchEnabled,
 }) => {
-  const [roleFilter, setRoleFilter] = useState<'all' | OperatorRole>('all');
-
-  const filteredOperators = useMemo(() => {
-    if (roleFilter === 'all') return OPERATOR_LIST;
-    return OPERATOR_LIST.filter((op) => op.role === roleFilter);
-  }, [roleFilter]);
-
   const selectedOp = OPERATORS[operatorId];
   const selectedWeapon = WEAPONS[selectedOp.defaultWeapon];
 
@@ -51,22 +42,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-6 md:p-10 overflow-y-auto pointer-events-none"
+      className="fixed inset-0 z-20 flex flex-col justify-between p-3.5 sm:p-6 md:p-8 overflow-y-auto pointer-events-none"
       style={{
         background:
-          'linear-gradient(90deg, rgba(9,13,20,0.94) 0%, rgba(9,13,20,0.78) 54%, rgba(9,13,20,0.22) 100%)',
+          'linear-gradient(90deg, rgba(6,9,17,0.93) 0%, rgba(6,9,17,0.72) 44%, rgba(6,9,17,0.14) 100%)',
       }}
     >
-      {/* Top Safe Margin */}
-      <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-slate-400 tracking-wide">
-        <span className="font-mono-num uppercase truncate">
-          16-Player Arena · 8v8 {gameMode === 'tactical' ? 'Tactical Breach' : 'Classic Skirmish'}
-        </span>
-        <span className="font-mono-num shrink-0">{activeCombatants} Active</span>
-      </div>
+      <TopNavBar
+        activeTab="combat"
+        operatorId={operatorId}
+        activeCombatants={activeCombatants}
+        onSelectTab={onSelectTab}
+      />
 
-      {/* Main Content Container (keeps right vista clear on desktop) */}
-      <div className="w-full max-w-4xl pointer-events-auto my-auto py-3 anim-title-enter">
+      {/* Left Deployment Terminal (keeps right 3D arena panorama wide open) */}
+      <div className="w-full max-w-md pointer-events-auto my-auto py-3 anim-title-enter">
         {/* Custom Inline SVG Title Lockup */}
         <div className="mb-4 sm:mb-5">
           <svg
@@ -84,7 +74,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             </defs>
             <polygon
               points="34,10 62,44 34,78 6,44"
-              fill="rgba(15,23,42,0.9)"
+              fill="#0b111e"
               stroke="url(#prismSplit)"
               strokeWidth="3"
             />
@@ -119,47 +109,54 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </svg>
         </div>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* Left Column: Mode, Callsign, Squad, CTA */}
-          <div className="lg:col-span-5 space-y-3.5 bg-[#0c121e]/90 border border-slate-800 rounded-md p-3.5 sm:p-4">
-            <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
-                Combat Mode
+        <form
+          onSubmit={handleSubmit}
+          className="sci-panel sci-chamfer sci-grid-bg sci-corner-brackets p-4 sm:p-5 space-y-4"
+        >
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] font-mono-num uppercase tracking-wider text-cyan-300">
+                Combat Directive
               </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="mode-tactical"
-                  onClick={() => onGameModeChange('tactical')}
-                  className={`px-2.5 py-2 text-left rounded-md border transition-colors cursor-pointer ${
-                    gameMode === 'tactical'
-                      ? 'border-amber-400 bg-amber-500/15 text-amber-200'
-                      : 'border-slate-700 bg-[#111827] text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="text-xs font-display font-bold">Tactical Breach</div>
-                  <div className="text-[10px] text-slate-400">First to 3 Rds · Plant/Defuse</div>
-                </button>
-                <button
-                  type="button"
-                  data-testid="mode-classic"
-                  onClick={() => onGameModeChange('classic')}
-                  className={`px-2.5 py-2 text-left rounded-md border transition-colors cursor-pointer ${
-                    gameMode === 'classic'
-                      ? 'border-cyan-400 bg-cyan-500/15 text-cyan-200'
-                      : 'border-slate-700 bg-[#111827] text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="text-xs font-display font-bold">Classic Skirmish</div>
-                  <div className="text-[10px] text-slate-400">First to 50 Tags · TDM</div>
-                </button>
-              </div>
+              <span className="text-[10px] font-mono-num uppercase text-slate-400">
+                Map Vote → Deploy
+              </span>
             </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="mode-tactical"
+                onClick={() => onGameModeChange('tactical')}
+                className={`px-3 py-2.5 text-left sci-chamfer-sm border transition-colors cursor-pointer ${
+                  gameMode === 'tactical'
+                    ? 'border-amber-400 bg-[#1c1710] text-amber-200'
+                    : 'border-slate-700 bg-[#0d1424] text-slate-300 hover:border-cyan-400/60'
+                }`}
+              >
+                <div className="text-xs sm:text-sm font-display font-bold">Tactical Breach</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">First to 3 Rds · Plant/Defuse</div>
+              </button>
+              <button
+                type="button"
+                data-testid="mode-classic"
+                onClick={() => onGameModeChange('classic')}
+                className={`px-3 py-2.5 text-left sci-chamfer-sm border transition-colors cursor-pointer ${
+                  gameMode === 'classic'
+                    ? 'border-cyan-400 bg-[#0d1e2e] text-cyan-200'
+                    : 'border-slate-700 bg-[#0d1424] text-slate-300 hover:border-cyan-400/60'
+                }`}
+              >
+                <div className="text-xs sm:text-sm font-display font-bold">Classic Skirmish</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">First to 50 Tags · TDM</div>
+              </button>
+            </div>
+          </div>
 
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-6">
               <label
                 htmlFor="callsign-input"
-                className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1.5"
+                className="block text-[11px] font-mono-num uppercase tracking-wider text-slate-300 mb-1.5"
               >
                 Callsign
               </label>
@@ -170,20 +167,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 value={callsign}
                 onChange={(e) => onCallsignChange(e.target.value)}
                 placeholder="Striker"
-                className="w-full px-3 py-2 text-sm font-medium text-slate-100 bg-[#111827] border border-slate-700 rounded-md focus:outline-none focus:border-amber-400 transition-colors"
+                className="w-full px-3 py-2 text-sm font-medium text-slate-100 bg-[#080d18] border border-slate-700 focus:outline-none focus:border-cyan-400 transition-colors"
               />
             </div>
 
-            <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+            <div className="sm:col-span-6">
+              <span className="block text-[11px] font-mono-num uppercase tracking-wider text-slate-300 mb-1.5">
                 Squad Assignment
               </span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-1">
                 {(
                   [
-                    { id: 'auto', label: 'Auto', accent: 'border-amber-400 text-amber-300 bg-amber-500/15' },
-                    { id: 'cobalt', label: 'Cobalt', accent: 'border-cyan-400 text-cyan-300 bg-cyan-500/15' },
-                    { id: 'crimson', label: 'Crimson', accent: 'border-rose-400 text-rose-300 bg-rose-500/15' },
+                    { id: 'auto', label: 'Auto', accent: 'border-amber-400 text-amber-300 bg-[#1c1710]' },
+                    { id: 'cobalt', label: 'Cobalt', accent: 'border-cyan-400 text-cyan-300 bg-[#0d1e2e]' },
+                    { id: 'crimson', label: 'Crimson', accent: 'border-rose-400 text-rose-300 bg-[#241019]' },
                   ] as const
                 ).map((opt) => {
                   const active = preferredTeam === opt.id;
@@ -192,10 +189,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => onPreferredTeamChange(opt.id)}
-                      className={`px-2 py-2 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                      className={`px-1.5 py-2 text-[11px] font-semibold sci-chamfer-sm border transition-colors cursor-pointer ${
                         active
                           ? opt.accent
-                          : 'border-slate-700 bg-[#111827] text-slate-300 hover:border-slate-500'
+                          : 'border-slate-700 bg-[#0d1424] text-slate-300 hover:border-slate-500'
                       }`}
                     >
                       {opt.label}
@@ -204,118 +201,58 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 })}
               </div>
             </div>
-
-            <button
-              type="submit"
-              data-start="true"
-              className="w-full py-3 px-5 text-sm sm:text-base font-display font-bold tracking-wide text-slate-950 bg-amber-400 hover:bg-amber-300 active:bg-amber-500 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Enter Map Vote
-            </button>
           </div>
 
-          {/* Right Column: 14-Operator Roster Picker */}
-          <div className="lg:col-span-7 bg-[#0c121e]/92 border border-slate-800 rounded-md p-3.5 sm:p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
-                Operator Roster ({OPERATOR_LIST.length})
-              </span>
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: 'all', label: 'All' },
-                    { id: 'attacker', label: 'Attack' },
-                    { id: 'defender', label: 'Defend' },
-                    { id: 'flex', label: 'Flex' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setRoleFilter(tab.id)}
-                    className={`px-2 py-1 text-[10px] font-semibold uppercase tracking-wider rounded border cursor-pointer transition-colors ${
-                      roleFilter === tab.id
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                        : 'border-slate-700 bg-[#111827] text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 max-h-[250px] overflow-y-auto pr-0.5">
-              {filteredOperators.map((op) => {
-                const selected = op.id === operatorId;
-                const roleColor =
-                  op.role === 'attacker'
-                    ? 'text-orange-300'
-                    : op.role === 'defender'
-                      ? 'text-cyan-300'
-                      : 'text-amber-300';
-                return (
-                  <button
-                    key={op.id}
-                    type="button"
-                    data-operator={op.id}
-                    onClick={() => onOperatorChange(op.id)}
-                    className={`p-2 rounded border text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-amber-400 bg-[#172235]'
-                        : 'border-slate-700/80 bg-[#101725] hover:border-slate-500'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-display font-bold text-slate-100 truncate">
-                        {op.codename}
-                      </span>
-                      <span className={`text-[9px] font-mono-num uppercase ${roleColor}`}>
-                        {op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                      {op.gadgetName}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Selected Operator Detail Briefing */}
-            <div
-              data-testid="selected-operator-card"
-              className="rounded border border-slate-700/80 bg-[#111928] p-2.5 sm:p-3 space-y-1.5"
-            >
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-sm font-display font-bold text-slate-100">
+          {/* Active Operator Compact Link Card (Roster moved cleanly to Operators & Range tab) */}
+          <div
+            data-testid="active-operator-summary"
+            className="flex items-center justify-between gap-3 px-3 py-2.5 bg-[#080d18] border border-slate-700/80 sci-chamfer-sm"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className="w-2 h-8 shrink-0"
+                style={{ backgroundColor: selectedOp.accentHex }}
+              />
+              <div className="min-w-0">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-xs font-display font-bold text-slate-100 uppercase truncate">
                     {selectedOp.codename}
                   </span>
-                  <span className="text-[11px] font-medium text-amber-300">
+                  <span className="text-[10px] font-mono-num text-amber-300 truncate">
                     {selectedOp.specialty}
                   </span>
                 </div>
-                <span className="text-[10px] font-mono-num text-slate-400">
-                  HP {selectedOp.maxHp} · SHD {selectedOp.baseShield} · {selectedWeapon.name}
-                </span>
-              </div>
-              <div className="text-xs text-slate-200">
-                <span className="font-semibold text-cyan-300">
-                  {selectedOp.gadgetName} ({selectedOp.maxCharges}×):
-                </span>{' '}
-                {selectedOp.gadgetSummary}
+                <div className="text-[10px] font-mono-num text-slate-400 truncate">
+                  {selectedOp.gadgetName} · {selectedWeapon.name}
+                </div>
               </div>
             </div>
+
+            <button
+              type="button"
+              data-testid="title-open-range-btn"
+              onClick={onOpenRange}
+              className="px-2.5 py-1.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border border-cyan-400/60 bg-[#0d1d2e] text-cyan-200 hover:border-cyan-300 sci-chamfer-sm cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              Test Range
+            </button>
           </div>
+
+          <button
+            type="submit"
+            data-start="true"
+            className="w-full py-3 px-5 text-sm sm:text-base font-display font-extrabold uppercase tracking-wider sci-btn-primary sci-chamfer-sm transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Enter Map Vote
+          </button>
         </form>
       </div>
 
       {/* Bottom Safe Margin Control Hint */}
-      <div className="text-[10px] sm:text-xs text-slate-400 tracking-wide hud-text-shadow">
+      <div className="text-[10px] sm:text-xs font-mono-num text-slate-400 tracking-wide hud-text-shadow">
         {touchEnabled
-          ? 'Left Move · Drag Aim · Fire / Jump / Vent · PK-L / PK-R Peek · Tech / Breach / Duck / Act · Tap Weapons'
-          : 'WASD Move · Mouse / ← → Aim · Q / E Peek · Click Fire · X Gadget · G Breach Charge · F Rappel / Plant / Defuse · C Crouch · 1–3 Weapons · R Vent · Space Jump'}
+          ? 'Left Move · Drag Aim · Fire / Jump / Vent · PK-L / PK-R Peek · DUCK / PRN Stance · Tech / Breach / Act'
+          : 'WASD Move · Mouse / ← → Aim · Q/E Peek · C Crouch · Z Prone · Click Fire · X Gadget · G Breach · F Rappel / Objective · 1–3 Weapons'}
       </div>
     </div>
   );

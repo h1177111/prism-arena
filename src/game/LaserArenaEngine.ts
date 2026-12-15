@@ -6,15 +6,19 @@ import {
   GRAVITY,
   JUMP_VELOCITY,
   LEAN_MAX_ROLL_RAD,
-  PLAYER_CROUCH_EYE_HEIGHT,
   PLAYER_EYE_HEIGHT,
+  PRONE_SPEED_MULTIPLIER,
   RAPPEL_CLIMB_SPEED,
   SPRINT_MULTIPLIER,
   clampToPrepStagingPosition,
+  computeDamageBreakdown,
   computeLeanCameraOffset,
   findNearbyRappelAnchor,
   findObjectiveSiteAt,
+  getEyeHeightForStance,
+  getHitboxHeightForStance,
   groundHeightAt,
+  rayIntersectsPlayerHitbox,
   resolveHorizontalCollision,
 } from '../shared/arena.ts';
 import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
@@ -47,12 +51,15 @@ import {
   buildArenaScene,
   buildBlasterViewModel,
   buildCombatantRig,
+  buildFiringRangeScene,
   buildGadgetVisual,
   buildPickupRig,
   buildTacticalWorldVisuals,
   setDetailedModelsEnabled,
   type BlasterViewModel,
   type CombatantRig,
+  type FiringRangeScene,
+  type RangeHitDot,
   type TacticalWorldVisuals,
 } from './models.ts';
 
@@ -126,6 +133,23 @@ interface ShockwaveFx {
   maxRadius: number;
 }
 
+export interface RangeHudStats {
+  operatorId: OperatorId;
+  distanceM: 5 | 10 | 20 | 30;
+  liveDistanceM: number;
+  targetMode: 'bullseye' | 'dummy';
+  shotsFired: number;
+  hits: number;
+  bullseyeHits: number;
+  totalDamage: number;
+  lastHitDamage: number;
+  dummyHp: number;
+  dummyMaxHp: number;
+  dummyShield: number;
+  dummyMaxShield: number;
+  hitPoints: RangeHitDot[];
+}
+
 export interface EngineHudFrame {
   mapId: MapId;
   hp: number;
@@ -167,6 +191,7 @@ export interface EngineHudFrame {
   maxBreachCharges: number;
   breachCooldownSec: number;
   crouching: boolean;
+  prone: boolean;
   lean: number;
   leanTarget: -1 | 0 | 1;
   rappelling: boolean;
@@ -182,6 +207,7 @@ export interface EngineHudFrame {
 
 export interface EngineCallbacks {
   onHudUpdate: (frame: EngineHudFrame) => void;
+  onRangeUpdate?: (stats: RangeHudStats) => void;
   onShootCommand: (
     origin: [number, number, number],
     dir: [number, number, number],
@@ -197,6 +223,7 @@ export interface EngineCallbacks {
     vz: number;
     weapon: WeaponId;
     crouching: boolean;
+    prone: boolean;
     lean: number;
     rappelling: boolean;
     rappelAnchorId: string | null;
@@ -226,9 +253,11 @@ export class LaserArenaEngine {
   private brokenIds = new Set<string>();
   private arenaBuild: ReturnType<typeof buildArenaScene>;
   private tacticalWorld: TacticalWorldVisuals;
+  private firingRange: FiringRangeScene;
   private blaster: BlasterViewModel | null = null;
   private blasterTeam: TeamId = 'cobalt';
   private remoteVisuals = new Map<string, RemoteVisual>();
+  private snapshotPlayerMap = new Map<string, PlayerState>();
   private pickupMeshes = new Map<string, THREE.Group>();
   private gadgetMeshes = new Map<string, { group: THREE.Group; kind: string; team: TeamId }>();
   private beamPool: PooledBeam[] = [];
@@ -252,6 +281,7 @@ export class LaserArenaEngine {
   private yaw = -Math.PI / 2;
   private pitch = 0;
   private crouching = false;
+  private prone = false;
   private targetLean: -1 | 0 | 1 = 0;
   private leanAmount = 0;
   private rappelling = false;
@@ -269,6 +299,27 @@ export class LaserArenaEngine {
   private lastLobbyStage: LobbyStage = 'live';
   private lastOperatorId: OperatorId = 'cinder';
   private interactDown = false;
+
+  // Interactive Firing Range state
+  private rangeOperatorId: OperatorId = 'cinder';
+  private rangeDistanceM: 5 | 10 | 20 | 30 = 10;
+  private rangeLiveDistM = 10;
+  private rangeTargetMode: 'bullseye' | 'dummy' = 'bullseye';
+  private rangeDots: RangeHitDot[] = [];
+  private rangeShotsFired = 0;
+  private rangeHits = 0;
+  private rangeBullseyeHits = 0;
+  private rangeTotalDamage = 0;
+  private rangeLastDamage = 0;
+  private rangeDummyHp = 100;
+  private rangeDummyMaxHp = 100;
+  private rangeDummyShield = 50;
+  private rangeDummyMaxShield = 50;
+  private rangeDummyHitFlashUntil = 0;
+  private rangeDummyHitFlashMs = 120;
+  private rangeDummyHitLethal = false;
+  private rangeDummyResetAt = 0;
+  private lastRangePushAt = 0;
 
   // Weapon & feedback
   private currentWeapon: WeaponId = 'pulse';
@@ -398,11 +449,12 @@ export class LaserArenaEngine {
     crimsonLight.position.set(34, 4.5, 0);
     this.scene.add(crimsonLight);
 
-    // Build Arena for default map
+    // Build Arena for default map + dedicated Firing Range Bay
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const initialMap = getMapDefinition(this.currentMapId);
     this.arenaBuild = buildArenaScene(this.scene, maxAniso, initialMap);
     this.tacticalWorld = buildTacticalWorldVisuals(this.scene, initialMap);
+    this.firingRange = buildFiringRangeScene(this.scene, maxAniso);
 
     // Build FPS Blaster Viewmodel
     this.attachBlaster('cobalt');
@@ -562,7 +614,7 @@ export class LaserArenaEngine {
   };
 
   private onCanvasMouseDown = (e: MouseEvent): void => {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
     if (detectTouchEnvironment()) return;
     if (e.button === 0) {
       this.mouseDown = true;
@@ -590,7 +642,7 @@ export class LaserArenaEngine {
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
     const locked = document.pointerLockElement === this.renderer.domElement;
     if (!locked && !this.isDraggingLook) return;
 
@@ -607,7 +659,7 @@ export class LaserArenaEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -624,13 +676,19 @@ export class LaserArenaEngine {
       this.selectWeapon('rail');
     } else if (e.code === 'KeyR') {
       soundEngine.playReload();
-      this.callbacks.onReloadCommand();
+      if (this.phase === 'playing') {
+        this.callbacks.onReloadCommand();
+      } else {
+        this.reloadAnim = 1;
+      }
     } else if (e.code === 'KeyQ' && !e.repeat) {
       this.toggleLean(-1);
     } else if (e.code === 'KeyE' && !e.repeat) {
       this.toggleLean(1);
     } else if ((e.code === 'KeyC' || e.code === 'ControlLeft') && !e.repeat) {
       this.toggleCrouch();
+    } else if (e.code === 'KeyZ' && !e.repeat) {
+      this.toggleProne();
     } else if (e.code === 'KeyX' && !e.repeat) {
       this.triggerGadget();
     } else if (e.code === 'KeyG' && !e.repeat) {
@@ -682,7 +740,7 @@ export class LaserArenaEngine {
   }
 
   public addLookDelta(dx: number, dy: number): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
     const sensitivity = 0.0042;
     this.yaw -= dx * sensitivity;
     this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch - dy * sensitivity));
@@ -692,13 +750,18 @@ export class LaserArenaEngine {
 
   public setTouchFiring(firing: boolean): void {
     this.touchFiring = firing;
-    if (firing && this.phase === 'playing') {
+    if (firing && (this.phase === 'playing' || this.phase === 'range')) {
       this.tryFireWeapon();
     }
   }
 
   public triggerJump(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
+    if (this.prone) {
+      this.prone = false;
+      this.pushHudFrame();
+      return;
+    }
     this.crouching = false;
     this.jumpBufferUntil = performance.now() + 120;
   }
@@ -710,24 +773,43 @@ export class LaserArenaEngine {
   }
 
   public triggerReload(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
     soundEngine.playReload();
-    this.callbacks.onReloadCommand();
+    if (this.phase === 'playing') {
+      this.callbacks.onReloadCommand();
+    } else {
+      this.reloadAnim = 1;
+    }
   }
 
   public toggleCrouch(): void {
-    if (this.phase !== 'playing') return;
-    this.crouching = !this.crouching;
+    if (this.phase !== 'playing' && this.phase !== 'range') return;
+    if (this.prone) {
+      this.prone = false;
+      this.crouching = true;
+    } else {
+      this.crouching = !this.crouching;
+    }
+    this.pushHudFrame();
+  }
+
+  public toggleProne(): void {
+    if ((this.phase !== 'playing' && this.phase !== 'range') || this.rappelling) return;
+    this.prone = !this.prone;
+    if (this.prone) {
+      this.crouching = false;
+    }
+    this.pushHudFrame();
   }
 
   public toggleLean(dir: -1 | 1): void {
-    if (this.phase !== 'playing' || this.rappelling) return;
+    if ((this.phase !== 'playing' && this.phase !== 'range') || this.rappelling) return;
     this.targetLean = this.targetLean === dir ? 0 : dir;
     this.pushHudFrame();
   }
 
   public setTouchLean(dir: -1 | 0 | 1): void {
-    if (this.phase !== 'playing' || this.rappelling) {
+    if ((this.phase !== 'playing' && this.phase !== 'range') || this.rappelling) {
       this.targetLean = 0;
       return;
     }
@@ -736,7 +818,7 @@ export class LaserArenaEngine {
   }
 
   private getPeekedEyeOrigin(eyeH: number): [number, number, number] {
-    const mapDef = getMapDefinition(this.currentMapId);
+    const boxes = this.phase === 'range' ? [] : getMapDefinition(this.currentMapId).boxes;
     const leanOff = computeLeanCameraOffset(
       this.px,
       this.py,
@@ -744,31 +826,53 @@ export class LaserArenaEngine {
       this.yaw,
       this.leanAmount,
       eyeH,
-      mapDef.boxes,
+      boxes,
       this.brokenIds
     );
     return [this.px + leanOff.x, this.py + eyeH + leanOff.y, this.pz + leanOff.z];
   }
 
   public triggerGadget(): void {
+    if (this.phase === 'range') {
+      _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+      _v1.set(0, 0, -1).applyEuler(_euler).normalize();
+      const spec = OPERATORS[this.rangeOperatorId];
+      const ox = Math.max(-5, Math.min(5, this.px + _v1.x * 4.2));
+      const oz = Math.max(-34, Math.min(-2, this.pz + _v1.z * 4.2));
+      const color = Number.parseInt(spec.accentHex.replace('#', ''), 16) || 0x22d3ee;
+      this.emitParticles(ox, 0.7, oz, 22, color);
+      soundEngine.playTacticalCue('gadget_deploy', 0.9);
+      return;
+    }
     if (this.phase !== 'playing' || !this.localPlayerId) return;
-    const me = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
+    const me = this.snapshotPlayerMap.get(this.localPlayerId);
     const nowEpoch = Date.now();
     if (me && (me.eliminated || me.deadUntil > nowEpoch)) return;
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
-    const eyeH = this.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+    const eyeH = getEyeHeightForStance(this.crouching, this.prone);
     this.callbacks.onGadgetCommand(this.getPeekedEyeOrigin(eyeH), [_v1.x, _v1.y, _v1.z]);
   }
 
   public triggerBreachCharge(): void {
+    if (this.phase === 'range') {
+      const carriageZ = this.firingRange.carriageGroup.position.z;
+      this.handleExplosionEvent({
+        x: 0,
+        y: 0.4,
+        z: carriageZ,
+        radius: 4.5,
+        kind: 'thermic',
+      });
+      return;
+    }
     if (this.phase !== 'playing' || !this.localPlayerId) return;
-    const me = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
+    const me = this.snapshotPlayerMap.get(this.localPlayerId);
     const nowEpoch = Date.now();
     if (me && (me.eliminated || me.deadUntil > nowEpoch)) return;
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
-    const eyeH = this.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+    const eyeH = getEyeHeightForStance(this.crouching, this.prone);
     this.callbacks.onBreachChargeCommand(this.getPeekedEyeOrigin(eyeH), [_v1.x, _v1.y, _v1.z]);
   }
 
@@ -803,6 +907,7 @@ export class LaserArenaEngine {
     this.rappelling = true;
     this.rappelAnchorId = anchor.id;
     this.crouching = false;
+    this.prone = false;
     this.vy = 0;
     this.px = anchor.x;
     this.pz = anchor.z;
@@ -828,8 +933,25 @@ export class LaserArenaEngine {
   }
 
   public setPhase(phase: GamePhase): void {
+    const prev = this.phase;
     this.phase = phase;
-    if (phase !== 'playing') {
+    const isRangeScene = phase === 'operators' || phase === 'range';
+
+    this.arenaBuild.root.visible = !isRangeScene;
+    this.tacticalWorld.root.visible = !isRangeScene && this.latestSnapshot?.mode === 'tactical';
+    this.firingRange.root.visible = isRangeScene;
+
+    for (const vis of this.remoteVisuals.values()) {
+      vis.rig.root.visible = !isRangeScene && !vis.wasDead;
+    }
+    for (const pk of this.pickupMeshes.values()) {
+      pk.visible = !isRangeScene;
+    }
+    for (const g of this.gadgetMeshes.values()) {
+      g.group.visible = !isRangeScene;
+    }
+
+    if (phase !== 'playing' && phase !== 'range') {
       this.clearInputs();
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
@@ -839,9 +961,117 @@ export class LaserArenaEngine {
       this.renderer.domElement.focus();
       if (this.blaster) this.blaster.root.visible = true;
     }
-    if (this.blaster && (phase === 'title' || phase === 'lobby')) {
+
+    if (phase === 'range' && prev !== 'range') {
+      const spec = OPERATORS[this.rangeOperatorId];
+      this.currentWeapon = spec.defaultWeapon;
+      if (this.blasterTeam !== 'cobalt') {
+        this.attachBlaster('cobalt');
+      }
+      this.px = 0;
+      this.py = 0;
+      this.pz = 1.4;
+      this.vx = 0;
+      this.vz = 0;
+      this.vy = 0;
+      this.yaw = 0;
+      this.pitch = 0.01;
+      this.crouching = false;
+      this.prone = false;
+      this.targetLean = 0;
+      this.leanAmount = 0;
+      this.rappelling = false;
+      this.rappelAnchorId = null;
+      this.firingRange.setTargetMode(this.rangeTargetMode);
+      this.pushRangeStats();
+      this.pushHudFrame();
+    } else if (phase === 'operators') {
+      this.firingRange.setTargetMode(this.rangeTargetMode);
+      this.pushRangeStats();
+    }
+
+    if (this.blaster && (phase === 'title' || phase === 'lobby' || phase === 'operators')) {
       this.blaster.root.visible = false;
     }
+  }
+
+  public setRangeOperator(operatorId: OperatorId): void {
+    this.rangeOperatorId = operatorId;
+    const spec = OPERATORS[operatorId];
+    this.selectWeapon(spec.defaultWeapon);
+    this.rangeDummyMaxHp = spec.maxHp;
+    this.rangeDummyMaxShield = spec.baseShield;
+    this.rangeDummyHp = spec.maxHp;
+    this.rangeDummyShield = spec.baseShield;
+    this.pushRangeStats();
+    this.pushHudFrame();
+  }
+
+  public setRangeDistance(m: 5 | 10 | 20 | 30): void {
+    this.rangeDistanceM = m;
+    this.firingRange.updateConsole({
+      distanceM: this.rangeDistanceM,
+      liveDistanceM: this.rangeLiveDistM,
+      targetMode: this.rangeTargetMode,
+      dots: this.rangeDots,
+    });
+    this.pushRangeStats();
+  }
+
+  public setRangeTargetMode(mode: 'bullseye' | 'dummy'): void {
+    this.rangeTargetMode = mode;
+    this.firingRange.setTargetMode(mode);
+    if (mode === 'dummy') {
+      this.rangeDummyHp = this.rangeDummyMaxHp;
+      this.rangeDummyShield = this.rangeDummyMaxShield;
+      this.rangeDummyResetAt = 0;
+    }
+    this.firingRange.updateConsole({
+      distanceM: this.rangeDistanceM,
+      liveDistanceM: this.rangeLiveDistM,
+      targetMode: this.rangeTargetMode,
+      dots: this.rangeDots,
+    });
+    this.pushRangeStats();
+  }
+
+  public clearRangeHits(): void {
+    this.rangeDots = [];
+    this.rangeShotsFired = 0;
+    this.rangeHits = 0;
+    this.rangeBullseyeHits = 0;
+    this.rangeTotalDamage = 0;
+    this.rangeLastDamage = 0;
+    this.rangeDummyHp = this.rangeDummyMaxHp;
+    this.rangeDummyShield = this.rangeDummyMaxShield;
+    this.rangeDummyResetAt = 0;
+    this.firingRange.setHitDots([]);
+    this.firingRange.updateConsole({
+      distanceM: this.rangeDistanceM,
+      liveDistanceM: this.rangeLiveDistM,
+      targetMode: this.rangeTargetMode,
+      dots: this.rangeDots,
+    });
+    this.pushRangeStats();
+  }
+
+  private pushRangeStats(): void {
+    this.callbacks.onRangeUpdate?.({
+      operatorId: this.rangeOperatorId,
+      distanceM: this.rangeDistanceM,
+      liveDistanceM: Number(this.rangeLiveDistM.toFixed(1)),
+      targetMode: this.rangeTargetMode,
+      shotsFired: this.rangeShotsFired,
+      hits: this.rangeHits,
+      bullseyeHits: this.rangeBullseyeHits,
+      totalDamage: this.rangeTotalDamage,
+      lastHitDamage: this.rangeLastDamage,
+      dummyHp: this.rangeDummyHp,
+      dummyMaxHp: this.rangeDummyMaxHp,
+      dummyShield: this.rangeDummyShield,
+      dummyMaxShield: this.rangeDummyMaxShield,
+      hitPoints: [...this.rangeDots],
+    });
   }
 
   public setLocalPlayerId(id: string): void {
@@ -851,6 +1081,10 @@ export class LaserArenaEngine {
   public ingestSnapshot(snapshot: MatchSnapshot): void {
     const prevMatchId = this.lastLocalMatchId;
     this.latestSnapshot = snapshot;
+    this.snapshotPlayerMap.clear();
+    for (const p of snapshot.players) {
+      this.snapshotPlayerMap.set(p.id, p);
+    }
 
     // Hot-swap 3D map geometry & tactical sites whenever mapId changes
     if (snapshot.mapId && snapshot.mapId !== this.currentMapId) {
@@ -910,6 +1144,7 @@ export class LaserArenaEngine {
           this.pitch = me.pitch;
           this.vy = 0;
           this.crouching = false;
+          this.prone = false;
           this.targetLean = 0;
           this.leanAmount = 0;
           this.rappelling = false;
@@ -924,6 +1159,7 @@ export class LaserArenaEngine {
           this.pitch = 0;
           this.vy = 0;
           this.crouching = false;
+          this.prone = false;
           this.targetLean = 0;
           this.leanAmount = 0;
           this.rappelling = false;
@@ -971,7 +1207,8 @@ export class LaserArenaEngine {
     }
 
     // Reconcile tactical world visuals (sites, prep barrier, planted charge)
-    const isTactical = snapshot.mode === 'tactical';
+    const isRangeScene = this.phase === 'operators' || this.phase === 'range';
+    const isTactical = !isRangeScene && snapshot.mode === 'tactical';
     this.tacticalWorld.root.visible = isTactical;
     if (isTactical && snapshot.tactical) {
       const isPrep = snapshot.tactical.roundPhase === 'prep';
@@ -1006,6 +1243,7 @@ export class LaserArenaEngine {
       }
       entry.group.position.set(g.x, g.y, g.z);
       entry.group.rotation.y = g.yaw;
+      entry.group.visible = !isRangeScene;
     }
     for (const [id, entry] of this.gadgetMeshes.entries()) {
       if (!activeGadgetIds.has(id)) {
@@ -1015,7 +1253,7 @@ export class LaserArenaEngine {
     }
 
     const nowEpoch = Date.now();
-    const localMe = snapshot.players.find((p) => p.id === this.localPlayerId);
+    const localMe = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
     const localTeam = localMe?.team;
 
     // Reconcile remote combatant visuals
@@ -1073,9 +1311,12 @@ export class LaserArenaEngine {
         vis.spawnStartAt = performance.now();
         vis.rig.root.rotation.set(0, p.yaw, 0);
         vis.rig.root.scale.setScalar(0.25);
-        vis.rig.root.visible = true;
+        vis.rig.root.visible = !isRangeScene;
       }
       vis.wasDead = isDead;
+      if (isRangeScene) {
+        vis.rig.root.visible = false;
+      }
 
       vis.rig.shieldRing.visible = p.invulnUntil > nowEpoch && !isDead;
       vis.rig.windupOrb.visible = p.windupUntil > nowEpoch && !isDead;
@@ -1100,8 +1341,9 @@ export class LaserArenaEngine {
         this.scene.add(mesh);
         this.pickupMeshes.set(pk.id, mesh);
       }
-      const crystal = mesh.getObjectByName('crystal');
-      const ring = mesh.getObjectByName('ring');
+      mesh.visible = !isRangeScene;
+      const crystal = mesh.userData.crystal as THREE.Object3D | undefined;
+      const ring = mesh.userData.ring as THREE.Object3D | undefined;
       if (crystal) crystal.visible = pk.active;
       if (ring) ring.visible = pk.active;
     }
@@ -1110,7 +1352,11 @@ export class LaserArenaEngine {
   public spawnBeam(beam: BeamEvent): void {
     const slot = this.beamPool.find((b) => performance.now() > b.expiresAt) || this.beamPool[0];
     const start = _v1;
-    if (beam.shooterId === this.localPlayerId && this.phase === 'playing' && this.blaster) {
+    if (
+      beam.shooterId === this.localPlayerId &&
+      (this.phase === 'playing' || this.phase === 'range') &&
+      this.blaster
+    ) {
       this.blaster.muzzlePoint.getWorldPosition(start);
     } else {
       start.set(beam.from[0], beam.from[1], beam.from[2]);
@@ -1352,8 +1598,20 @@ export class LaserArenaEngine {
   }
 
   private tryFireWeapon(): void {
+    if (this.phase === 'range') {
+      const spec = WEAPONS[this.currentWeapon];
+      const perfNow = performance.now();
+      if (perfNow - this.localLastFireAt < spec.fireIntervalMs) return;
+      this.localLastFireAt = perfNow;
+      this.weaponRecoil =
+        this.currentWeapon === 'rail' ? 0.14 : this.currentWeapon === 'scatter' ? 0.11 : 0.055;
+      this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.18 : 0.06));
+      this.fireLocalRangeShot();
+      return;
+    }
+
     if (this.phase !== 'playing' || !this.localPlayerId) return;
-    const me = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
+    const me = this.snapshotPlayerMap.get(this.localPlayerId);
     const nowMs = Date.now();
     if (me && (me.deadUntil > nowMs || me.reloadingUntil > nowMs)) return;
 
@@ -1374,10 +1632,171 @@ export class LaserArenaEngine {
     // Compute exact peeked camera ray origin & forward direction
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
-    const eyeH = this.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+    const eyeH = getEyeHeightForStance(this.crouching, this.prone);
     const origin = this.getPeekedEyeOrigin(eyeH);
 
     this.callbacks.onShootCommand(origin, [_v1.x, _v1.y, _v1.z], this.currentWeapon);
+  }
+
+  private fireLocalRangeShot(): void {
+    const spec = WEAPONS[this.currentWeapon];
+    const now = performance.now();
+    const eyeH = getEyeHeightForStance(this.crouching, this.prone);
+    const [ox, oy, oz] = this.getPeekedEyeOrigin(eyeH);
+
+    _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    const baseDir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    const carriageZ = this.firingRange.carriageGroup.position.z;
+    const pellets = Math.max(1, spec.pellets);
+
+    this.rangeShotsFired += 1;
+    let anyHit = false;
+    let bestDamage = 0;
+    let bestLethal = false;
+    let bestShield = 0;
+    let bestShieldBroken = false;
+
+    for (let i = 0; i < pellets; i++) {
+      const rx = pellets > 1 ? (Math.random() - 0.5) * spec.spreadRad * 2 : 0;
+      const ry = pellets > 1 ? (Math.random() - 0.5) * spec.spreadRad * 2 : 0;
+      const dx = baseDir.x + rx;
+      const dy = baseDir.y + ry;
+      const dz = baseDir.z;
+      const dLen = Math.hypot(dx, dy, dz) || 1;
+      const ndx = dx / dLen;
+      const ndy = dy / dLen;
+      const ndz = dz / dLen;
+
+      let endDist = 36;
+      if (ndz < -1e-4) {
+        endDist = Math.min(endDist, (-34.8 - oz) / ndz);
+      } else if (ndz > 1e-4) {
+        endDist = Math.min(endDist, (4.1 - oz) / ndz);
+      }
+
+      let hitTarget = false;
+
+      if (this.rangeTargetMode === 'bullseye') {
+        const planeZ = carriageZ - 0.014;
+        if (ndz < -1e-4 && oz > planeZ) {
+          const t = (planeZ - oz) / ndz;
+          if (t > 0 && t <= endDist) {
+            const hx = ox + ndx * t;
+            const hy = oy + ndy * t;
+            const cy = this.firingRange.bullseyeCenterY;
+            const r = this.firingRange.bullseyeRadius;
+            if (Math.abs(hx) <= 0.94 && Math.abs(hy - cy) <= 0.94) {
+              endDist = t;
+              const nx = hx / r;
+              const ny = (hy - cy) / r;
+              const radial = Math.hypot(nx, ny);
+              if (radial <= 1.02) {
+                hitTarget = true;
+                anyHit = true;
+                const critical = radial <= 0.22;
+                const mult = critical ? 1.5 : radial <= 0.55 ? 1.0 : 0.78;
+                const dmg = Math.round(spec.damage * mult);
+                bestDamage += dmg;
+                if (critical) bestLethal = true;
+                this.rangeHits += 1;
+                if (critical) this.rangeBullseyeHits += 1;
+                this.rangeTotalDamage += dmg;
+                this.rangeLastDamage = bestDamage;
+                this.rangeDots.push({
+                  x: Math.max(-0.98, Math.min(0.98, nx)),
+                  y: Math.max(-0.98, Math.min(0.98, ny)),
+                  critical,
+                });
+                if (this.rangeDots.length > 60) {
+                  this.rangeDots.splice(0, this.rangeDots.length - 60);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        const t = rayIntersectsPlayerHitbox(ox, oy, oz, ndx, ndy, ndz, 0, 0.2, carriageZ, endDist);
+        if (t !== null && this.rangeDummyResetAt === 0) {
+          endDist = t;
+          hitTarget = true;
+          anyHit = true;
+          const hy = oy + ndy * t;
+          const headshot = hy >= 1.62;
+          const dmg = Math.round(spec.damage * (headshot ? 1.5 : 1));
+          const prevShield = this.rangeDummyShield;
+          const bd = computeDamageBreakdown(this.rangeDummyShield, this.rangeDummyHp, dmg);
+          this.rangeDummyShield = bd.shield;
+          this.rangeDummyHp = bd.hp;
+          bestDamage += dmg;
+          bestShield = bd.shield;
+          bestShieldBroken = prevShield > 0 && bd.shield === 0;
+          if (bd.lethal) bestLethal = true;
+          this.rangeHits += 1;
+          if (headshot) this.rangeBullseyeHits += 1;
+          this.rangeTotalDamage += dmg;
+          this.rangeLastDamage = bestDamage;
+          if (bd.lethal) {
+            this.rangeDummyResetAt = now + 900;
+          }
+        }
+      }
+
+      const ex = ox + ndx * endDist;
+      const ey = oy + ndy * endDist;
+      const ez = oz + ndz * endDist;
+      this.spawnBeam({
+        shooterId: this.localPlayerId ?? 'range-local',
+        team: 'cobalt',
+        weapon: this.currentWeapon,
+        from: [ox, oy, oz],
+        to: [ex, ey, ez],
+        hitPlayerId: hitTarget ? 'range-target' : null,
+      });
+    }
+
+    soundEngine.playLaser(this.currentWeapon, 1.0);
+
+    if (anyHit) {
+      this.hitmarkerStreak = now - this.lastHitAt < 480 ? Math.min(6, this.hitmarkerStreak + 1) : 1;
+      this.lastHitAt = now;
+      const feedback = computeHitFeedback({
+        damage: bestDamage,
+        lethal: bestLethal,
+        remainingShield: bestShield,
+        shieldBroken: bestShieldBroken,
+        streak: this.hitmarkerStreak,
+      });
+      this.hitmarkerSeq += 1;
+      this.hitmarkerAlpha = 1;
+      this.hitmarkerLethal = bestLethal;
+      this.hitmarkerKind = feedback.kind;
+      this.hitmarkerIntensity = feedback.intensity;
+      this.hitPulseAlpha = 1;
+      this.trauma = Math.min(1, this.trauma + feedback.traumaImpulse);
+      this.shakePhase += 1.73;
+      this.hitFovKick = Math.min(2.8, this.hitFovKick + feedback.fovKick);
+      const immediateShake = sampleCameraShake(this.trauma, now * 0.001, this.shakePhase);
+      this.hudShakeX = immediateShake.hudX;
+      this.hudShakeY = immediateShake.hudY;
+      this.hudShakeRot = immediateShake.hudRotDeg;
+      soundEngine.playHitmarker(bestLethal);
+
+      if (this.rangeTargetMode === 'dummy') {
+        this.rangeDummyHitFlashUntil = now + feedback.enemyFlashMs;
+        this.rangeDummyHitFlashMs = feedback.enemyFlashMs;
+        this.rangeDummyHitLethal = bestLethal;
+      } else {
+        this.firingRange.setHitDots(this.rangeDots);
+      }
+      this.firingRange.updateConsole({
+        distanceM: this.rangeDistanceM,
+        liveDistanceM: this.rangeLiveDistM,
+        targetMode: this.rangeTargetMode,
+        dots: this.rangeDots,
+      });
+    }
+    this.pushRangeStats();
+    this.pushHudFrame();
   }
 
   private handleResize(): void {
@@ -1429,57 +1848,250 @@ export class LaserArenaEngine {
 
     const simFrozen = now < this.hitstopUntil || this.phase === 'paused';
     const simDt = simFrozen ? 0 : dt;
+    const isRangeScene = this.phase === 'operators' || this.phase === 'range';
 
-    // Spin central prism spire monument, gimbal rings & pickups
-    const baseCoreY = this.currentMapId === 'labyrinth' ? 5.2 : 10.6;
-    this.arenaBuild.prismCore.rotation.y += dt * 0.78;
-    this.arenaBuild.prismCore.position.y = baseCoreY + Math.sin(now * 0.0022) * 0.32;
-    const prismRing1 = this.arenaBuild.prismCore.getObjectByName('prismRing1');
-    const prismRing2 = this.arenaBuild.prismCore.getObjectByName('prismRing2');
-    if (prismRing1) {
-      prismRing1.rotation.z += dt * 0.95;
-      prismRing1.rotation.x = Math.PI / 3 + Math.sin(now * 0.0014) * 0.22;
-    }
-    if (prismRing2) {
-      prismRing2.rotation.x -= dt * 1.15;
-    }
-    for (const pk of this.pickupMeshes.values()) {
-      const crystal = pk.getObjectByName('crystal');
-      const ring = pk.getObjectByName('ring');
-      if (crystal && crystal.visible) {
-        crystal.rotation.y += dt * 1.9;
-        crystal.position.y = 0.85 + Math.sin(now * 0.0038) * 0.14;
-        const cPulse = 1 + Math.sin(now * 0.006) * 0.08;
-        crystal.scale.setScalar(cPulse);
+    if (isRangeScene) {
+      // Smoothly slide motorized target carriage & animate Combat Dummy
+      const targetZ = -this.rangeDistanceM;
+      this.firingRange.carriageGroup.position.z = THREE.MathUtils.damp(
+        this.firingRange.carriageGroup.position.z,
+        targetZ,
+        7.5,
+        dt
+      );
+      const nextLiveDist = Math.abs(this.firingRange.carriageGroup.position.z);
+      if (Math.abs(nextLiveDist - this.rangeLiveDistM) > 0.2) {
+        this.rangeLiveDistM = nextLiveDist;
+        this.firingRange.updateConsole({
+          distanceM: this.rangeDistanceM,
+          liveDistanceM: this.rangeLiveDistM,
+          targetMode: this.rangeTargetMode,
+          dots: this.rangeDots,
+        });
       }
-      if (ring && ring.visible) {
-        ring.rotation.z += dt * 2.4;
-        ring.rotation.x = Math.PI / 2.4 + Math.sin(now * 0.0028) * 0.25;
-      }
-    }
 
-    // Animate tactical site beacons, planted charge & gadgets
-    if (this.tacticalWorld.root.visible) {
-      for (const s of this.tacticalWorld.siteRings) {
-        s.beacon.rotation.y += dt * 1.4;
-        s.beacon.position.y = s.baseY + Math.sin(now * 0.0025) * 0.25;
-      }
-      if (this.tacticalWorld.plantedCharge.visible) {
-        const core = this.tacticalWorld.plantedCharge.getObjectByName('chargeCore');
-        const ring = this.tacticalWorld.plantedCharge.getObjectByName('chargeRing');
-        if (core) {
-          core.rotation.y += dt * 4.5;
-          const p = 0.9 + Math.sin(now * 0.015) * 0.25;
-          core.scale.setScalar(p);
+      if (this.rangeTargetMode === 'dummy') {
+        if (this.rangeDummyResetAt > 0 && now >= this.rangeDummyResetAt) {
+          this.rangeDummyResetAt = 0;
+          this.rangeDummyHp = this.rangeDummyMaxHp;
+          this.rangeDummyShield = this.rangeDummyMaxShield;
+          this.pushRangeStats();
         }
-        if (ring) {
-          const r = 1 + ((now * 0.0025) % 1) * 0.9;
-          ring.scale.setScalar(r);
+        const dummyDead = this.rangeDummyResetAt > 0;
+        const dummyRig = this.firingRange.dummyRig;
+        if (dummyDead) {
+          const koElapsed = Math.max(0, 0.9 - (this.rangeDummyResetAt - now) / 1000);
+          const koPose = computeCombatantPose({
+            stridePhase: 0,
+            horizontalSpeed: 0,
+            verticalVelocity: 0,
+            spawnElapsedSec: 1,
+            koElapsedSec: koElapsed,
+            isDead: true,
+          });
+          dummyRig.root.visible = koPose.visible;
+          dummyRig.root.rotation.x = koPose.koPitch;
+          dummyRig.root.rotation.z = koPose.koRoll;
+          dummyRig.root.scale.set(koPose.scaleX, koPose.scaleY, koPose.scaleZ);
+        } else {
+          dummyRig.root.visible = true;
+          dummyRig.root.rotation.set(0, 0, 0);
+          dummyRig.root.scale.setScalar(1);
+        }
+        const flashRem = this.rangeDummyHitFlashUntil - now;
+        const flashPct = flashRem > 0 ? Math.max(0, Math.min(1, flashRem / this.rangeDummyHitFlashMs)) : 0;
+        const flashHex = this.rangeDummyHitLethal ? 0xfb7185 : 0xfef08a;
+        for (const m of dummyRig.hitFlashMaterials) {
+          const isArmor = m === dummyRig.hitFlashMaterials[0];
+          if (flashPct > 0.01) {
+            m.emissive.setHex(flashHex);
+            m.emissiveIntensity = isArmor ? 0.95 * flashPct : 1.25 + 1.45 * flashPct;
+          } else {
+            m.emissive.setHex(isArmor ? 0x000000 : TEAM_COLORS.crimson.emissive);
+            m.emissiveIntensity = isArmor ? 0 : 1.25;
+          }
+        }
+      }
+    } else {
+      // Spin central prism spire monument, gimbal rings & pickups via cached userData refs
+      const baseCoreY = this.currentMapId === 'labyrinth' ? 5.2 : 10.6;
+      this.arenaBuild.prismCore.rotation.y += dt * 0.78;
+      this.arenaBuild.prismCore.position.y = baseCoreY + Math.sin(now * 0.0022) * 0.32;
+      const prismRing1 = this.arenaBuild.prismCore.userData.ring1 as THREE.Object3D | undefined;
+      const prismRing2 = this.arenaBuild.prismCore.userData.ring2 as THREE.Object3D | undefined;
+      if (prismRing1) {
+        prismRing1.rotation.z += dt * 0.95;
+        prismRing1.rotation.x = Math.PI / 3 + Math.sin(now * 0.0014) * 0.22;
+      }
+      if (prismRing2) {
+        prismRing2.rotation.x -= dt * 1.15;
+      }
+      for (const pk of this.pickupMeshes.values()) {
+        const crystal = pk.userData.crystal as THREE.Object3D | undefined;
+        const ring = pk.userData.ring as THREE.Object3D | undefined;
+        if (crystal && crystal.visible) {
+          crystal.rotation.y += dt * 1.9;
+          crystal.position.y = 0.85 + Math.sin(now * 0.0038) * 0.14;
+          const cPulse = 1 + Math.sin(now * 0.006) * 0.08;
+          crystal.scale.setScalar(cPulse);
+        }
+        if (ring && ring.visible) {
+          ring.rotation.z += dt * 2.4;
+          ring.rotation.x = Math.PI / 2.4 + Math.sin(now * 0.0028) * 0.25;
+        }
+      }
+
+      // Animate tactical site beacons, planted charge & gadgets
+      if (this.tacticalWorld.root.visible) {
+        for (const s of this.tacticalWorld.siteRings) {
+          s.beacon.rotation.y += dt * 1.4;
+          s.beacon.position.y = s.baseY + Math.sin(now * 0.0025) * 0.25;
+        }
+        if (this.tacticalWorld.plantedCharge.visible) {
+          const core = this.tacticalWorld.plantedCharge.userData.chargeCore as THREE.Object3D | undefined;
+          const ring = this.tacticalWorld.plantedCharge.userData.chargeRing as THREE.Object3D | undefined;
+          if (core) {
+            core.rotation.y += dt * 4.5;
+            const p = 0.9 + Math.sin(now * 0.015) * 0.25;
+            core.scale.setScalar(p);
+          }
+          if (ring) {
+            const r = 1 + ((now * 0.0025) % 1) * 0.9;
+            ring.scale.setScalar(r);
+          }
+        }
+      }
+
+      for (const g of this.gadgetMeshes.values()) {
+        const pulseNode = g.group.userData.pulseNode as THREE.Object3D | undefined;
+        if (pulseNode) pulseNode.rotation.y += dt * 2.2;
+        const smokeCore = g.group.userData.smokeCore as THREE.Object3D | undefined;
+        if (smokeCore) {
+          smokeCore.rotation.y += dt * 0.45;
+          const s = 1 + Math.sin(now * 0.002) * 0.06;
+          smokeCore.scale.setScalar(s);
+        }
+      }
+
+      // Update remote combatants with O(1) snapshot Map lookup & crouch/prone rig transforms
+      const interp = 1 - Math.exp(-16 * dt);
+      const nowEpoch = Date.now();
+      const localMe = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+      const localTeam = localMe?.team;
+
+      for (const vis of this.remoteVisuals.values()) {
+        const snapPlayer = this.snapshotPlayerMap.get(vis.id);
+        const isDead = snapPlayer ? snapPlayer.eliminated || snapPlayer.deadUntil > nowEpoch : false;
+
+        if (isDead) {
+          const koElapsed = (now - vis.koStartAt) / 1000;
+          const koPose = computeCombatantPose({
+            stridePhase: vis.stridePhase,
+            horizontalSpeed: 0,
+            verticalVelocity: 0,
+            spawnElapsedSec: 1,
+            koElapsedSec: koElapsed,
+            isDead: true,
+          });
+          vis.rig.root.visible = koPose.visible;
+          if (koPose.visible) {
+            vis.rig.bodyPivot.rotation.x = 0;
+            vis.rig.bodyPivot.position.y = 0;
+            vis.rig.root.position.y = vis.currY + koPose.bobY;
+            vis.rig.root.rotation.x = koPose.koPitch;
+            vis.rig.root.rotation.z = koPose.koRoll;
+            vis.rig.root.scale.set(koPose.scaleX, koPose.scaleY, koPose.scaleZ);
+          }
+          continue;
+        }
+
+        const dx = vis.targetX - vis.currX;
+        const dy = vis.targetY - vis.currY;
+        const dz = vis.targetZ - vis.currZ;
+        vis.currX += dx * interp;
+        vis.currY += dy * interp;
+        vis.currZ += dz * interp;
+
+        // Shortest-angle yaw interpolation
+        let dyaw = vis.targetYaw - vis.currYaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        vis.currYaw += dyaw * interp;
+
+        const stepDist = Math.hypot(dx, dz);
+        const horizSpeed = dt > 0.0001 ? (stepDist * interp) / dt : 0;
+        const vertVel = dt > 0.0001 ? (vis.currY - vis.prevY) / dt : 0;
+        vis.prevY = vis.currY;
+        vis.stridePhase += stepDist * 4.2;
+
+        const pose = computeCombatantPose({
+          stridePhase: vis.stridePhase,
+          horizontalSpeed: horizSpeed,
+          verticalVelocity: vertVel,
+          spawnElapsedSec: (now - vis.spawnStartAt) / 1000,
+          koElapsedSec: 0,
+          isDead: false,
+          lean: snapPlayer?.lean ?? 0,
+          crouching: snapPlayer?.crouching ?? false,
+          prone: snapPlayer?.prone ?? false,
+        });
+
+        const distToMe = Math.hypot(vis.currX - this.px, vis.currZ - this.pz);
+        const hiddenByCloak =
+          Boolean(snapPlayer && snapPlayer.cloakUntil > nowEpoch) &&
+          Boolean(localTeam && snapPlayer && snapPlayer.team !== localTeam) &&
+          Boolean(snapPlayer && snapPlayer.revealedUntil <= nowEpoch) &&
+          distToMe > 5.0;
+
+        vis.rig.root.visible = !hiddenByCloak;
+        vis.rig.root.position.set(vis.currX, vis.currY + pose.bobY, vis.currZ);
+        vis.rig.root.rotation.set(0, vis.currYaw, 0);
+        vis.rig.root.scale.set(pose.scaleX, pose.scaleY, pose.scaleZ);
+        vis.rig.bodyPivot.rotation.x = pose.bodyPitch;
+        vis.rig.bodyPivot.position.y = pose.bodyOffsetY;
+
+        vis.rig.legL.rotation.x = pose.legSwing;
+        vis.rig.legR.rotation.x = -pose.legSwing;
+        vis.rig.torso.position.x = pose.torsoOffsetX;
+        vis.rig.torso.rotation.y = pose.torsoTwist;
+        vis.rig.torso.rotation.x = pose.torsoLean;
+        vis.rig.torso.rotation.z = pose.torsoRoll;
+        if (vis.rig.sonarBeacon.visible) {
+          vis.rig.sonarBeacon.rotation.y += dt * 3.5;
+        }
+
+        if (vis.rig.shieldRing.visible) {
+          vis.rig.shieldRing.rotation.z += dt * 3.2;
+          const ringPulse = 1 + Math.sin(now * 0.012) * 0.09;
+          vis.rig.shieldRing.scale.setScalar(ringPulse);
+        }
+        if (vis.rig.windupOrb.visible) {
+          const orbPulse = 0.85 + Math.sin(now * 0.03) * 0.35;
+          vis.rig.windupOrb.scale.setScalar(orbPulse);
+        }
+
+        const flashRemaining = vis.hitFlashUntil - now;
+        const flashPct =
+          flashRemaining > 0 && vis.hitFlashDurationMs > 0
+            ? Math.max(0, Math.min(1, flashRemaining / vis.hitFlashDurationMs))
+            : 0;
+        const pulseFactor =
+          flashPct > 0 ? flashPct * (0.68 + 0.32 * Math.sin(flashPct * Math.PI * 3)) : 0;
+        const flashHex = vis.hitFlashLethal ? 0xfb7185 : 0xfef08a;
+        for (const m of vis.rig.hitFlashMaterials) {
+          const isArmor = m === vis.rig.hitFlashMaterials[0];
+          if (pulseFactor > 0.01) {
+            m.emissive.setHex(flashHex);
+            m.emissiveIntensity = isArmor ? 0.95 * pulseFactor : 1.25 + 1.45 * pulseFactor;
+          } else {
+            m.emissive.setHex(isArmor ? 0x000000 : TEAM_COLORS[vis.team].emissive);
+            m.emissiveIntensity = isArmor ? 0 : 1.25;
+          }
         }
       }
     }
 
-    // Animate 3D Explosion Shockwaves
+    // Animate 3D Explosion Shockwaves (shared across combat + range preview)
     for (const sw of this.shockwaves) {
       if (!sw.active) continue;
       const t = (now - sw.startedAt) / sw.durationMs;
@@ -1496,128 +2108,6 @@ export class LaserArenaEngine {
         sw.ringMat.opacity = Math.max(0, (1 - t) * 0.92);
       }
     }
-    for (const g of this.gadgetMeshes.values()) {
-      const pulseNode = g.group.getObjectByName('pulseNode');
-      if (pulseNode) pulseNode.rotation.y += dt * 2.2;
-      const smokeCore = g.group.getObjectByName('smokeCore');
-      if (smokeCore) {
-        smokeCore.rotation.y += dt * 0.45;
-        const s = 1 + Math.sin(now * 0.002) * 0.06;
-        smokeCore.scale.setScalar(s);
-      }
-    }
-
-    // Update remote combatants
-    const interp = 1 - Math.exp(-16 * dt);
-    const nowEpoch = Date.now();
-    const localMe = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
-    const localTeam = localMe?.team;
-
-    for (const vis of this.remoteVisuals.values()) {
-      const snapPlayer = this.latestSnapshot?.players.find((p) => p.id === vis.id);
-      const isDead = snapPlayer ? snapPlayer.eliminated || snapPlayer.deadUntil > nowEpoch : false;
-
-      if (isDead) {
-        const koElapsed = (now - vis.koStartAt) / 1000;
-        const koPose = computeCombatantPose({
-          stridePhase: vis.stridePhase,
-          horizontalSpeed: 0,
-          verticalVelocity: 0,
-          spawnElapsedSec: 1,
-          koElapsedSec: koElapsed,
-          isDead: true,
-        });
-        vis.rig.root.visible = koPose.visible;
-        if (koPose.visible) {
-          vis.rig.root.position.y = vis.currY + koPose.bobY;
-          vis.rig.root.rotation.x = koPose.koPitch;
-          vis.rig.root.rotation.z = koPose.koRoll;
-          vis.rig.root.scale.set(koPose.scaleX, koPose.scaleY, koPose.scaleZ);
-        }
-        continue;
-      }
-
-      const dx = vis.targetX - vis.currX;
-      const dy = vis.targetY - vis.currY;
-      const dz = vis.targetZ - vis.currZ;
-      vis.currX += dx * interp;
-      vis.currY += dy * interp;
-      vis.currZ += dz * interp;
-
-      // Shortest-angle yaw interpolation
-      let dyaw = vis.targetYaw - vis.currYaw;
-      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-      vis.currYaw += dyaw * interp;
-
-      const stepDist = Math.hypot(dx, dz);
-      const horizSpeed = dt > 0.0001 ? (stepDist * interp) / dt : 0;
-      const vertVel = dt > 0.0001 ? (vis.currY - vis.prevY) / dt : 0;
-      vis.prevY = vis.currY;
-      vis.stridePhase += stepDist * 4.2;
-
-      const pose = computeCombatantPose({
-        stridePhase: vis.stridePhase,
-        horizontalSpeed: horizSpeed,
-        verticalVelocity: vertVel,
-        spawnElapsedSec: (now - vis.spawnStartAt) / 1000,
-        koElapsedSec: 0,
-        isDead: false,
-        lean: snapPlayer?.lean ?? 0,
-      });
-
-      const distToMe = Math.hypot(vis.currX - this.px, vis.currZ - this.pz);
-      const hiddenByCloak =
-        Boolean(snapPlayer && snapPlayer.cloakUntil > nowEpoch) &&
-        Boolean(localTeam && snapPlayer && snapPlayer.team !== localTeam) &&
-        Boolean(snapPlayer && snapPlayer.revealedUntil <= nowEpoch) &&
-        distToMe > 5.0;
-
-      const crouchScaleY = snapPlayer?.crouching ? 0.72 : 1;
-      vis.rig.root.visible = !hiddenByCloak;
-      vis.rig.root.position.set(vis.currX, vis.currY + pose.bobY, vis.currZ);
-      vis.rig.root.rotation.set(0, vis.currYaw, 0);
-      vis.rig.root.scale.set(pose.scaleX, pose.scaleY * crouchScaleY, pose.scaleZ);
-
-      vis.rig.legL.rotation.x = pose.legSwing;
-      vis.rig.legR.rotation.x = -pose.legSwing;
-      vis.rig.torso.position.x = pose.torsoOffsetX;
-      vis.rig.torso.rotation.y = pose.torsoTwist;
-      vis.rig.torso.rotation.x = pose.torsoLean;
-      vis.rig.torso.rotation.z = pose.torsoRoll;
-      if (vis.rig.sonarBeacon.visible) {
-        vis.rig.sonarBeacon.rotation.y += dt * 3.5;
-      }
-
-      if (vis.rig.shieldRing.visible) {
-        vis.rig.shieldRing.rotation.z += dt * 3.2;
-        const ringPulse = 1 + Math.sin(now * 0.012) * 0.09;
-        vis.rig.shieldRing.scale.setScalar(ringPulse);
-      }
-      if (vis.rig.windupOrb.visible) {
-        const orbPulse = 0.85 + Math.sin(now * 0.03) * 0.35;
-        vis.rig.windupOrb.scale.setScalar(orbPulse);
-      }
-
-      const flashRemaining = vis.hitFlashUntil - now;
-      const flashPct =
-        flashRemaining > 0 && vis.hitFlashDurationMs > 0
-          ? Math.max(0, Math.min(1, flashRemaining / vis.hitFlashDurationMs))
-          : 0;
-      const pulseFactor =
-        flashPct > 0 ? flashPct * (0.68 + 0.32 * Math.sin(flashPct * Math.PI * 3)) : 0;
-      const flashHex = vis.hitFlashLethal ? 0xfb7185 : 0xfef08a;
-      for (const m of vis.rig.hitFlashMaterials) {
-        const isArmor = m === vis.rig.hitFlashMaterials[0];
-        if (pulseFactor > 0.01) {
-          m.emissive.setHex(flashHex);
-          m.emissiveIntensity = isArmor ? 0.95 * pulseFactor : 1.25 + 1.45 * pulseFactor;
-        } else {
-          m.emissive.setHex(isArmor ? 0x000000 : TEAM_COLORS[vis.team].emissive);
-          m.emissiveIntensity = isArmor ? 0 : 1.25;
-        }
-      }
-    }
 
     // Update Local Player Physics & Camera
     if (this.phase === 'title' || this.phase === 'lobby') {
@@ -1630,7 +2120,16 @@ export class LaserArenaEngine {
       );
       this.camera.lookAt(Math.sin(this.titleOrbitAngle * 0.5) * 1.5, 3.2, 0);
       if (this.blaster) this.blaster.root.visible = false;
-    } else if (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'gameover') {
+    } else if (this.phase === 'operators') {
+      this.camera.position.set(0.3, 1.72, 1.85);
+      this.camera.lookAt(-0.55, 1.42, -10);
+      if (this.blaster) this.blaster.root.visible = false;
+    } else if (
+      this.phase === 'range' ||
+      this.phase === 'playing' ||
+      this.phase === 'paused' ||
+      this.phase === 'gameover'
+    ) {
       this.updateLocalPlayer(simDt, now);
     }
 
@@ -1696,7 +2195,7 @@ export class LaserArenaEngine {
 
     this.renderer.render(this.scene, this.camera);
 
-    // Higher-rate HUD sync during active hit/shake/lean feedback so pulses, shake & lean animate smoothly
+    // Higher-rate HUD sync during active hit/shake/lean feedback
     const feedbackActive =
       this.hitmarkerAlpha > 0.01 ||
       this.hitPulseAlpha > 0.01 ||
@@ -1704,26 +2203,34 @@ export class LaserArenaEngine {
       this.damageFlashAlpha > 0.02 ||
       Math.abs(this.leanAmount - this.targetLean) > 0.01;
     const hudInterval = feedbackActive ? 28 : 66;
-    if (this.phase === 'playing' && now - this.lastHudPushAt >= hudInterval) {
+    if ((this.phase === 'playing' || this.phase === 'range') && now - this.lastHudPushAt >= hudInterval) {
       this.lastHudPushAt = now;
       this.pushHudFrame();
+      if (this.phase === 'range' && now - this.lastRangePushAt >= 120) {
+        this.lastRangePushAt = now;
+        this.pushRangeStats();
+      }
     }
 
     this.scheduleNextTick();
   }
 
   private updateLocalPlayer(dt: number, now: number): void {
-    const me = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
+    const isRange = this.phase === 'range';
+    const me =
+      !isRange && this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
     const nowEpoch = Date.now();
-    const isDead = me ? me.eliminated || me.deadUntil > nowEpoch : false;
+    const isDead = !isRange && me ? me.eliminated || me.deadUntil > nowEpoch : false;
     const isRoundEnd =
+      !isRange &&
       this.latestSnapshot?.mode === 'tactical' &&
       this.latestSnapshot?.tactical?.roundPhase === 'round_end';
 
     const mapDef = getMapDefinition(this.currentMapId);
+    const activeBoxes = isRange ? [] : mapDef.boxes;
 
-    if (this.phase === 'playing' && !isDead && !isRoundEnd && dt > 0) {
-      // Keyboard yaw turning with ArrowLeft / ArrowRight (Q/E Peek · X Gadget · F Interact · G Breach)
+    if ((this.phase === 'playing' || isRange) && !isDead && !isRoundEnd && dt > 0) {
+      // Keyboard yaw turning with ArrowLeft / ArrowRight (Q/E Peek · X Gadget · F Interact · G Breach · C Crouch · Z Prone)
       const turnSpeed = 2.15;
       if (this.keys.has('ArrowLeft')) this.yaw += turnSpeed * dt;
       if (this.keys.has('ArrowRight')) this.yaw -= turnSpeed * dt;
@@ -1740,6 +2247,7 @@ export class LaserArenaEngine {
       const slowed = Boolean(me && me.slowedUntil > nowEpoch);
       const sprinting =
         !this.crouching &&
+        !this.prone &&
         !this.rappelling &&
         !slowed &&
         (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
@@ -1748,13 +2256,15 @@ export class LaserArenaEngine {
         this.targetLean = 0;
       }
 
-      const activeAnchor = this.rappelling
-        ? mapDef.rappels.find((r) => r.id === this.rappelAnchorId) ?? null
-        : null;
+      const activeAnchor =
+        !isRange && this.rappelling
+          ? mapDef.rappels.find((r) => r.id === this.rappelAnchorId) ?? null
+          : null;
 
       if (activeAnchor) {
         // Exterior Rappel Ascend / Descend on Facade Cable
         this.crouching = false;
+        this.prone = false;
         this.targetLean = 0;
         this.grounded = false;
         this.vx = 0;
@@ -1796,8 +2306,13 @@ export class LaserArenaEngine {
         this.rappelling = false;
         this.rappelAnchorId = null;
 
-        const opSpeedMult = me ? OPERATORS[me.operatorId]?.speedMultiplier ?? 1 : 1;
-        const crouchMult = this.crouching ? CROUCH_SPEED_MULTIPLIER : 1;
+        const activeOpId = isRange ? this.rangeOperatorId : me?.operatorId ?? this.lastOperatorId;
+        const opSpeedMult = OPERATORS[activeOpId]?.speedMultiplier ?? 1;
+        const stanceMult = this.prone
+          ? PRONE_SPEED_MULTIPLIER
+          : this.crouching
+            ? CROUCH_SPEED_MULTIPLIER
+            : 1;
         const slowMult = slowed ? 0.55 : 1;
         const shieldMult =
           me && me.operatorId === 'bulwark' && me.shieldActiveUntil > nowEpoch ? 0.74 : 1;
@@ -1805,7 +2320,7 @@ export class LaserArenaEngine {
         const speed =
           BASE_MOVE_SPEED *
           opSpeedMult *
-          crouchMult *
+          stanceMult *
           slowMult *
           shieldMult *
           (sprinting && moveFwd > 0.25 ? SPRINT_MULTIPLIER : 1);
@@ -1833,11 +2348,16 @@ export class LaserArenaEngine {
           this.coyoteUntil = now + 100;
         }
         if (!slowed && now < this.jumpBufferUntil && now < this.coyoteUntil) {
-          this.crouching = false;
-          this.vy = JUMP_VELOCITY;
-          this.grounded = false;
-          this.coyoteUntil = 0;
-          this.jumpBufferUntil = 0;
+          if (this.prone) {
+            this.prone = false;
+            this.jumpBufferUntil = 0;
+          } else {
+            this.crouching = false;
+            this.vy = JUMP_VELOCITY;
+            this.grounded = false;
+            this.coyoteUntil = 0;
+            this.jumpBufferUntil = 0;
+          }
         }
 
         const prevVy = this.vy;
@@ -1845,30 +2365,41 @@ export class LaserArenaEngine {
         this.vy -= GRAVITY * dt;
         const nextX = this.px + this.vx * dt;
         const nextZ = this.pz + this.vz * dt;
-        const resolved = resolveHorizontalCollision(
-          nextX,
-          this.py,
-          nextZ,
-          undefined,
-          mapDef.boxes,
-          this.brokenIds
-        );
-        let clampedX = resolved.x;
-        let clampedZ = resolved.z;
-        if (
-          this.latestSnapshot?.mode === 'tactical' &&
-          this.latestSnapshot?.tactical?.roundPhase === 'prep' &&
-          me
-        ) {
-          const staged = clampToPrepStagingPosition(
-            clampedX,
-            clampedZ,
-            me.team,
-            this.latestSnapshot.tactical.attackingTeam,
-            mapDef
+
+        let clampedX = nextX;
+        let clampedZ = nextZ;
+        if (isRange) {
+          // Keep shooter cleanly inside the Firing Range firing lane behind DO NOT CROSS
+          clampedX = Math.max(-5.1, Math.min(5.1, nextX));
+          clampedZ = Math.max(-1.32, Math.min(3.4, nextZ));
+        } else {
+          const stanceH = getHitboxHeightForStance(this.crouching, this.prone);
+          const resolved = resolveHorizontalCollision(
+            nextX,
+            this.py,
+            nextZ,
+            undefined,
+            mapDef.boxes,
+            this.brokenIds,
+            stanceH
           );
-          clampedX = staged.x;
-          clampedZ = staged.z;
+          clampedX = resolved.x;
+          clampedZ = resolved.z;
+          if (
+            this.latestSnapshot?.mode === 'tactical' &&
+            this.latestSnapshot?.tactical?.roundPhase === 'prep' &&
+            me
+          ) {
+            const staged = clampToPrepStagingPosition(
+              clampedX,
+              clampedZ,
+              me.team,
+              this.latestSnapshot.tactical.attackingTeam,
+              mapDef
+            );
+            clampedX = staged.x;
+            clampedZ = staged.z;
+          }
         }
 
         const movedDist = Math.hypot(clampedX - this.px, clampedZ - this.pz);
@@ -1876,7 +2407,9 @@ export class LaserArenaEngine {
         this.pz = clampedZ;
 
         this.py += this.vy * dt;
-        const floorY = groundHeightAt(this.px, this.pz, this.py, mapDef.boxes, mapDef.ramps);
+        const floorY = isRange
+          ? 0
+          : groundHeightAt(this.px, this.pz, this.py, mapDef.boxes, mapDef.ramps);
         if (this.py <= floorY) {
           if (!wasGrounded && prevVy < -3.5) {
             this.landingDip = Math.min(0.14, Math.abs(prevVy) * 0.011);
@@ -1889,7 +2422,7 @@ export class LaserArenaEngine {
         }
 
         const isCloaked = Boolean(me && me.cloakUntil > nowEpoch);
-        if (!this.crouching && !isCloaked && this.grounded && movedDist > 0.005) {
+        if (!this.crouching && !this.prone && !isCloaked && this.grounded && movedDist > 0.005) {
           this.localWalkDist += movedDist;
           if (this.localWalkDist - this.lastFootstepDist > 2.35) {
             this.lastFootstepDist = this.localWalkDist;
@@ -1913,8 +2446,8 @@ export class LaserArenaEngine {
         this.camera.updateProjectionMatrix();
       }
 
-      // 20Hz state sync to WebSocket server
-      if (now - this.lastSyncAt > 50) {
+      // 20Hz state sync to WebSocket server (only when in combat match)
+      if (!isRange && now - this.lastSyncAt > 50) {
         this.lastSyncAt = now;
         this.callbacks.onStateSync({
           x: this.px,
@@ -1926,6 +2459,7 @@ export class LaserArenaEngine {
           vz: this.vz,
           weapon: this.currentWeapon,
           crouching: this.crouching,
+          prone: this.prone,
           lean: Number(this.leanAmount.toFixed(3)),
           rappelling: this.rappelling,
           rappelAnchorId: this.rappelAnchorId,
@@ -1940,7 +2474,7 @@ export class LaserArenaEngine {
       this.leanAmount = 0;
     }
 
-    const targetEyeH = this.crouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
+    const targetEyeH = getEyeHeightForStance(this.crouching, this.prone);
     this.smoothEyeHeight = THREE.MathUtils.damp(
       this.smoothEyeHeight,
       targetEyeH,
@@ -1955,7 +2489,7 @@ export class LaserArenaEngine {
       this.yaw,
       isDead ? 0 : this.leanAmount,
       this.smoothEyeHeight,
-      mapDef.boxes,
+      activeBoxes,
       this.brokenIds
     );
 
@@ -1964,7 +2498,10 @@ export class LaserArenaEngine {
     this.hudShakeX = shake.hudX;
     this.hudShakeY = shake.hudY;
     this.hudShakeRot = shake.hudRotDeg;
-    const bob = this.grounded && !this.crouching ? Math.sin(this.localWalkDist * 2.4) * 0.045 : 0;
+    const bob =
+      this.grounded && !this.crouching && !this.prone
+        ? Math.sin(this.localWalkDist * 2.4) * 0.045
+        : 0;
 
     this.camera.position.set(
       this.px + leanOff.x,
@@ -1980,9 +2517,16 @@ export class LaserArenaEngine {
     this.camera.quaternion.setFromEuler(_euler);
 
     if (this.blaster) {
-      this.blaster.root.visible = !isDead && this.phase === 'playing';
-      const isReloading = Boolean(me && me.reloadingUntil > nowEpoch);
-      this.reloadAnim = THREE.MathUtils.damp(this.reloadAnim, isReloading ? 1 : 0, 14, stepDt);
+      this.blaster.root.visible = !isDead && (this.phase === 'playing' || this.phase === 'range');
+      const isReloading = isRange
+        ? this.reloadAnim > 0.05
+        : Boolean(me && me.reloadingUntil > nowEpoch);
+      this.reloadAnim = THREE.MathUtils.damp(
+        this.reloadAnim,
+        isRange ? 0 : isReloading ? 1 : 0,
+        isRange ? 6 : 14,
+        stepDt
+      );
       const vm = computeViewmodelTransform({
         walkDist: this.localWalkDist,
         recoil: this.weaponRecoil,
@@ -1992,6 +2536,8 @@ export class LaserArenaEngine {
         lookSwayY: this.lookSwayY,
         landingDip: this.landingDip,
         lean: isDead ? 0 : this.leanAmount,
+        crouching: this.crouching,
+        prone: this.prone,
       });
       this.blaster.root.position.set(vm.x, vm.y, vm.z);
       this.blaster.root.rotation.set(vm.rotX, vm.rotY, vm.rotZ);
@@ -2051,23 +2597,26 @@ export class LaserArenaEngine {
   }
 
   private pushHudFrame(): void {
-    const me = this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId);
+    const isRange = this.phase === 'range';
+    const me =
+      !isRange && this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
     const nowEpoch = Date.now();
     const spec = WEAPONS[this.currentWeapon];
+    const opSpec = OPERATORS[isRange ? this.rangeOperatorId : me?.operatorId ?? this.lastOperatorId];
     const deadUntil = me?.deadUntil ?? 0;
-    const eliminated = Boolean(me?.eliminated);
-    const alive = !eliminated && deadUntil <= nowEpoch;
+    const eliminated = !isRange && Boolean(me?.eliminated);
+    const alive = isRange || (!eliminated && deadUntil <= nowEpoch);
 
     this.callbacks.onHudUpdate({
       mapId: this.currentMapId,
-      hp: me?.hp ?? 100,
-      maxHp: me?.maxHp ?? 100,
-      shield: me?.shield ?? 50,
-      maxShield: me?.maxShield ?? 50,
-      energy: me?.energy ?? spec.maxEnergy,
+      hp: isRange ? opSpec.maxHp : me?.hp ?? 100,
+      maxHp: isRange ? opSpec.maxHp : me?.maxHp ?? 100,
+      shield: isRange ? opSpec.baseShield : me?.shield ?? 50,
+      maxShield: isRange ? opSpec.baseShield : me?.maxShield ?? 50,
+      energy: isRange ? spec.maxEnergy : me?.energy ?? spec.maxEnergy,
       maxEnergy: spec.maxEnergy,
-      reloading: me ? me.reloadingUntil > nowEpoch : false,
-      overcharged: me ? me.overchargeUntil > nowEpoch : false,
+      reloading: isRange ? false : me ? me.reloadingUntil > nowEpoch : false,
+      overcharged: isRange ? false : me ? me.overchargeUntil > nowEpoch : false,
       weapon: this.currentWeapon,
       hitmarkerAlpha: this.hitmarkerAlpha,
       hitmarkerLethal: this.hitmarkerLethal,
@@ -2091,31 +2640,32 @@ export class LaserArenaEngine {
       deaths: me?.deaths ?? 0,
       score: me?.score ?? 0,
       team: me?.team ?? 'cobalt',
-      operatorId: me?.operatorId ?? this.lastOperatorId,
-      gadgetCharges: me?.gadgetCharges ?? 0,
-      maxGadgetCharges: me?.maxGadgetCharges ?? 2,
+      operatorId: isRange ? this.rangeOperatorId : me?.operatorId ?? this.lastOperatorId,
+      gadgetCharges: isRange ? opSpec.maxCharges : me?.gadgetCharges ?? 0,
+      maxGadgetCharges: isRange ? opSpec.maxCharges : me?.maxGadgetCharges ?? 2,
       gadgetCooldownSec:
-        me && me.gadgetCooldownUntil > nowEpoch
+        !isRange && me && me.gadgetCooldownUntil > nowEpoch
           ? Math.max(0, Number(((me.gadgetCooldownUntil - nowEpoch) / 1000).toFixed(1)))
           : 0,
-      breachCharges: me?.breachCharges ?? 2,
+      breachCharges: isRange ? 2 : me?.breachCharges ?? 2,
       maxBreachCharges: me?.maxBreachCharges ?? 2,
       breachCooldownSec:
-        me && me.breachCooldownUntil > nowEpoch
+        !isRange && me && me.breachCooldownUntil > nowEpoch
           ? Math.max(0, Number(((me.breachCooldownUntil - nowEpoch) / 1000).toFixed(1)))
           : 0,
       crouching: this.crouching,
+      prone: this.prone,
       lean: Number(this.leanAmount.toFixed(3)),
       leanTarget: this.targetLean,
       rappelling: this.rappelling,
-      shieldActive: Boolean(me && me.shieldActiveUntil > nowEpoch && me.shieldDurability > 0),
+      shieldActive: Boolean(!isRange && me && me.shieldActiveUntil > nowEpoch && me.shieldDurability > 0),
       shieldDurability: me?.shieldDurability ?? 0,
-      cloaked: Boolean(me && me.cloakUntil > nowEpoch),
-      jammed: Boolean(me && me.jammedUntil > nowEpoch),
-      slowed: Boolean(me && me.slowedUntil > nowEpoch),
-      revealed: Boolean(me && me.revealedUntil > nowEpoch),
-      vestArmor: Boolean(me?.vestArmor),
-      nearPrompt: this.computeNearPrompt(me, nowEpoch),
+      cloaked: Boolean(!isRange && me && me.cloakUntil > nowEpoch),
+      jammed: Boolean(!isRange && me && me.jammedUntil > nowEpoch),
+      slowed: Boolean(!isRange && me && me.slowedUntil > nowEpoch),
+      revealed: Boolean(!isRange && me && me.revealedUntil > nowEpoch),
+      vestArmor: Boolean(!isRange && me?.vestArmor),
+      nearPrompt: isRange ? null : this.computeNearPrompt(me, nowEpoch),
     });
   }
 
@@ -2125,6 +2675,7 @@ export class LaserArenaEngine {
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
     this.unbindEvents();
+    this.firingRange.dispose();
     this.tacticalWorld.dispose();
     this.arenaBuild.dispose();
     this.renderer.dispose();

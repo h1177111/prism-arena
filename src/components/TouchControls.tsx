@@ -8,6 +8,7 @@ interface TouchControlsProps {
   breachCharges: number;
   breachCooldownSec: number;
   crouching: boolean;
+  prone: boolean;
   lean: number;
   rappelling: boolean;
   hasInteractPrompt: boolean;
@@ -20,6 +21,7 @@ interface TouchControlsProps {
   onGadget: () => void;
   onBreachCharge: () => void;
   onToggleCrouch: () => void;
+  onToggleProne: () => void;
   onLeanChange: (dir: -1 | 0 | 1) => void;
   onInteractChange: (active: boolean) => void;
 }
@@ -50,6 +52,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   breachCharges,
   breachCooldownSec,
   crouching,
+  prone,
   lean,
   rappelling,
   hasInteractPrompt,
@@ -62,6 +65,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onGadget,
   onBreachCharge,
   onToggleCrouch,
+  onToggleProne,
   onLeanChange,
   onInteractChange,
 }) => {
@@ -261,6 +265,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     onToggleCrouch();
   };
 
+  const handleProneDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onToggleProne();
+  };
+
   const handlePeekDown = (dir: -1 | 1) => (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -412,6 +422,21 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         }`}
       >
         DUCK
+      </button>
+
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label="Toggle Prone"
+        data-testid="touch-prone"
+        onPointerDown={handleProneDown}
+        className={`fixed z-20 right-[132px] bottom-[164px] sm:right-[148px] w-11 h-11 rounded-full border flex items-center justify-center text-[9px] font-display font-bold tracking-wider pointer-events-auto touch-none active:scale-95 transition-colors ${
+          prone
+            ? 'border-cyan-400 bg-cyan-500/30 text-cyan-200'
+            : 'border-slate-500/75 bg-[#0b101b]/78 text-slate-200'
+        }`}
+      >
+        PRN
       </button>
 
       <button

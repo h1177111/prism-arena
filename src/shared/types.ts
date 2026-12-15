@@ -3,7 +3,7 @@ import type { OperatorId } from './operators.ts';
 export type TeamId = 'cobalt' | 'crimson';
 export type WeaponId = 'pulse' | 'scatter' | 'rail';
 export type BotArchetype = 'striker' | 'marksman' | 'bastion';
-export type GamePhase = 'title' | 'lobby' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'operators' | 'range' | 'lobby' | 'playing' | 'paused' | 'gameover';
 export type PickupKind = 'shield' | 'overcharge';
 
 export type GameMode = 'tactical' | 'classic';
@@ -117,6 +117,7 @@ export interface PlayerState {
   vx: number;
   vz: number;
   crouching: boolean;
+  prone: boolean;
   lean: number;
   rappelling: boolean;
   rappelAnchorId: string | null;
@@ -335,6 +336,7 @@ export type ClientMessage =
       vz: number;
       weapon: WeaponId;
       crouching?: boolean;
+      prone?: boolean;
       lean?: number;
       rappelling?: boolean;
       rappelAnchorId?: string | null;
