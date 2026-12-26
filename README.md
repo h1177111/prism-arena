@@ -7,10 +7,11 @@
 **A browser-native 3D Tactical Breach & Laser Skirmish FPS built with Three.js, React 19, TypeScript, and WebSockets.**
 Breach multi-story compounds, shatter glass, rappel exteriors, lean corners, and deploy 14 original sci-fi operators — online via WebSockets or instantly offline against 8v8 tactical bots.
 
+[![Play Now](https://img.shields.io/badge/Play_Online-GitHub_Pages-f59e0b?style=for-the-badge&logo=githubpages&logoColor=black)](https://h1177111.github.io/prism-arena/)
+[![CI](https://img.shields.io/github/actions/workflow/status/h1177111/prism-arena/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/h1177111/prism-arena/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-10b981?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 [![Three.js](https://img.shields.io/badge/Three.js-WebGL_3D-0ea5e9?style=for-the-badge&logo=threedotjs&logoColor=white)](https://threejs.org/)
 [![React 19](https://img.shields.io/badge/React_19-TypeScript-38bdf8?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
-[![Playable Web](https://img.shields.io/badge/GitHub_Pages-Instant_Play-f59e0b?style=for-the-badge&logo=githubpages&logoColor=black)](#-play-online-github-pages--releases)
 
 </div>
 
@@ -102,8 +103,8 @@ All operators, codenames, and gadgets in Prism Arena are 100% original.
 Requires **Node.js 20+**.
 
 ```bash
-git clone https://github.com/<your-username>/<your-repo>.git
-cd <your-repo>
+git clone https://github.com/h1177111/prism-arena.git
+cd prism-arena
 npm install
 npm run dev
 ```
@@ -128,7 +129,7 @@ This repo ships with ready-to-run GitHub Actions workflows in `.github/workflows
 
 1. **Instant Playable GitHub Website (`deploy-pages.yml`):**
    - Go to **Settings → Pages → Build and deployment → Source** and pick **GitHub Actions**.
-   - Every push to `main` automatically builds the static offline-enabled 8v8 bundle (`npm run build:pages`) and publishes your live playable game at `https://<your-username>.github.io/<your-repo>/`.
+   - Every push to `main` automatically builds the static offline-enabled 8v8 bundle (`npm run build:pages`) and publishes your live playable game at **[https://h1177111.github.io/prism-arena/](https://h1177111.github.io/prism-arena/)**.
    - Zero backend required — static hosts automatically boot into local 8v8 AI mode with zero console errors.
 2. **Automated Game Releases (`release.yml`):**
    - Push a version tag (`git tag v1.0.0 && git push origin v1.0.0`) or run **Actions → Build & Publish Game Release → Run workflow**.
