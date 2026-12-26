@@ -16,11 +16,13 @@ import {
   computeDamageBreakdown,
   computeLeanCameraOffset,
   computeLeaningHitboxCenter,
+  findOpenSteeringDirection,
   getEyeHeightForStance,
   getHitboxHeightForStance,
   getMapNavStep,
   groundHeightAt,
   hasLineOfSight,
+  hasWalkableClearance,
   rayIntersectsPlayerHitbox,
   raycastArenaWalls,
   resolveHorizontalCollision,
@@ -174,4 +176,65 @@ test('getMapNavStep computes valid multi-floor and obstacle-aware waypoints acro
     const resolved = resolveHorizontalCollision(step.x, step.y, step.z, PLAYER_RADIUS, map.boxes);
     assert.ok(Math.hypot(resolved.x - step.x, resolved.z - step.z) < 0.25, `${map.id} nav waypoint clips wall`);
   }
+});
+
+test('all 4 maps have zero overlapping floor slabs, zero 1F walls piercing 2F slabs, and zero walls overlapping glass', () => {
+  const overlap3D = (a: (typeof MAP_LIST)[0]['boxes'][0], b: (typeof MAP_LIST)[0]['boxes'][0]) => {
+    const ox = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX);
+    const oy = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY);
+    const oz = Math.min(a.maxZ, b.maxZ) - Math.max(a.minZ, b.minZ);
+    return ox > 0.01 && oy > 0.01 && oz > 0.01;
+  };
+
+  for (const map of MAP_LIST) {
+    const slabs = map.boxes.filter((b) => b.kind === 'floor_slab' || b.kind === 'platform');
+    for (let i = 0; i < slabs.length; i++) {
+      for (let j = i + 1; j < slabs.length; j++) {
+        assert.equal(
+          overlap3D(slabs[i], slabs[j]),
+          false,
+          `${map.id}: overlapping slabs ${slabs[i].id} and ${slabs[j].id}`
+        );
+      }
+    }
+
+    const walls = map.boxes.filter((b) => b.kind === 'wall');
+    const floorSlabs = map.boxes.filter((b) => b.kind === 'floor_slab');
+    for (const w of walls) {
+      for (const s of floorSlabs) {
+        assert.equal(
+          overlap3D(w, s),
+          false,
+          `${map.id}: wall ${w.id} pierces floor_slab ${s.id}`
+        );
+      }
+    }
+
+    const glassPanels = map.boxes.filter((b) => b.kind === 'glass');
+    for (const w of walls) {
+      for (const g of glassPanels) {
+        assert.equal(
+          overlap3D(w, g),
+          false,
+          `${map.id}: wall ${w.id} overlaps glass ${g.id}`
+        );
+      }
+    }
+  }
+});
+
+test('getMapNavStep avoids picking interior nodes through solid exterior walls and findOpenSteeringDirection routes around walls', () => {
+  const annex = MAP_DEFINITIONS.annex;
+  // Bot standing directly outside Annex West exterior wall at x = -21.2, z = -12 (solid wall sits at x = -20..-19.2)
+  const step = getMapNavStep(annex, -21.2, 0, -12, 0, 0, -12);
+  // First step MUST be directly walkable (not behind the solid wall!)
+  assert.equal(
+    hasWalkableClearance(-21.2, 0, -12, step.x, step.y, step.z, annex.boxes, undefined, 0.3),
+    true,
+    `Expected wall-reachable waypoint from (-21.2, -12), got (${step.x}, ${step.z})`
+  );
+
+  // Steering directly into a wall at x = -20 should steer along the corridor instead of straight into the wall
+  const steer = findOpenSteeringDirection(-21.2, 0, -12, 1, 0, annex.boxes);
+  assert.ok(Math.abs(steer.z) > 0.4, `Expected open steering to divert laterally along wall, got (${steer.x.toFixed(2)}, ${steer.z.toFixed(2)})`);
 });

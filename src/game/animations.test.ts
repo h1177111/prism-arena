@@ -186,3 +186,109 @@ test('computeCombatantPose and computeViewmodelTransform support crouch and pron
   assert.ok(vmProne.rotZ > vmStand.rotZ && vmProne.y !== vmStand.y);
 });
 
+test('computeViewmodelTransform choreographs 4-stage reload, sprint cant, gadget throw, and weapon profiles', () => {
+  const base = {
+    walkDist: 0,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+    timeSec: 0,
+  };
+
+  const idle = computeViewmodelTransform(base);
+  const sprint = computeViewmodelTransform({
+    ...base,
+    walkDist: 1.8,
+    sprintFactor: 1,
+    moveSpeedFactor: 1,
+  });
+  assert.ok(sprint.rotY > idle.rotY + 0.15, 'Sprint should cant weapon inward across chest');
+  assert.ok(sprint.y < idle.y, 'Sprint should lower weapon posture');
+
+  const magDrop = computeViewmodelTransform({
+    ...base,
+    reloadProgress: 1,
+    reloadPhase: 0.42,
+  });
+  const magSlam = computeViewmodelTransform({
+    ...base,
+    reloadProgress: 1,
+    reloadPhase: 0.74,
+  });
+  assert.ok(magDrop.magOffsetY < -0.05, 'Mid-reload should eject energy cell downward');
+  assert.ok(magDrop.ventGlow > idle.ventGlow, 'Mid-reload should glow heat vents');
+  assert.ok(magDrop.boltOffsetZ > 0.02, 'Mid-reload should hold reciprocating bolt open');
+  assert.ok(magSlam.magOffsetY > magDrop.magOffsetY, 'Reload stage 3 should slam cell upward');
+
+  const scatterKick = computeViewmodelTransform({ ...base, recoil: 0.18, weapon: 'scatter' });
+  const pulseKick = computeViewmodelTransform({ ...base, recoil: 0.18, weapon: 'pulse' });
+  assert.ok(scatterKick.rotX > pulseKick.rotX, 'Scattergun should have heavier muzzle climb than pulse');
+  assert.ok(scatterKick.boltOffsetZ > 0.02, 'Firing should reciprocate bolt slide');
+
+  const gadgetDip = computeViewmodelTransform({ ...base, gadgetKick: 0.8 });
+  assert.ok(gadgetDip.y < idle.y - 0.05, 'Gadget deployment should dip weapon');
+
+  const rappelPose = computeViewmodelTransform({ ...base, walkDist: 1.5, rappelFactor: 1 });
+  assert.ok(rappelPose.rotZ > idle.rotZ + 0.15, 'Rappelling should cant weapon onto sling');
+});
+
+test('computeCombatantPose articulates knees, arms, hit flinch, weapon recoil, and rappel climbing', () => {
+  const stride = computeCombatantPose({
+    stridePhase: Math.PI * 0.75,
+    horizontalSpeed: 6.5,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    timeSec: 1.2,
+  });
+  assert.ok(
+    stride.kneeLRotX > 0.35 || stride.kneeRRotX > 0.35,
+    'Active stride should flex trailing knee realistically'
+  );
+  assert.ok(Math.abs(stride.legLRotX - stride.legRRotX) > 0.4, 'Legs should counter-swing');
+
+  const crouch = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    crouching: true,
+    crouchBlend: 1,
+  });
+  assert.ok(crouch.pelvisDropY < -0.15, 'Crouching should lower pelvis drop');
+  assert.ok(crouch.kneeLRotX > 0.5 && crouch.kneeRRotX > 0.5, 'Crouching should bend both knees');
+
+  const flinching = computeCombatantPose({
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    hitFlinch: 0.9,
+    recoilKick: 0.8,
+  });
+  assert.ok(flinching.torsoLean > 0.1, 'Hit flinch should stagger torso backward');
+  assert.ok(flinching.weaponRecoilZ > 0.08, 'Remote firing should kick weapon backward');
+
+  const rappelling = computeCombatantPose({
+    stridePhase: 1.1,
+    horizontalSpeed: 0,
+    verticalVelocity: 2.5,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    rappelling: true,
+    timeSec: 0,
+  });
+  assert.ok(rappelling.armLRotX > 0.5, 'Rappelling should reach left arm up to rope');
+  assert.ok(rappelling.kneeLRotX > 0.4, 'Rappelling should brace knees against wall');
+});
+
+

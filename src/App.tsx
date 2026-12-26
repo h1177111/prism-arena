@@ -141,6 +141,8 @@ export default function App() {
   const operatorIdRef = useRef(operatorId);
   operatorIdRef.current = operatorId;
   const bannerTimerRef = useRef<number | null>(null);
+  const lastReactSnapshotAtRef = useRef<number>(0);
+  const lastSnapshotKeyRef = useRef<string>('');
 
   const setPhase = useCallback((next: GamePhase) => {
     phaseRef.current = next;
@@ -190,13 +192,22 @@ export default function App() {
       if (msg.type === 'welcome') {
         setLocalPlayerId(msg.playerId);
         engineRef.current?.setLocalPlayerId(msg.playerId);
+        lastReactSnapshotAtRef.current = performance.now();
         setSnapshot(msg.snapshot);
         engineRef.current?.ingestSnapshot(msg.snapshot);
         syncPhaseFromSnapshot(msg.snapshot);
       } else if (msg.type === 'snapshot') {
-        setSnapshot(msg.snapshot);
         engineRef.current?.ingestSnapshot(msg.snapshot);
         syncPhaseFromSnapshot(msg.snapshot);
+        const s = msg.snapshot;
+        const nowPerf = performance.now();
+        const key = `${s.phase}|${s.mapId}|${s.matchId}|${s.lobby?.stage ?? ''}|${s.tactical?.roundPhase ?? ''}|${s.tactical?.plantedSiteId ?? ''}|${s.tactical?.channelState?.action ?? ''}|${s.teamScores.cobalt}:${s.teamScores.crimson}|${s.players.length}`;
+        const minInterval = phaseRef.current === 'playing' ? 100 : 180;
+        if (key !== lastSnapshotKeyRef.current || nowPerf - lastReactSnapshotAtRef.current >= minInterval) {
+          lastSnapshotKeyRef.current = key;
+          lastReactSnapshotAtRef.current = nowPerf;
+          setSnapshot(s);
+        }
       } else if (msg.type === 'beam') {
         engineRef.current?.spawnBeam(msg.beam);
       } else if (msg.type === 'explosion') {
@@ -486,6 +497,10 @@ export default function App() {
           e.preventDefault();
           setPhase('operators');
         } else if (e.code === 'Escape') {
+          if (document.pointerLockElement) {
+            document.exitPointerLock?.();
+            return;
+          }
           e.preventDefault();
           setPhase('title');
         }

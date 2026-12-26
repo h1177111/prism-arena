@@ -45,7 +45,7 @@ interface ActiveStick {
   sprinting: boolean;
 }
 
-export const TouchControls: React.FC<TouchControlsProps> = ({
+export const TouchControls: React.FC<TouchControlsProps> = React.memo(function TouchControls({
   reloading,
   gadgetCharges,
   gadgetCooldownSec,
@@ -68,7 +68,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onToggleProne,
   onLeanChange,
   onInteractChange,
-}) => {
+}) {
   const [stick, setStick] = useState<ActiveStick | null>(null);
   const [firingActive, setFiringActive] = useState(false);
   const [jumpActive, setJumpActive] = useState(false);
@@ -505,4 +505,4 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </button>
     </div>
   );
-};
+});

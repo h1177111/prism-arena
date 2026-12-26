@@ -152,6 +152,17 @@ export const PICKUP_PADS: PickupPad[] = [
   { id: 'pickup-e', kind: 'shield', x: 17, y: 0, z: 0 },
 ];
 
+const walkableBoxCache = new WeakMap<ArenaBox[], ArenaBox[]>();
+
+function getWalkableBoxes(boxes: ArenaBox[]): ArenaBox[] {
+  let cached = walkableBoxCache.get(boxes);
+  if (!cached) {
+    cached = boxes.filter((b) => b.walkableTop);
+    walkableBoxCache.set(boxes, cached);
+  }
+  return cached;
+}
+
 export function groundHeightAt(
   x: number,
   z: number,
@@ -161,7 +172,8 @@ export function groundHeightAt(
 ): number {
   let height = 0;
 
-  for (const ramp of ramps) {
+  for (let i = 0; i < ramps.length; i++) {
+    const ramp = ramps[i];
     if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
       const t =
         ramp.axis === 'x'
@@ -175,8 +187,9 @@ export function groundHeightAt(
     }
   }
 
-  for (const box of boxes) {
-    if (!box.walkableTop) continue;
+  const walkables = getWalkableBoxes(boxes);
+  for (let i = 0; i < walkables.length; i++) {
+    const box = walkables[i];
     if (
       x >= box.minX - PLAYER_RADIUS * 0.6 &&
       x <= box.maxX + PLAYER_RADIUS * 0.6 &&
@@ -727,6 +740,120 @@ function getNavTable(map: MapDefinition): CachedNavTable {
   return table;
 }
 
+export function hasWalkableClearance(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>,
+  halfWidth = 0.4
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const horizDist = Math.hypot(dx, dz);
+  if (horizDist < 0.15) return true;
+
+  // Check waist height (catches desks, barriers, low cover) and chest height
+  if (!hasLineOfSight(ax, ay + 0.58, az, bx, by + 0.58, bz, boxes, brokenIds)) {
+    return false;
+  }
+  if (!hasLineOfSight(ax, ay + 1.18, az, bx, by + 1.18, bz, boxes, brokenIds)) {
+    return false;
+  }
+
+  // Shoulder-width rays prevent bots from clipping door frames or pillar corners
+  if (halfWidth > 0.05) {
+    const px = (-dz / horizDist) * halfWidth;
+    const pz = (dx / horizDist) * halfWidth;
+    if (
+      !hasLineOfSight(
+        ax + px,
+        ay + 0.62,
+        az + pz,
+        bx + px,
+        by + 0.62,
+        bz + pz,
+        boxes,
+        brokenIds
+      )
+    ) {
+      return false;
+    }
+    if (
+      !hasLineOfSight(
+        ax - px,
+        ay + 0.62,
+        az - pz,
+        bx - px,
+        by + 0.62,
+        bz - pz,
+        boxes,
+        brokenIds
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const STEER_PROBE_ANGLES = [
+  0,
+  0.55,
+  -0.55,
+  1.1,
+  -1.1,
+  1.65,
+  -1.65,
+  2.3,
+  -2.3,
+  Math.PI,
+];
+
+export function findOpenSteeringDirection(
+  x: number,
+  y: number,
+  z: number,
+  desiredDx: number,
+  desiredDz: number,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>,
+  probeDist = 3.4
+): { x: number; z: number } {
+  const len = Math.hypot(desiredDx, desiredDz);
+  const baseDx = len > 1e-4 ? desiredDx / len : 0;
+  const baseDz = len > 1e-4 ? desiredDz / len : -1;
+
+  let bestScore = -Infinity;
+  let bestX = baseDx;
+  let bestZ = baseDz;
+
+  for (let i = 0; i < STEER_PROBE_ANGLES.length; i++) {
+    const ang = STEER_PROBE_ANGLES[i];
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const dirX = baseDx * cos - baseDz * sin;
+    const dirZ = baseDx * sin + baseDz * cos;
+
+    // Probe at waist height + slight shoulder offsets so we pick genuinely wide openings
+    const dCenter = raycastArenaWalls(x, y + 0.65, z, dirX, 0, dirZ, probeDist, boxes, brokenIds);
+    const dChest = raycastArenaWalls(x, y + 1.25, z, dirX, 0, dirZ, probeDist, boxes, brokenIds);
+    const clearance = Math.min(dCenter, dChest);
+    const align = dirX * baseDx + dirZ * baseDz;
+    const score = clearance * 1.45 + align * 1.65;
+    if (score > bestScore) {
+      bestScore = score;
+      bestX = dirX;
+      bestZ = dirZ;
+    }
+  }
+
+  return { x: bestX, z: bestZ };
+}
+
 export function getMapNavStep(
   map: MapDefinition,
   fromX: number,
@@ -740,10 +867,10 @@ export function getMapNavStep(
   const nodes = map.navNodes;
   if (nodes.length === 0) return { x: goalX, y: goalY, z: goalZ };
 
-  // Direct unobstructed line of sight on same elevation skips graph completely
+  // Direct unobstructed walkable path on same elevation skips graph completely
   if (
-    Math.abs(fromY - goalY) < 1.15 &&
-    hasLineOfSight(fromX, fromY + 1.0, fromZ, goalX, goalY + 1.0, goalZ, map.boxes, brokenIds)
+    Math.abs(fromY - goalY) < 1.0 &&
+    hasWalkableClearance(fromX, fromY, fromZ, goalX, goalY, goalZ, map.boxes, brokenIds, 0.4)
   ) {
     return { x: goalX, y: goalY, z: goalZ };
   }
@@ -751,7 +878,7 @@ export function getMapNavStep(
   const table = getNavTable(map);
   const n = table.n;
 
-  // Prefer nearest visible node on matching elevation; fall back to closest overall
+  // Pick nearest WALL-REACHABLE node for start and end (heavily penalize nodes behind solid walls!)
   let startIdx = 0;
   let bestStartScore = Infinity;
   let endIdx = 0;
@@ -759,15 +886,25 @@ export function getMapNavStep(
 
   for (let i = 0; i < n; i++) {
     const node = nodes[i];
-    const startElevPenalty = Math.abs(node.y - fromY) * 3.2;
-    const ds = Math.hypot(node.x - fromX, node.z - fromZ) + startElevPenalty;
+    const startElevDiff = Math.abs(node.y - fromY);
+    const startDist = Math.hypot(node.x - fromX, node.z - fromZ);
+    const startClear =
+      startElevDiff < 1.15
+        ? hasWalkableClearance(fromX, fromY, fromZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.34)
+        : hasLineOfSight(fromX, fromY + 1.0, fromZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
+    const ds = startDist + startElevDiff * 3.8 + (startClear ? 0 : 48);
     if (ds < bestStartScore) {
       bestStartScore = ds;
       startIdx = i;
     }
 
-    const endElevPenalty = Math.abs(node.y - goalY) * 3.2;
-    const de = Math.hypot(node.x - goalX, node.z - goalZ) + endElevPenalty;
+    const endElevDiff = Math.abs(node.y - goalY);
+    const endDist = Math.hypot(node.x - goalX, node.z - goalZ);
+    const endClear =
+      endElevDiff < 1.15
+        ? hasWalkableClearance(goalX, goalY, goalZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.32)
+        : hasLineOfSight(goalX, goalY + 1.0, goalZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
+    const de = endDist + endElevDiff * 3.8 + (endClear ? 0 : 32);
     if (de < bestEndScore) {
       bestEndScore = de;
       endIdx = i;
@@ -776,7 +913,7 @@ export function getMapNavStep(
 
   if (startIdx === endIdx) {
     const node = nodes[startIdx];
-    if (Math.hypot(node.x - fromX, node.z - fromZ) < 1.9 && Math.abs(node.y - fromY) < 1.2) {
+    if (Math.hypot(node.x - fromX, node.z - fromZ) < 2.0 && Math.abs(node.y - fromY) < 1.2) {
       return { x: goalX, y: goalY, z: goalZ };
     }
     return { x: node.x, y: node.y, z: node.z };
@@ -789,12 +926,26 @@ export function getMapNavStep(
     return { x: startNode.x, y: startNode.y, z: startNode.z };
   }
 
-  // If already close to startNode (or hopNode is directly visible on same floor), advance to hopNode
   const hopNode = nodes[hopIdx];
+
+  // String-pulling: if the node AFTER hopNode is already cleanly walkable from here, cut the corner smoothly
+  const hop2Idx = table.nextHop[hopIdx * n + endIdx];
+  if (hop2Idx >= 0 && hop2Idx !== hopIdx) {
+    const hop2Node = nodes[hop2Idx];
+    if (
+      Math.abs(hop2Node.y - fromY) < 0.9 &&
+      Math.abs(hopNode.y - fromY) < 0.9 &&
+      hasWalkableClearance(fromX, fromY, fromZ, hop2Node.x, hop2Node.y, hop2Node.z, map.boxes, brokenIds, 0.42)
+    ) {
+      return { x: hop2Node.x, y: hop2Node.y, z: hop2Node.z };
+    }
+  }
+
+  // If already close to startNode (or hopNode is directly walkable on same floor), advance to hopNode
   if (
-    distToStart < 2.2 ||
-    (Math.abs(hopNode.y - fromY) < 1.0 &&
-      hasLineOfSight(fromX, fromY + 1.0, fromZ, hopNode.x, hopNode.y + 1.0, hopNode.z, map.boxes, brokenIds))
+    distToStart < 2.25 ||
+    (Math.abs(hopNode.y - fromY) < 0.95 &&
+      hasWalkableClearance(fromX, fromY, fromZ, hopNode.x, hopNode.y, hopNode.z, map.boxes, brokenIds, 0.38))
   ) {
     return { x: hopNode.x, y: hopNode.y, z: hopNode.z };
   }

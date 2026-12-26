@@ -55,6 +55,7 @@ import {
   buildGadgetVisual,
   buildPickupRig,
   buildTacticalWorldVisuals,
+  disposeObject3D,
   setDetailedModelsEnabled,
   type BlasterViewModel,
   type CombatantRig,
@@ -67,6 +68,7 @@ import {
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _quat = new THREE.Quaternion();
 const _mat4 = new THREE.Matrix4();
@@ -114,6 +116,14 @@ interface RemoteVisual {
   currYaw: number;
   prevY: number;
   stridePhase: number;
+  smoothSpeed: number;
+  smoothStrafe: number;
+  smoothCrouch: number;
+  smoothProne: number;
+  smoothLean: number;
+  recoilKick: number;
+  hitFlinch: number;
+  muzzleFlashAlpha: number;
   hitFlashUntil: number;
   hitFlashDurationMs: number;
   hitFlashLethal: boolean;
@@ -259,7 +269,7 @@ export class LaserArenaEngine {
   private remoteVisuals = new Map<string, RemoteVisual>();
   private snapshotPlayerMap = new Map<string, PlayerState>();
   private pickupMeshes = new Map<string, THREE.Group>();
-  private gadgetMeshes = new Map<string, { group: THREE.Group; kind: string; team: TeamId }>();
+  private gadgetMeshes = new Map<string, { group: THREE.Group; kind: string; team: TeamId; spawnAt: number }>();
   private beamPool: PooledBeam[] = [];
   private shockwaves: ShockwaveFx[] = [];
   private particleMesh: THREE.InstancedMesh;
@@ -319,14 +329,25 @@ export class LaserArenaEngine {
   private rangeDummyHitFlashMs = 120;
   private rangeDummyHitLethal = false;
   private rangeDummyResetAt = 0;
+  private rangeDummySpawnAt = 0;
+  private rangeDummyFlinch = 0;
+  private rangeEnergy = WEAPONS.pulse.maxEnergy;
+  private rangeReloadStartAt = 0;
+  private rangeReloadUntil = 0;
   private lastRangePushAt = 0;
 
   // Weapon & feedback
   private currentWeapon: WeaponId = 'pulse';
   private localLastFireAt = 0;
+  private lastLaserSoundAt = 0;
   private weaponRecoil = 0;
   private weaponSwapProgress = 1;
   private reloadAnim = 0;
+  private blasterMuzzleFlash = 0;
+  private sprintBlend = 0;
+  private rappelBlend = 0;
+  private gadgetKick = 0;
+  private moveSpeedBlend = 0;
   private lookSwayX = 0;
   private lookSwayY = 0;
   private landingDip = 0;
@@ -361,6 +382,8 @@ export class LaserArenaEngine {
   private isDraggingLook = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private pointerLockIgnoreUntil = 0;
+  private pointerLockWarmupMoves = 0;
   private touchMoveRight = 0;
   private touchMoveForward = 0;
   private touchSprint = false;
@@ -391,10 +414,10 @@ export class LaserArenaEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    const maxDpr = detectTouchEnvironment() ? 1.5 : 2;
+    const maxDpr = detectTouchEnvironment() ? 1.25 : 1.5;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -433,6 +456,7 @@ export class LaserArenaEngine {
       keyLight.shadow.camera.near = 5;
       keyLight.shadow.camera.far = 90;
       keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
     }
     this.scene.add(keyLight);
 
@@ -572,10 +596,23 @@ export class LaserArenaEngine {
   private attachBlaster(team: TeamId): void {
     if (this.blaster) {
       this.camera.remove(this.blaster.root);
+      disposeObject3D(this.blaster.root);
     }
     this.blasterTeam = team;
     this.blaster = buildBlasterViewModel(team);
+    this.blaster.setWeapon(this.currentWeapon);
     this.camera.add(this.blaster.root);
+  }
+
+  private startRangeReload(): void {
+    const now = performance.now();
+    if (now < this.rangeReloadUntil) return;
+    const spec = WEAPONS[this.currentWeapon];
+    this.rangeReloadStartAt = now;
+    this.rangeReloadUntil = now + spec.reloadMs;
+    this.reloadAnim = 1;
+    soundEngine.playReload();
+    this.pushHudFrame();
   }
 
   private bindEvents(): void {
@@ -589,6 +626,7 @@ export class LaserArenaEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
   }
 
   private unbindEvents(): void {
@@ -602,7 +640,14 @@ export class LaserArenaEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
   }
+
+  private onPointerLockChange = (): void => {
+    // Suppress Chromium's synthetic movementX/Y jump on pointer-lock transitions
+    this.pointerLockIgnoreUntil = performance.now() + 140;
+    this.pointerLockWarmupMoves = 2;
+  };
 
   private onContextLost = (e: Event): void => {
     e.preventDefault();
@@ -624,6 +669,8 @@ export class LaserArenaEngine {
       this.renderer.domElement.focus();
       if (document.pointerLockElement !== this.renderer.domElement) {
         try {
+          this.pointerLockWarmupMoves = 2;
+          this.pointerLockIgnoreUntil = performance.now() + 140;
           const maybePromise = this.renderer.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
           if (maybePromise && typeof maybePromise.catch === 'function') {
             maybePromise.catch(() => {});
@@ -650,7 +697,11 @@ export class LaserArenaEngine {
     const rawDy = locked ? e.movementY : e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    if (locked && (Math.abs(rawDx) > 220 || Math.abs(rawDy) > 220)) return;
+    if (locked && (this.pointerLockWarmupMoves > 0 || performance.now() < this.pointerLockIgnoreUntil)) {
+      if (this.pointerLockWarmupMoves > 0) this.pointerLockWarmupMoves -= 1;
+      return;
+    }
+    if (locked && (Math.abs(rawDx) > 105 || Math.abs(rawDy) > 105)) return;
     const dx = Math.max(-140, Math.min(140, rawDx));
     const dy = Math.max(-140, Math.min(140, rawDy));
 
@@ -678,11 +729,11 @@ export class LaserArenaEngine {
     } else if (e.code === 'Digit3') {
       this.selectWeapon('rail');
     } else if (e.code === 'KeyR') {
-      soundEngine.playReload();
       if (this.phase === 'playing') {
+        soundEngine.playReload();
         this.callbacks.onReloadCommand();
       } else {
-        this.reloadAnim = 1;
+        this.startRangeReload();
       }
     } else if (e.code === 'KeyQ' && !e.repeat) {
       this.toggleLean(-1);
@@ -777,11 +828,11 @@ export class LaserArenaEngine {
 
   public triggerReload(): void {
     if (this.phase !== 'playing' && this.phase !== 'range') return;
-    soundEngine.playReload();
     if (this.phase === 'playing') {
+      soundEngine.playReload();
       this.callbacks.onReloadCommand();
     } else {
-      this.reloadAnim = 1;
+      this.startRangeReload();
     }
   }
 
@@ -837,6 +888,7 @@ export class LaserArenaEngine {
 
   public triggerGadget(): void {
     if (this.phase === 'range') {
+      this.gadgetKick = 1;
       _euler.set(this.pitch, this.yaw, 0, 'YXZ');
       _v1.set(0, 0, -1).applyEuler(_euler).normalize();
       const spec = OPERATORS[this.rangeOperatorId];
@@ -851,6 +903,7 @@ export class LaserArenaEngine {
     const me = this.snapshotPlayerMap.get(this.localPlayerId);
     const nowEpoch = Date.now();
     if (me && (me.eliminated || me.deadUntil > nowEpoch)) return;
+    this.gadgetKick = 1;
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
     const eyeH = getEyeHeightForStance(this.crouching, this.prone);
@@ -859,6 +912,7 @@ export class LaserArenaEngine {
 
   public triggerBreachCharge(): void {
     if (this.phase === 'range') {
+      this.gadgetKick = 1;
       const carriageZ = this.firingRange.carriageGroup.position.z;
       this.handleExplosionEvent({
         id: `range-exp-${Date.now()}`,
@@ -876,6 +930,7 @@ export class LaserArenaEngine {
     const me = this.snapshotPlayerMap.get(this.localPlayerId);
     const nowEpoch = Date.now();
     if (me && (me.eliminated || me.deadUntil > nowEpoch)) return;
+    this.gadgetKick = 1;
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
     const eyeH = getEyeHeightForStance(this.crouching, this.prone);
@@ -933,9 +988,18 @@ export class LaserArenaEngine {
   public selectWeapon(weapon: WeaponId): void {
     if (this.currentWeapon !== weapon) {
       this.weaponSwapProgress = 0;
+      this.rangeReloadUntil = 0;
+      this.rangeReloadStartAt = 0;
+      this.reloadAnim = 0;
+      this.localLastFireAt = 0;
+      this.rangeEnergy = WEAPONS[weapon].maxEnergy;
     }
     this.currentWeapon = weapon;
-    this.weaponRecoil = 0.03;
+    this.weaponRecoil = 0.035;
+    this.blaster?.setWeapon(weapon);
+    if (this.phase === 'range' || this.phase === 'playing') {
+      this.pushHudFrame();
+    }
   }
 
   public setPhase(phase: GamePhase): void {
@@ -957,6 +1021,19 @@ export class LaserArenaEngine {
       g.group.visible = !isRangeScene;
     }
 
+    const wasRangeScene = prev === 'operators' || prev === 'range';
+    if (isRangeScene !== wasRangeScene) {
+      for (const b of this.beamPool) {
+        b.mesh.visible = false;
+        b.expiresAt = 0;
+      }
+      for (const sw of this.shockwaves) {
+        sw.active = false;
+        sw.sphere.visible = false;
+        sw.ring.visible = false;
+      }
+    }
+
     if (phase !== 'playing' && phase !== 'range') {
       this.clearInputs();
       if (document.pointerLockElement === this.renderer.domElement) {
@@ -971,8 +1048,14 @@ export class LaserArenaEngine {
     if (phase === 'range' && prev !== 'range') {
       const spec = OPERATORS[this.rangeOperatorId];
       this.currentWeapon = spec.defaultWeapon;
+      this.rangeEnergy = WEAPONS[this.currentWeapon].maxEnergy;
+      this.rangeReloadUntil = 0;
+      this.rangeReloadStartAt = 0;
+      this.reloadAnim = 0;
       if (this.blasterTeam !== 'cobalt') {
         this.attachBlaster('cobalt');
+      } else {
+        this.blaster?.setWeapon(this.currentWeapon);
       }
       this.px = 0;
       this.py = 0;
@@ -1004,6 +1087,10 @@ export class LaserArenaEngine {
   public setRangeOperator(operatorId: OperatorId): void {
     this.rangeOperatorId = operatorId;
     const spec = OPERATORS[operatorId];
+    this.rangeReloadUntil = 0;
+    this.rangeReloadStartAt = 0;
+    this.reloadAnim = 0;
+    this.rangeEnergy = WEAPONS[spec.defaultWeapon].maxEnergy;
     this.selectWeapon(spec.defaultWeapon);
     this.rangeDummyMaxHp = spec.maxHp;
     this.rangeDummyMaxShield = spec.baseShield;
@@ -1093,6 +1180,7 @@ export class LaserArenaEngine {
     }
 
     // Hot-swap 3D map geometry & tactical sites whenever mapId changes
+    const isRangeScene = this.phase === 'operators' || this.phase === 'range';
     if (snapshot.mapId && snapshot.mapId !== this.currentMapId) {
       this.currentMapId = snapshot.mapId;
       this.brokenIds.clear();
@@ -1101,6 +1189,7 @@ export class LaserArenaEngine {
 
       for (const pkMesh of this.pickupMeshes.values()) {
         this.scene.remove(pkMesh);
+        disposeObject3D(pkMesh);
       }
       this.pickupMeshes.clear();
 
@@ -1110,6 +1199,8 @@ export class LaserArenaEngine {
       const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
       this.arenaBuild = buildArenaScene(this.scene, maxAniso, mapDef);
       this.tacticalWorld = buildTacticalWorldVisuals(this.scene, mapDef);
+      this.arenaBuild.root.visible = !isRangeScene;
+      this.tacticalWorld.root.visible = !isRangeScene && snapshot.mode === 'tactical';
     }
 
     const roundNumber = snapshot.tactical?.roundNumber ?? 0;
@@ -1131,6 +1222,7 @@ export class LaserArenaEngine {
         if (me.operatorId !== this.lastOperatorId || isNewRoundStart || this.lastLocalMatchId !== snapshot.matchId) {
           this.lastOperatorId = me.operatorId;
           this.currentWeapon = me.weapon;
+          this.blaster?.setWeapon(this.currentWeapon);
         }
         const nextLobbyStage = snapshot.lobby?.stage ?? 'live';
         const justEnteredLive = this.lastLobbyStage !== 'live' && nextLobbyStage === 'live';
@@ -1213,7 +1305,6 @@ export class LaserArenaEngine {
     }
 
     // Reconcile tactical world visuals (sites, prep barrier, planted charge)
-    const isRangeScene = this.phase === 'operators' || this.phase === 'range';
     const isTactical = !isRangeScene && snapshot.mode === 'tactical';
     this.tacticalWorld.root.visible = isTactical;
     if (isTactical && snapshot.tactical) {
@@ -1235,16 +1326,21 @@ export class LaserArenaEngine {
       }
     }
 
-    // Reconcile deployed gadgets
+    // Reconcile deployed gadgets (with pop-in spawn timestamp & GPU disposal)
     const activeGadgetIds = new Set<string>();
+    const nowPerf = performance.now();
     for (const g of snapshot.gadgets ?? []) {
       activeGadgetIds.add(g.id);
       let entry = this.gadgetMeshes.get(g.id);
       if (!entry || entry.kind !== g.kind || entry.team !== g.team) {
-        if (entry) this.scene.remove(entry.group);
+        if (entry) {
+          this.scene.remove(entry.group);
+          disposeObject3D(entry.group);
+        }
         const group = buildGadgetVisual(g.kind, g.team);
+        group.scale.setScalar(0.05);
         this.scene.add(group);
-        entry = { group, kind: g.kind, team: g.team };
+        entry = { group, kind: g.kind, team: g.team, spawnAt: nowPerf };
         this.gadgetMeshes.set(g.id, entry);
       }
       entry.group.position.set(g.x, g.y, g.z);
@@ -1254,6 +1350,7 @@ export class LaserArenaEngine {
     for (const [id, entry] of this.gadgetMeshes.entries()) {
       if (!activeGadgetIds.has(id)) {
         this.scene.remove(entry.group);
+        disposeObject3D(entry.group);
         this.gadgetMeshes.delete(id);
       }
     }
@@ -1267,14 +1364,18 @@ export class LaserArenaEngine {
     for (const p of snapshot.players) {
       if (p.id === this.localPlayerId && this.phase !== 'title') continue;
       activeIds.add(p.id);
+      const isDead = p.eliminated || p.deadUntil > nowEpoch;
 
       let vis = this.remoteVisuals.get(p.id);
       if (!vis || vis.team !== p.team || vis.archetype !== p.archetype) {
         if (vis) {
           this.scene.remove(vis.rig.root);
+          disposeObject3D(vis.rig.root);
         }
         const rig = buildCombatantRig(p.team, p.archetype);
         rig.root.position.set(p.x, p.y, p.z);
+        rig.root.rotation.set(0, p.yaw, 0);
+        rig.root.visible = !isRangeScene && !isDead;
         this.scene.add(rig.root);
         vis = {
           id: p.id,
@@ -1290,13 +1391,21 @@ export class LaserArenaEngine {
           currZ: p.z,
           currYaw: p.yaw,
           prevY: p.y,
-          stridePhase: 0,
+          stridePhase: Math.random() * Math.PI * 2,
+          smoothSpeed: 0,
+          smoothStrafe: 0,
+          smoothCrouch: p.crouching ? 1 : 0,
+          smoothProne: p.prone ? 1 : 0,
+          smoothLean: p.lean ?? 0,
+          recoilKick: 0,
+          hitFlinch: 0,
+          muzzleFlashAlpha: 0,
           hitFlashUntil: 0,
           hitFlashDurationMs: 110,
           hitFlashLethal: false,
-          spawnStartAt: performance.now(),
-          koStartAt: 0,
-          wasDead: false,
+          spawnStartAt: nowPerf,
+          koStartAt: isDead ? -9999 : 0,
+          wasDead: isDead,
         };
         this.remoteVisuals.set(p.id, vis);
       }
@@ -1306,16 +1415,19 @@ export class LaserArenaEngine {
       vis.targetZ = p.z;
       vis.targetYaw = p.yaw;
 
-      const isDead = p.eliminated || p.deadUntil > nowEpoch;
       if (isDead && !vis.wasDead) {
-        vis.koStartAt = performance.now();
+        vis.koStartAt = nowPerf;
       } else if (!isDead && vis.wasDead) {
         vis.currX = p.x;
         vis.currY = p.y;
         vis.currZ = p.z;
         vis.prevY = p.y;
-        vis.spawnStartAt = performance.now();
+        vis.spawnStartAt = nowPerf;
+        vis.recoilKick = 0;
+        vis.hitFlinch = 0;
         vis.rig.root.rotation.set(0, p.yaw, 0);
+        vis.rig.bodyPivot.rotation.set(0, 0, 0);
+        vis.rig.bodyPivot.position.set(0, 0, 0);
         vis.rig.root.scale.setScalar(0.25);
         vis.rig.root.visible = !isRangeScene;
       }
@@ -1334,6 +1446,7 @@ export class LaserArenaEngine {
     for (const [id, vis] of this.remoteVisuals.entries()) {
       if (!activeIds.has(id)) {
         this.scene.remove(vis.rig.root);
+        disposeObject3D(vis.rig.root);
         this.remoteVisuals.delete(id);
       }
     }
@@ -1356,16 +1469,30 @@ export class LaserArenaEngine {
   }
 
   public spawnBeam(beam: BeamEvent): void {
-    const slot = this.beamPool.find((b) => performance.now() > b.expiresAt) || this.beamPool[0];
+    const isRangeScene = this.phase === 'range' || this.phase === 'operators';
+    if (isRangeScene && !beam.id.startsWith('range-beam-')) return;
+    const nowPerf = performance.now();
+    const slot = this.beamPool.find((b) => nowPerf > b.expiresAt) || this.beamPool[0];
     const start = _v1;
+    const isLocalShooter = beam.shooterId === this.localPlayerId || beam.shooterId === 'range-local';
     if (
-      beam.shooterId === this.localPlayerId &&
+      isLocalShooter &&
       (this.phase === 'playing' || this.phase === 'range') &&
       this.blaster
     ) {
       this.blaster.muzzlePoint.getWorldPosition(start);
+      this.blasterMuzzleFlash = 1;
+      this.blaster.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
     } else {
-      start.set(beam.from[0], beam.from[1], beam.from[2]);
+      const shooterVis = this.remoteVisuals.get(beam.shooterId);
+      if (shooterVis && shooterVis.rig.root.visible) {
+        shooterVis.recoilKick = beam.weapon === 'rail' ? 1.0 : beam.weapon === 'scatter' ? 0.9 : 0.65;
+        shooterVis.muzzleFlashAlpha = 1;
+        shooterVis.rig.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+        shooterVis.rig.muzzleFlash.getWorldPosition(start);
+      } else {
+        start.set(beam.from[0], beam.from[1], beam.from[2]);
+      }
     }
     const end = _v2.set(beam.to[0], beam.to[1], beam.to[2]);
     const dist = start.distanceTo(end);
@@ -1387,20 +1514,25 @@ export class LaserArenaEngine {
     slot.mat.color.setHex(color);
     slot.mat.opacity = 1;
     slot.duration = beam.weapon === 'rail' ? 280 : 150;
-    slot.expiresAt = performance.now() + slot.duration;
+    slot.expiresAt = nowPerf + slot.duration;
     slot.mesh.visible = true;
 
     // Impact particle burst at beam endpoint
     const count = beam.hitPlayerId ? 14 : 6;
     this.emitParticles(end.x, end.y, end.z, count, color);
 
-    // Spatial audio
-    const dToCam = _v3.set(this.px, this.py + PLAYER_EYE_HEIGHT, this.pz).distanceTo(start);
-    if (beam.shooterId === this.localPlayerId) {
-      soundEngine.playLaser(beam.weapon, 1.0);
-    } else if (dToCam < 35) {
-      const vol = Math.max(0.12, 1 - dToCam / 35) * 0.5;
-      soundEngine.playLaser(beam.weapon, vol);
+    // Spatial audio (debounced per trigger so multi-pellet scatter never stacks 6 overlapping cues)
+    if (isLocalShooter) {
+      if (nowPerf - this.lastLaserSoundAt >= 28) {
+        this.lastLaserSoundAt = nowPerf;
+        soundEngine.playLaser(beam.weapon, 1.0);
+      }
+    } else {
+      const dToCam = _v3.set(this.px, this.py + PLAYER_EYE_HEIGHT, this.pz).distanceTo(start);
+      if (dToCam < 35) {
+        const vol = Math.max(0.12, 1 - dToCam / 35) * 0.5;
+        soundEngine.playLaser(beam.weapon, vol);
+      }
     }
   }
 
@@ -1412,6 +1544,7 @@ export class LaserArenaEngine {
     remainingShield = 0,
     shieldBroken = false
   ): void {
+    if (this.phase === 'range' || this.phase === 'operators') return;
     const now = performance.now();
     if (attackerId === this.localPlayerId) {
       this.hitmarkerStreak = now - this.lastHitAt < 480 ? Math.min(6, this.hitmarkerStreak + 1) : 1;
@@ -1450,6 +1583,7 @@ export class LaserArenaEngine {
         vis.hitFlashUntil = now + feedback.enemyFlashMs;
         vis.hitFlashDurationMs = feedback.enemyFlashMs;
         vis.hitFlashLethal = lethal;
+        vis.hitFlinch = lethal ? 1.0 : 0.78;
       }
 
       if (this.phase === 'playing') {
@@ -1482,11 +1616,13 @@ export class LaserArenaEngine {
         vis.hitFlashUntil = now + flashMs;
         vis.hitFlashDurationMs = flashMs;
         vis.hitFlashLethal = lethal;
+        vis.hitFlinch = lethal ? 1.0 : 0.65;
       }
     }
   }
 
   public handlePickupEvent(playerId: string, kind: PickupKind): void {
+    if (this.phase === 'range' || this.phase === 'operators') return;
     if (playerId === this.localPlayerId) {
       soundEngine.playPickup(kind);
       this.hitFovKick = Math.min(2.8, this.hitFovKick + (kind === 'overcharge' ? 1.4 : 0.7));
@@ -1505,6 +1641,7 @@ export class LaserArenaEngine {
   }
 
   public handleExplosionEvent(ev: ExplosionEvent): void {
+    if (this.phase === 'range' || this.phase === 'operators') return;
     const slot = this.shockwaves.find((s) => !s.active) || this.shockwaves[0];
     const now = performance.now();
     slot.active = true;
@@ -1547,6 +1684,7 @@ export class LaserArenaEngine {
     z?: number;
     label?: string;
   }): void {
+    if (this.phase === 'range' || this.phase === 'operators') return;
     const isLocalActor = ev.playerId === this.localPlayerId;
     if (
       ev.kind === 'round_start' ||
@@ -1578,6 +1716,21 @@ export class LaserArenaEngine {
                 : 0x38bdf8;
       const count = ev.kind === 'detonated' || ev.label === 'Thermic Breach' ? 28 : 14;
       this.emitParticles(ev.x, ev.y + 0.4, ev.z, count, burstColor);
+
+      // Dynamic expanding 3D sonar ring wave in world space
+      if (ev.kind === 'sonar_ping') {
+        const slot = this.shockwaves.find((s) => !s.active) || this.shockwaves[0];
+        slot.active = true;
+        slot.startedAt = performance.now();
+        slot.durationMs = 750;
+        slot.maxRadius = 15;
+        slot.sphere.visible = false;
+        slot.ring.position.set(ev.x, Math.max(0.08, ev.y + 0.14), ev.z);
+        slot.ring.scale.setScalar(0.5);
+        slot.ringMat.color.setHex(0xf59e0b);
+        slot.ringMat.opacity = 0.82;
+        slot.ring.visible = true;
+      }
     }
   }
 
@@ -1607,12 +1760,21 @@ export class LaserArenaEngine {
     if (this.phase === 'range') {
       const spec = WEAPONS[this.currentWeapon];
       const perfNow = performance.now();
+      if (perfNow < this.rangeReloadUntil) return;
       if (perfNow - this.localLastFireAt < spec.fireIntervalMs) return;
+      if (this.rangeEnergy < spec.energyCost) {
+        this.startRangeReload();
+        return;
+      }
+      this.rangeEnergy = Math.max(0, this.rangeEnergy - spec.energyCost);
       this.localLastFireAt = perfNow;
       this.weaponRecoil =
-        this.currentWeapon === 'rail' ? 0.14 : this.currentWeapon === 'scatter' ? 0.11 : 0.055;
-      this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.18 : 0.06));
+        this.currentWeapon === 'rail' ? 0.145 : this.currentWeapon === 'scatter' ? 0.115 : 0.058;
+      this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.18 : 0.065));
       this.fireLocalRangeShot();
+      if (this.rangeEnergy < spec.energyCost) {
+        this.startRangeReload();
+      }
       return;
     }
 
@@ -1651,7 +1813,7 @@ export class LaserArenaEngine {
     const [ox, oy, oz] = this.getPeekedEyeOrigin(eyeH);
 
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
-    const baseDir = new THREE.Vector3(0, 0, -1).applyEuler(_euler).normalize();
+    const baseDir = _v4.set(0, 0, -1).applyEuler(_euler).normalize();
     const carriageZ = this.firingRange.carriageGroup.position.z;
     const pellets = Math.max(1, spec.pellets);
 
@@ -1762,8 +1924,6 @@ export class LaserArenaEngine {
       });
     }
 
-    soundEngine.playLaser(this.currentWeapon, 1.0);
-
     if (anyHit) {
       this.hitmarkerStreak = now - this.lastHitAt < 480 ? Math.min(6, this.hitmarkerStreak + 1) : 1;
       this.lastHitAt = now;
@@ -1793,6 +1953,7 @@ export class LaserArenaEngine {
         this.rangeDummyHitFlashUntil = now + feedback.enemyFlashMs;
         this.rangeDummyHitFlashMs = feedback.enemyFlashMs;
         this.rangeDummyHitLethal = bestLethal;
+        this.rangeDummyFlinch = bestLethal ? 1.0 : 0.82;
       } else {
         this.firingRange.setHitDots(this.rangeDots);
       }
@@ -1878,33 +2039,56 @@ export class LaserArenaEngine {
         });
       }
 
+      if (this.rangeReloadUntil > 0 && now >= this.rangeReloadUntil) {
+        this.rangeReloadUntil = 0;
+        this.rangeReloadStartAt = 0;
+        this.rangeEnergy = WEAPONS[this.currentWeapon].maxEnergy;
+        this.pushHudFrame();
+      }
+
       if (this.rangeTargetMode === 'dummy') {
         if (this.rangeDummyResetAt > 0 && now >= this.rangeDummyResetAt) {
           this.rangeDummyResetAt = 0;
+          this.rangeDummySpawnAt = now;
           this.rangeDummyHp = this.rangeDummyMaxHp;
           this.rangeDummyShield = this.rangeDummyMaxShield;
+          this.rangeDummyFlinch = 0;
           this.pushRangeStats();
         }
+        this.rangeDummyFlinch = THREE.MathUtils.damp(this.rangeDummyFlinch, 0, 12, dt);
         const dummyDead = this.rangeDummyResetAt > 0;
         const dummyRig = this.firingRange.dummyRig;
-        if (dummyDead) {
-          const koElapsed = Math.max(0, 0.9 - (this.rangeDummyResetAt - now) / 1000);
-          const koPose = computeCombatantPose({
-            stridePhase: 0,
-            horizontalSpeed: 0,
-            verticalVelocity: 0,
-            spawnElapsedSec: 1,
-            koElapsedSec: koElapsed,
-            isDead: true,
-          });
-          dummyRig.root.visible = koPose.visible;
-          dummyRig.root.rotation.x = koPose.koPitch;
-          dummyRig.root.rotation.z = koPose.koRoll;
-          dummyRig.root.scale.set(koPose.scaleX, koPose.scaleY, koPose.scaleZ);
-        } else {
-          dummyRig.root.visible = true;
-          dummyRig.root.rotation.set(0, 0, 0);
-          dummyRig.root.scale.setScalar(1);
+        const koElapsed = dummyDead ? Math.max(0, 0.9 - (this.rangeDummyResetAt - now) / 1000) : 0;
+        const dummyPose = computeCombatantPose({
+          stridePhase: 0,
+          horizontalSpeed: 0,
+          verticalVelocity: 0,
+          spawnElapsedSec: (now - this.rangeDummySpawnAt) / 1000,
+          koElapsedSec: koElapsed,
+          isDead: dummyDead,
+          timeSec: now * 0.001,
+          hitFlinch: this.rangeDummyFlinch,
+        });
+        dummyRig.root.visible = dummyPose.visible;
+        dummyRig.root.rotation.set(0, Math.PI, 0);
+        if (dummyPose.visible) {
+          dummyRig.root.scale.set(dummyPose.scaleX, dummyPose.scaleY, dummyPose.scaleZ);
+          dummyRig.bodyPivot.rotation.set(
+            dummyDead ? dummyPose.koPitch : dummyPose.bodyPitch,
+            0,
+            dummyDead ? dummyPose.koRoll : 0
+          );
+          dummyRig.bodyPivot.position.y = dummyDead
+            ? dummyPose.koDropY + dummyPose.bobY
+            : dummyPose.bodyOffsetY + dummyPose.bobY;
+          dummyRig.legL.rotation.x = dummyPose.legLRotX;
+          dummyRig.legR.rotation.x = dummyPose.legRRotX;
+          dummyRig.shinL.rotation.x = -dummyPose.kneeLRotX;
+          dummyRig.shinR.rotation.x = -dummyPose.kneeRRotX;
+          dummyRig.torso.rotation.set(dummyPose.torsoLean, dummyPose.torsoTwist, dummyPose.torsoRoll);
+          dummyRig.head.rotation.set(dummyPose.headPitch, dummyPose.headYaw, 0);
+          dummyRig.armL.rotation.x = dummyPose.armLRotX;
+          dummyRig.armR.rotation.x = dummyPose.armRRotX;
         }
         const flashRem = this.rangeDummyHitFlashUntil - now;
         const flashPct = flashRem > 0 ? Math.max(0, Math.min(1, flashRem / this.rangeDummyHitFlashMs)) : 0;
@@ -1971,6 +2155,16 @@ export class LaserArenaEngine {
       }
 
       for (const g of this.gadgetMeshes.values()) {
+        // Elastic pop-in bounce on freshly deployed gadget
+        const ageSec = (now - g.spawnAt) / 1000;
+        if (ageSec < 0.34) {
+          const t = Math.max(0, Math.min(1, ageSec / 0.34));
+          const easeOut = 1 - Math.pow(1 - t, 3);
+          const bounce = easeOut + Math.sin(t * Math.PI) * 0.18;
+          g.group.scale.setScalar(Math.max(0.05, bounce));
+        } else if (g.group.scale.x !== 1) {
+          g.group.scale.setScalar(1);
+        }
         const pulseNode = g.group.userData.pulseNode as THREE.Object3D | undefined;
         if (pulseNode) pulseNode.rotation.y += dt * 2.2;
         const smokeCore = g.group.userData.smokeCore as THREE.Object3D | undefined;
@@ -1981,9 +2175,10 @@ export class LaserArenaEngine {
         }
       }
 
-      // Update remote combatants with O(1) snapshot Map lookup & crouch/prone rig transforms
+      // Update remote combatants with smooth velocity/stance damping & full limb articulation
       const interp = 1 - Math.exp(-16 * dt);
       const nowEpoch = Date.now();
+      const timeSec = now * 0.001;
       const localMe = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
       const localTeam = localMe?.team;
 
@@ -2002,13 +2197,21 @@ export class LaserArenaEngine {
             isDead: true,
           });
           vis.rig.root.visible = koPose.visible;
+          vis.rig.muzzleFlash.visible = false;
           if (koPose.visible) {
-            vis.rig.bodyPivot.rotation.x = 0;
-            vis.rig.bodyPivot.position.y = 0;
-            vis.rig.root.position.y = vis.currY + koPose.bobY;
-            vis.rig.root.rotation.x = koPose.koPitch;
-            vis.rig.root.rotation.z = koPose.koRoll;
+            // Keep root yaw flat on floor so shadow disc never tips; topple bodyPivot!
+            vis.rig.root.position.set(vis.currX, vis.currY, vis.currZ);
+            vis.rig.root.rotation.set(0, vis.currYaw, 0);
             vis.rig.root.scale.set(koPose.scaleX, koPose.scaleY, koPose.scaleZ);
+            vis.rig.bodyPivot.position.y = koPose.koDropY + koPose.bobY;
+            vis.rig.bodyPivot.rotation.set(koPose.koPitch, 0, koPose.koRoll);
+            vis.rig.legL.rotation.x = koPose.legLRotX;
+            vis.rig.legR.rotation.x = koPose.legRRotX;
+            vis.rig.shinL.rotation.x = -koPose.kneeLRotX;
+            vis.rig.shinR.rotation.x = -koPose.kneeRRotX;
+            vis.rig.armL.rotation.x = koPose.armLRotX;
+            vis.rig.armR.rotation.x = koPose.armRRotX;
+            vis.rig.head.rotation.set(koPose.headPitch, koPose.headYaw, 0);
           }
           continue;
         }
@@ -2016,6 +2219,8 @@ export class LaserArenaEngine {
         const dx = vis.targetX - vis.currX;
         const dy = vis.targetY - vis.currY;
         const dz = vis.targetZ - vis.currZ;
+        const prevX = vis.currX;
+        const prevZ = vis.currZ;
         vis.currX += dx * interp;
         vis.currY += dy * interp;
         vis.currZ += dz * interp;
@@ -2026,22 +2231,47 @@ export class LaserArenaEngine {
         while (dyaw < -Math.PI) dyaw += Math.PI * 2;
         vis.currYaw += dyaw * interp;
 
-        const stepDist = Math.hypot(dx, dz);
-        const horizSpeed = dt > 0.0001 ? (stepDist * interp) / dt : 0;
+        const movedDist = Math.hypot(vis.currX - prevX, vis.currZ - prevZ);
+        const snapSpeed = snapPlayer ? Math.hypot(snapPlayer.vx, snapPlayer.vz) : 0;
+        const rawSpeed = dt > 0.0001 ? Math.max(snapSpeed, movedDist / dt) : snapSpeed;
+        vis.smoothSpeed = THREE.MathUtils.damp(vis.smoothSpeed, Math.min(10, rawSpeed), 12, dt);
+
+        // Compute right-axis strafe velocity for athletic torso banking
+        const rightX = Math.cos(vis.currYaw);
+        const rightZ = -Math.sin(vis.currYaw);
+        const rawStrafe = snapPlayer ? snapPlayer.vx * rightX + snapPlayer.vz * rightZ : 0;
+        vis.smoothStrafe = THREE.MathUtils.damp(vis.smoothStrafe, rawStrafe, 10, dt);
+
+        // Smooth stance & lean transitions (no abrupt snapping!)
+        vis.smoothCrouch = THREE.MathUtils.damp(vis.smoothCrouch, snapPlayer?.crouching ? 1 : 0, 14, dt);
+        vis.smoothProne = THREE.MathUtils.damp(vis.smoothProne, snapPlayer?.prone ? 1 : 0, 12, dt);
+        vis.smoothLean = THREE.MathUtils.damp(vis.smoothLean, snapPlayer?.lean ?? 0, 14, dt);
+        vis.recoilKick = THREE.MathUtils.damp(vis.recoilKick, 0, 16, dt);
+        vis.hitFlinch = THREE.MathUtils.damp(vis.hitFlinch, 0, 13, dt);
+        vis.muzzleFlashAlpha = Math.max(0, vis.muzzleFlashAlpha - dt * 16);
+
         const vertVel = dt > 0.0001 ? (vis.currY - vis.prevY) / dt : 0;
         vis.prevY = vis.currY;
-        vis.stridePhase += stepDist * 4.2;
+        vis.stridePhase += vis.smoothSpeed * dt * 2.55;
 
         const pose = computeCombatantPose({
           stridePhase: vis.stridePhase,
-          horizontalSpeed: horizSpeed,
+          horizontalSpeed: vis.smoothSpeed,
           verticalVelocity: vertVel,
           spawnElapsedSec: (now - vis.spawnStartAt) / 1000,
           koElapsedSec: 0,
           isDead: false,
-          lean: snapPlayer?.lean ?? 0,
+          lean: vis.smoothLean,
           crouching: snapPlayer?.crouching ?? false,
           prone: snapPlayer?.prone ?? false,
+          crouchBlend: vis.smoothCrouch,
+          proneBlend: vis.smoothProne,
+          timeSec,
+          strafeVel: vis.smoothStrafe,
+          aimPitch: snapPlayer?.pitch ?? 0,
+          recoilKick: vis.recoilKick,
+          hitFlinch: vis.hitFlinch,
+          rappelling: Boolean(snapPlayer?.rappelling),
         });
 
         const distToMe = Math.hypot(vis.currX - this.px, vis.currZ - this.pz);
@@ -2052,18 +2282,34 @@ export class LaserArenaEngine {
           distToMe > 5.0;
 
         vis.rig.root.visible = !hiddenByCloak;
-        vis.rig.root.position.set(vis.currX, vis.currY + pose.bobY, vis.currZ);
+        vis.rig.root.position.set(vis.currX, vis.currY, vis.currZ);
         vis.rig.root.rotation.set(0, vis.currYaw, 0);
         vis.rig.root.scale.set(pose.scaleX, pose.scaleY, pose.scaleZ);
-        vis.rig.bodyPivot.rotation.x = pose.bodyPitch;
-        vis.rig.bodyPivot.position.y = pose.bodyOffsetY;
 
-        vis.rig.legL.rotation.x = pose.legSwing;
-        vis.rig.legR.rotation.x = -pose.legSwing;
+        vis.rig.bodyPivot.rotation.set(pose.bodyPitch, 0, 0);
+        vis.rig.bodyPivot.position.y = pose.bodyOffsetY + pose.bobY + pose.pelvisDropY;
+
+        // Articulated hip + knee + waist + head + dual-arm + weapon recoil kinematics
+        vis.rig.legL.rotation.x = pose.legLRotX;
+        vis.rig.legR.rotation.x = pose.legRRotX;
+        vis.rig.shinL.rotation.x = -pose.kneeLRotX;
+        vis.rig.shinR.rotation.x = -pose.kneeRRotX;
         vis.rig.torso.position.x = pose.torsoOffsetX;
-        vis.rig.torso.rotation.y = pose.torsoTwist;
-        vis.rig.torso.rotation.x = pose.torsoLean;
-        vis.rig.torso.rotation.z = pose.torsoRoll;
+        vis.rig.torso.rotation.set(pose.torsoLean, pose.torsoTwist, pose.torsoRoll);
+        vis.rig.head.rotation.set(pose.headPitch, pose.headYaw, 0);
+        vis.rig.armL.rotation.x = pose.armLRotX;
+        vis.rig.armR.rotation.x = pose.armRRotX;
+        vis.rig.weaponGroup.position.z = -0.32 + pose.weaponRecoilZ;
+
+        // Remote muzzle flash burst
+        if (vis.muzzleFlashAlpha > 0.04) {
+          vis.rig.muzzleFlash.visible = true;
+          vis.rig.muzzleFlashMat.opacity = vis.muzzleFlashAlpha * 0.95;
+          vis.rig.muzzleFlash.scale.setScalar(0.7 + vis.muzzleFlashAlpha * 0.7);
+        } else {
+          vis.rig.muzzleFlash.visible = false;
+        }
+
         if (vis.rig.sonarBeacon.visible) {
           vis.rig.sonarBeacon.rotation.y += dt * 3.5;
         }
@@ -2099,7 +2345,7 @@ export class LaserArenaEngine {
       }
     }
 
-    // Animate 3D Explosion Shockwaves (shared across combat + range preview)
+    // Animate 3D Explosion & Sonar Shockwaves (shared across combat + range preview)
     for (const sw of this.shockwaves) {
       if (!sw.active) continue;
       const t = (now - sw.startedAt) / sw.durationMs;
@@ -2110,9 +2356,11 @@ export class LaserArenaEngine {
       } else {
         const ease = 1 - Math.pow(1 - t, 3);
         const r = 0.4 + ease * sw.maxRadius;
-        sw.sphere.scale.setScalar(r * 0.65);
+        if (sw.sphere.visible) {
+          sw.sphere.scale.setScalar(r * 0.65);
+          sw.sphereMat.opacity = Math.max(0, (1 - t) * 0.72);
+        }
         sw.ring.scale.setScalar(r);
-        sw.sphereMat.opacity = Math.max(0, (1 - t) * 0.72);
         sw.ringMat.opacity = Math.max(0, (1 - t) * 0.92);
       }
     }
@@ -2120,13 +2368,13 @@ export class LaserArenaEngine {
     // Update Local Player Physics & Camera
     if (this.phase === 'title' || this.phase === 'lobby') {
       this.titleOrbitAngle += dt * 0.19;
-      const r = 31 + Math.sin(this.titleOrbitAngle * 0.6) * 2.5;
+      const r = 34 + Math.sin(this.titleOrbitAngle * 0.6) * 2.5;
       this.camera.position.set(
         Math.cos(this.titleOrbitAngle) * r,
-        12.5 + Math.sin(this.titleOrbitAngle * 0.8) * 2.0,
+        18.2 + Math.sin(this.titleOrbitAngle * 0.8) * 1.8,
         Math.sin(this.titleOrbitAngle) * r
       );
-      this.camera.lookAt(Math.sin(this.titleOrbitAngle * 0.5) * 1.5, 3.2, 0);
+      this.camera.lookAt(Math.sin(this.titleOrbitAngle * 0.5) * 1.5, 4.2, 0);
       if (this.blaster) this.blaster.root.visible = false;
     } else if (this.phase === 'operators') {
       this.camera.position.set(0.3, 1.72, 1.85);
@@ -2195,8 +2443,10 @@ export class LaserArenaEngine {
     this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - dt * 2.9);
     this.trauma = Math.max(0, this.trauma - dt * 2.5);
     this.hitFovKick = THREE.MathUtils.damp(this.hitFovKick, 0, 12, dt);
-    this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 18, dt);
-    this.weaponSwapProgress = Math.min(1, this.weaponSwapProgress + dt * 4.5);
+    this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 17, dt);
+    this.weaponSwapProgress = Math.min(1, this.weaponSwapProgress + dt * 4.2);
+    this.blasterMuzzleFlash = Math.max(0, this.blasterMuzzleFlash - dt * 18);
+    this.gadgetKick = Math.max(0, this.gadgetKick - dt * 3.8);
     this.lookSwayX = THREE.MathUtils.damp(this.lookSwayX, 0, 14, dt);
     this.lookSwayY = THREE.MathUtils.damp(this.lookSwayY, 0, 14, dt);
     this.landingDip = THREE.MathUtils.damp(this.landingDip, 0, 12, dt);
@@ -2210,7 +2460,7 @@ export class LaserArenaEngine {
       this.trauma > 0.02 ||
       this.damageFlashAlpha > 0.02 ||
       Math.abs(this.leanAmount - this.targetLean) > 0.01;
-    const hudInterval = feedbackActive ? 28 : 66;
+    const hudInterval = feedbackActive ? 33 : 80;
     if ((this.phase === 'playing' || this.phase === 'range') && now - this.lastHudPushAt >= hudInterval) {
       this.lastHudPushAt = now;
       this.pushHudFrame();
@@ -2526,19 +2776,44 @@ export class LaserArenaEngine {
 
     if (this.blaster) {
       this.blaster.root.visible = !isDead && (this.phase === 'playing' || this.phase === 'range');
+      const spec = WEAPONS[this.currentWeapon];
       const isReloading = isRange
-        ? this.reloadAnim > 0.05
+        ? now < this.rangeReloadUntil
         : Boolean(me && me.reloadingUntil > nowEpoch);
-      this.reloadAnim = THREE.MathUtils.damp(
-        this.reloadAnim,
-        isRange ? 0 : isReloading ? 1 : 0,
-        isRange ? 6 : 14,
+      let reloadPhase = 0;
+      if (isReloading) {
+        if (isRange) {
+          const total = Math.max(200, this.rangeReloadUntil - this.rangeReloadStartAt);
+          reloadPhase = Math.max(0.01, Math.min(1, (now - this.rangeReloadStartAt) / total));
+        } else if (me) {
+          const rem = Math.max(0, me.reloadingUntil - nowEpoch);
+          reloadPhase = Math.max(0.01, Math.min(1, 1 - rem / Math.max(200, spec.reloadMs)));
+        }
+      }
+      this.reloadAnim = THREE.MathUtils.damp(this.reloadAnim, isReloading ? 1 : 0, 14, stepDt);
+
+      const horizSpeed = Math.hypot(this.vx, this.vz);
+      const isSprintingNow =
+        !isDead &&
+        !this.crouching &&
+        !this.prone &&
+        !this.rappelling &&
+        horizSpeed > BASE_MOVE_SPEED * 1.12 &&
+        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
+      this.sprintBlend = THREE.MathUtils.damp(this.sprintBlend, isSprintingNow ? 1 : 0, 11, stepDt);
+      this.rappelBlend = THREE.MathUtils.damp(this.rappelBlend, this.rappelling ? 1 : 0, 10, stepDt);
+      this.moveSpeedBlend = THREE.MathUtils.damp(
+        this.moveSpeedBlend,
+        this.grounded ? Math.min(1, horizSpeed / BASE_MOVE_SPEED) : 0,
+        12,
         stepDt
       );
+
       const vm = computeViewmodelTransform({
         walkDist: this.localWalkDist,
         recoil: this.weaponRecoil,
         reloadProgress: this.reloadAnim,
+        reloadPhase,
         swapProgress: this.weaponSwapProgress,
         lookSwayX: this.lookSwayX,
         lookSwayY: this.lookSwayY,
@@ -2546,11 +2821,33 @@ export class LaserArenaEngine {
         lean: isDead ? 0 : this.leanAmount,
         crouching: this.crouching,
         prone: this.prone,
+        timeSec: now * 0.001,
+        sprintFactor: this.sprintBlend,
+        moveSpeedFactor: this.moveSpeedBlend,
+        gadgetKick: this.gadgetKick,
+        rappelFactor: this.rappelBlend,
+        weapon: this.currentWeapon,
       });
+
       this.blaster.root.position.set(vm.x, vm.y, vm.z);
       this.blaster.root.rotation.set(vm.rotX, vm.rotY, vm.rotZ);
+      this.blaster.boltSlide.position.z = vm.boltOffsetZ;
+      this.blaster.magazineCore.position.y = -0.075 + vm.magOffsetY;
+      this.blaster.magazineCore.rotation.x = vm.magRotX;
+      this.blaster.ventMat.emissiveIntensity = 0.35 + vm.ventGlow * 2.2;
       for (const m of this.blaster.coreMaterials) {
         m.emissiveIntensity = vm.coreIntensity;
+      }
+
+      if (this.blasterMuzzleFlash > 0.04) {
+        this.blaster.muzzleFlash.visible = true;
+        this.blaster.muzzleFlashMat.opacity = this.blasterMuzzleFlash;
+        const flashScale =
+          (this.currentWeapon === 'rail' ? 1.45 : this.currentWeapon === 'scatter' ? 1.25 : 0.9) *
+          (0.65 + this.blasterMuzzleFlash * 0.65);
+        this.blaster.muzzleFlash.scale.setScalar(flashScale);
+      } else {
+        this.blaster.muzzleFlash.visible = false;
       }
     }
   }
@@ -2621,9 +2918,9 @@ export class LaserArenaEngine {
       maxHp: isRange ? opSpec.maxHp : me?.maxHp ?? 100,
       shield: isRange ? opSpec.baseShield : me?.shield ?? 50,
       maxShield: isRange ? opSpec.baseShield : me?.maxShield ?? 50,
-      energy: isRange ? spec.maxEnergy : me?.energy ?? spec.maxEnergy,
+      energy: isRange ? this.rangeEnergy : me?.energy ?? spec.maxEnergy,
       maxEnergy: spec.maxEnergy,
-      reloading: isRange ? false : me ? me.reloadingUntil > nowEpoch : false,
+      reloading: isRange ? performance.now() < this.rangeReloadUntil : me ? me.reloadingUntil > nowEpoch : false,
       overcharged: isRange ? false : me ? me.overchargeUntil > nowEpoch : false,
       weapon: this.currentWeapon,
       hitmarkerAlpha: this.hitmarkerAlpha,
@@ -2683,6 +2980,26 @@ export class LaserArenaEngine {
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
     this.unbindEvents();
+    if (this.blaster) {
+      this.camera.remove(this.blaster.root);
+      disposeObject3D(this.blaster.root);
+      this.blaster = null;
+    }
+    for (const vis of this.remoteVisuals.values()) {
+      this.scene.remove(vis.rig.root);
+      disposeObject3D(vis.rig.root);
+    }
+    this.remoteVisuals.clear();
+    for (const g of this.gadgetMeshes.values()) {
+      this.scene.remove(g.group);
+      disposeObject3D(g.group);
+    }
+    this.gadgetMeshes.clear();
+    for (const pk of this.pickupMeshes.values()) {
+      this.scene.remove(pk);
+      disposeObject3D(pk);
+    }
+    this.pickupMeshes.clear();
     this.firingRange.dispose();
     this.tacticalWorld.dispose();
     this.arenaBuild.dispose();

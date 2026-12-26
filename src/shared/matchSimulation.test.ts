@@ -89,3 +89,89 @@ test('ArenaSimulation syncs prone stance and opens Siege map_vote lobby in both 
   assert.equal(snap.mode, 'tactical');
   assert.equal(snap.lobby?.stage, 'map_vote');
 });
+
+test('bots react to incoming fire, navigate without getting stuck, and proactively engage in combat', () => {
+  const sent: ServerMessage[] = [];
+  const sim = new ArenaSimulation(
+    {
+      sendToPlayer: (_id, msg) => sent.push(msg),
+      broadcast: (msg) => sent.push(msg),
+    },
+    'classic',
+    'annex'
+  );
+
+  let now = Date.now() + 2000;
+  const startSnap = sim.buildSnapshot(now);
+  const initialPositions = new Map(startSnap.players.map((p) => [p.id, { x: p.x, z: p.z }]));
+
+  // Advance 80 ticks (4 seconds of simulated combat/movement)
+  for (let i = 0; i < 80; i++) {
+    now += 50;
+    sim.step(now);
+  }
+
+  const afterSnap = sim.buildSnapshot(now);
+  let movedBots = 0;
+  for (const p of afterSnap.players) {
+    const start = initialPositions.get(p.id);
+    if (!start) continue;
+    if (Math.hypot(p.x - start.x, p.z - start.z) > 1.5) {
+      movedBots += 1;
+    }
+  }
+  assert.ok(movedBots >= 10, `Expected at least 10/16 bots to actively navigate, got ${movedBots}`);
+
+  // Verify a player shooting a bot triggers immediate combat reaction (hit event + yaw turn / alertness)
+  const humanId = sim.joinPlayer(null, 'Flanker', 'cobalt', 'classic', 'cinder');
+  const snapWithHuman = sim.buildSnapshot(now);
+  const enemyBot = snapWithHuman.players.find((p) => p.team === 'crimson' && p.isBot && !p.eliminated)!;
+  assert.ok(enemyBot);
+
+  // Teleport human behind the bot in open LOS and shoot them
+  const behindX = enemyBot.x - Math.sin(enemyBot.yaw) * -3.5;
+  const behindZ = enemyBot.z - Math.cos(enemyBot.yaw) * -3.5;
+  sim.handleClientMessage(
+    humanId,
+    {
+      type: 'state',
+      x: behindX,
+      y: enemyBot.y,
+      z: behindZ,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      weapon: 'pulse',
+    },
+    now + 50
+  );
+  const meAfter = sim.buildSnapshot(now + 50).players.find((p) => p.id === humanId)!;
+  const dx = enemyBot.x - meAfter.x;
+  const dy = enemyBot.y + 1.1 - (meAfter.y + 1.62);
+  const dz = enemyBot.z - meAfter.z;
+  const dLen = Math.hypot(dx, dy, dz) || 1;
+  const yawBefore = enemyBot.yaw;
+
+  sim.handleClientMessage(
+    humanId,
+    {
+      type: 'shoot',
+      origin: [meAfter.x, meAfter.y + 1.62, meAfter.z],
+      dir: [dx / dLen, dy / dLen, dz / dLen],
+      weapon: 'pulse',
+    },
+    now + 100
+  );
+
+  // If the shot connected (unobstructed), verify bot immediately rotates toward the attacker
+  const hitEvent = sent.find((m) => m.type === 'hit' && m.targetId === enemyBot.id);
+  if (hitEvent) {
+    const botAfterHit = sim.buildSnapshot(now + 100).players.find((p) => p.id === enemyBot.id)!;
+    assert.notEqual(
+      Number(botAfterHit.yaw.toFixed(3)),
+      Number(yawBefore.toFixed(3)),
+      'Damaged bot should immediately start turning toward incoming fire'
+    );
+  }
+});

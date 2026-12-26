@@ -6,6 +6,7 @@ import {
   computeLeaningHitboxCenter,
   computeSpawnOffsetForIndex,
   findObjectiveSiteAt,
+  findOpenSteeringDirection,
   getEyeHeightForStance,
   getHitboxHeightForStance,
   getMapNavStep,
@@ -100,8 +101,11 @@ const BOT_NAMES_CRIMSON = [
   'Apex-08',
 ];
 
+type BotTacticalRole = 'entry' | 'flanker' | 'support' | 'anchor' | 'roamer';
+
 interface BotBrain {
   archetype: BotArchetype;
+  role: BotTacticalRole;
   strafeDir: number;
   nextDecisionAt: number;
   goalX: number;
@@ -128,6 +132,38 @@ interface BotBrain {
   nextGadgetAt: number;
   nextBreachAt: number;
   channelingObjective: boolean;
+  // Combat memory, cover-seeking & angle-holding
+  lastKnownEnemyX: number;
+  lastKnownEnemyY: number;
+  lastKnownEnemyZ: number;
+  lastSeenAt: number;
+  alertUntil: number;
+  threatId: string | null;
+  retreatUntil: number;
+  coverDirX: number;
+  coverDirZ: number;
+  holdYaw: number;
+  burstRemaining: number;
+  burstPauseUntil: number;
+}
+
+function assignBotRole(isAttacker: boolean, rank: number, archetype: BotArchetype): BotTacticalRole {
+  if (isAttacker) {
+    if (archetype === 'bastion') return 'support';
+    if (rank % 3 === 1) return 'flanker';
+    if (rank % 3 === 2) return 'support';
+    return 'entry';
+  }
+  if (archetype === 'striker' && rank % 2 === 1) return 'roamer';
+  return rank % 3 === 2 ? 'roamer' : 'anchor';
+}
+
+function turnTowardYaw(current: number, target: number, maxStep: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  if (Math.abs(diff) <= maxStep) return target;
+  return current + Math.sign(diff) * maxStep;
 }
 
 interface InternalPlayer extends PlayerState {
@@ -851,8 +887,9 @@ export class ArenaSimulation {
         this.applyOperatorStats(player, nextOp);
         if (player.bot) {
           player.bot.archetype = player.archetype;
-          player.bot.nextGadgetAt = now + (isAttacker ? TACTICAL_PREP_MS + 2000 : 1400) + botRank * 500;
-          player.bot.nextBreachAt = now + TACTICAL_PREP_MS + 2500 + botRank * 700;
+          player.bot.role = assignBotRole(isAttacker, botRank, player.archetype);
+          player.bot.nextGadgetAt = now + (isAttacker ? TACTICAL_PREP_MS + 1800 : 1200) + botRank * 450;
+          player.bot.nextBreachAt = now + TACTICAL_PREP_MS + 2200 + botRank * 650;
           player.bot.channelingObjective = false;
           player.bot.nextDecisionAt = 0;
           player.bot.repathAt = 0;
@@ -862,6 +899,12 @@ export class ArenaSimulation {
           player.bot.stuckTicks = 0;
           player.bot.escapeUntil = 0;
           player.bot.spottedTargetId = null;
+          player.bot.lastSeenAt = 0;
+          player.bot.alertUntil = 0;
+          player.bot.threatId = null;
+          player.bot.retreatUntil = 0;
+          player.bot.burstRemaining = 0;
+          player.bot.burstPauseUntil = 0;
         }
       } else if (player.pendingOperatorId) {
         this.applyOperatorStats(player, player.pendingOperatorId);
@@ -2089,6 +2132,7 @@ export class ArenaSimulation {
             spawnIndex: spawnIdx,
             bot: {
               archetype: spec.archetype,
+              role: assignBotRole(isAttacker, i, spec.archetype),
               strafeDir: i % 2 === 0 ? 1 : -1,
               nextDecisionAt: 0,
               goalX: 0,
@@ -2112,9 +2156,21 @@ export class ArenaSimulation {
               pendingTargetId: null,
               spottedTargetId: null,
               aimReadyAt: 0,
-              nextGadgetAt: Date.now() + 2600 + i * 600,
-              nextBreachAt: Date.now() + 3400 + i * 700,
+              nextGadgetAt: Date.now() + 2200 + i * 500,
+              nextBreachAt: Date.now() + 3000 + i * 650,
               channelingObjective: false,
+              lastKnownEnemyX: 0,
+              lastKnownEnemyY: 0,
+              lastKnownEnemyZ: 0,
+              lastSeenAt: 0,
+              alertUntil: 0,
+              threatId: null,
+              retreatUntil: 0,
+              coverDirX: 0,
+              coverDirZ: 0,
+              holdYaw: 0,
+              burstRemaining: 0,
+              burstPauseUntil: 0,
             },
           };
           this.respawnPlayer(bot, spawnIdx);
@@ -2193,6 +2249,13 @@ export class ArenaSimulation {
       player.bot.cachedClosestId = null;
       player.bot.cachedVisibleId = null;
       player.bot.escapeUntil = 0;
+      player.bot.lastSeenAt = 0;
+      player.bot.alertUntil = 0;
+      player.bot.threatId = null;
+      player.bot.retreatUntil = 0;
+      player.bot.holdYaw = sp.yaw;
+      player.bot.burstRemaining = 0;
+      player.bot.burstPauseUntil = 0;
     }
   }
 
@@ -2259,6 +2322,23 @@ export class ArenaSimulation {
     const baseDz = dir[2] / len;
 
     const allowPvpDamage = this.mode === 'classic' || this.roundPhase === 'action';
+
+    // Acoustic gunfire awareness: nearby enemy bots hear unsuppressed shots and turn/prepare to engage
+    if (allowPvpDamage) {
+      for (const listener of this.players.values()) {
+        if (!listener.isBot || !listener.bot || listener.team === shooter.team) continue;
+        if (listener.eliminated || listener.deadUntil > now) continue;
+        const heardDist = Math.hypot(shooter.x - listener.x, shooter.z - listener.z);
+        if (heardDist <= 19 && Math.abs(shooter.y - listener.y) <= 4.5 && !listener.bot.cachedVisibleId) {
+          listener.bot.lastKnownEnemyX = shooter.x + (Math.random() - 0.5) * 1.4;
+          listener.bot.lastKnownEnemyY = shooter.y;
+          listener.bot.lastKnownEnemyZ = shooter.z + (Math.random() - 0.5) * 1.4;
+          listener.bot.alertUntil = Math.max(listener.bot.alertUntil, now + 2600);
+          listener.bot.threatId = shooter.id;
+          listener.bot.nextScanAt = Math.min(listener.bot.nextScanAt, now + 80);
+        }
+      }
+    }
 
     for (let p = 0; p < spec.pellets; p++) {
       const spreadX = (Math.random() - 0.5) * 2 * spec.spreadRad;
@@ -2515,6 +2595,64 @@ export class ArenaSimulation {
       }
     } else if (attacker && attacker.id !== target.id) {
       attacker.score += 15;
+
+      // Instant tactical hit reaction for bots: spin toward threat, remember position, seek cover if cracked!
+      if (target.isBot && target.bot) {
+        const brain = target.bot;
+        const map = this.getMap();
+        const toAttX = attacker.x - target.x;
+        const toAttZ = attacker.z - target.z;
+        const attDist = Math.hypot(toAttX, toAttZ) || 1;
+        const jitter = Math.min(1.2, attDist * 0.035);
+        brain.lastKnownEnemyX = attacker.x + (Math.random() - 0.5) * jitter;
+        brain.lastKnownEnemyY = attacker.y;
+        brain.lastKnownEnemyZ = attacker.z + (Math.random() - 0.5) * jitter;
+        brain.lastSeenAt = now;
+        brain.alertUntil = now + 4800;
+        brain.threatId = attacker.id;
+        brain.nextScanAt = now; // scan immediately on next tick
+        brain.aimReadyAt = Math.min(brain.aimReadyAt || now + 180, now + 180);
+        brain.channelingObjective = false;
+
+        // Immediately turn part-way toward incoming fire so bots never ignore getting shot in the back
+        const threatYaw = Math.atan2(-toAttX, -toAttZ);
+        target.yaw = turnTowardYaw(target.yaw, threatYaw, 1.35);
+
+        const shieldCracked = preShield > 0 && target.shield === 0;
+        const lowHealth = target.hp < target.maxHp * 0.52;
+        if ((shieldCracked || lowHealth) && now >= brain.retreatUntil) {
+          // Pick lateral cover direction that has solid wall clearance or breaks LOS quickly
+          const perpX = -toAttZ / attDist;
+          const perpZ = toAttX / attDist;
+          const clearRight = raycastArenaWalls(
+            target.x,
+            target.y + 0.9,
+            target.z,
+            perpX,
+            0,
+            perpZ,
+            4.0,
+            map.boxes,
+            this.brokenIds
+          );
+          const clearLeft = raycastArenaWalls(
+            target.x,
+            target.y + 0.9,
+            target.z,
+            -perpX,
+            0,
+            -perpZ,
+            4.0,
+            map.boxes,
+            this.brokenIds
+          );
+          const side = clearRight >= clearLeft ? 1 : -1;
+          brain.coverDirX = perpX * side * 0.85 - (toAttX / attDist) * 0.35;
+          brain.coverDirZ = perpZ * side * 0.85 - (toAttZ / attDist) * 0.35;
+          brain.retreatUntil = now + (lowHealth ? 1250 : 850);
+          brain.strafeDir = side;
+        }
+      }
     }
   }
 
@@ -2547,91 +2685,212 @@ export class ArenaSimulation {
     return true;
   }
 
-  private updateBot(botPlayer: InternalPlayer, brain: BotBrain, dt: number, now: number): void {
-    const map = this.getMap();
-
-    if (this.mode === 'tactical') {
-      const isAttacker = botPlayer.team === this.attackingTeam;
-
-      if (
-        botPlayer.gadgetCharges > 0 &&
-        now >= botPlayer.gadgetCooldownUntil &&
-        now >= brain.nextGadgetAt &&
-        botPlayer.jammedUntil <= now
-      ) {
-        const shouldDeploy =
-          (this.roundPhase === 'prep' && !isAttacker) ||
-          (this.roundPhase === 'action' && Math.random() < 0.28);
-        if (shouldDeploy) {
-          const fwd = yawToForward(botPlayer.yaw);
-          this.handleGadget(
-            botPlayer,
-            [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [fwd.x, -0.05, fwd.z],
-            now
-          );
-          brain.nextGadgetAt = now + 8500 + Math.random() * 5000;
-        } else {
-          brain.nextGadgetAt = now + 2600;
-        }
-      }
-
-      if (this.roundPhase === 'action') {
-        if (!this.plantedSiteId && isAttacker && !this.activeChannel && botPlayer.jammedUntil <= now) {
-          const site = findObjectiveSiteAt(botPlayer.x, botPlayer.y, botPlayer.z, map.objectiveSites);
-          if (site) {
-            let enemyNear = false;
-            for (const o of this.players.values()) {
-              if (
-                o.team !== botPlayer.team &&
-                !o.eliminated &&
-                o.deadUntil <= now &&
-                Math.hypot(o.x - botPlayer.x, o.z - botPlayer.z) < 8.5
-              ) {
-                enemyNear = true;
-                break;
-              }
-            }
-            if (!enemyNear) {
-              brain.channelingObjective = true;
-              botPlayer.crouching = true;
-              botPlayer.prone = false;
-              botPlayer.vx = 0;
-              botPlayer.vz = 0;
-              return;
-            }
-          }
-        } else if (this.plantedSiteId && this.plantPos && !isAttacker) {
-          const distToPlant = Math.hypot(botPlayer.x - this.plantPos[0], botPlayer.z - this.plantPos[2]);
-          if (distToPlant <= 3.2 && !this.activeChannel) {
-            brain.channelingObjective = true;
-            botPlayer.crouching = true;
-            botPlayer.prone = false;
-            botPlayer.vx = 0;
-            botPlayer.vz = 0;
-            return;
-          }
-        }
-
-        if (brain.channelingObjective && this.activeChannel?.playerId === botPlayer.id) {
-          botPlayer.crouching = true;
-          botPlayer.prone = false;
-          botPlayer.vx = 0;
-          botPlayer.vz = 0;
-          return;
-        }
-        brain.channelingObjective = false;
-      }
+  private tryUseBotGadget(
+    botPlayer: InternalPlayer,
+    brain: BotBrain,
+    visibleEnemy: InternalPlayer | null,
+    closestDist: number,
+    isAttacker: boolean,
+    now: number
+  ): void {
+    if (
+      botPlayer.gadgetCharges <= 0 ||
+      now < botPlayer.gadgetCooldownUntil ||
+      now < brain.nextGadgetAt ||
+      botPlayer.jammedUntil > now
+    ) {
+      return;
     }
 
-    // Staggered target scanning (every ~150ms per bot to avoid O(N^2) raycast spikes)
+    const map = this.getMap();
+    const eyeY = botPlayer.y + getEyeHeightForStance(botPlayer.crouching, botPlayer.prone);
+    const origin: [number, number, number] = [botPlayer.x, eyeY, botPlayer.z];
+    const fwd = yawToForward(botPlayer.yaw);
+    const op = botPlayer.operatorId;
+    const isPrep = this.mode === 'tactical' && this.roundPhase === 'prep';
+    const isAction = this.mode === 'classic' || this.roundPhase === 'action';
+
+    // 1. Mender: proactively heal damaged teammates (or self) when hurt
+    if (op === 'mender') {
+      let hurtAlly: InternalPlayer | null = null;
+      let lowestRatio = 0.78;
+      for (const ally of this.players.values()) {
+        if (ally.team !== botPlayer.team || ally.eliminated || ally.deadUntil > now) continue;
+        const ratio = ally.hp / Math.max(1, ally.maxHp);
+        if (ratio >= lowestRatio) continue;
+        if (ally.id === botPlayer.id) {
+          if (ratio < 0.68) {
+            lowestRatio = ratio;
+            hurtAlly = ally;
+          }
+          continue;
+        }
+        const d = Math.hypot(ally.x - botPlayer.x, ally.z - botPlayer.z);
+        if (
+          d < 17 &&
+          hasLineOfSight(
+            botPlayer.x,
+            eyeY,
+            botPlayer.z,
+            ally.x,
+            ally.y + 1.1,
+            ally.z,
+            map.boxes,
+            this.brokenIds
+          )
+        ) {
+          lowestRatio = ratio;
+          hurtAlly = ally;
+        }
+      }
+      if (hurtAlly) {
+        let dir: [number, number, number] = [fwd.x, -0.05, fwd.z];
+        if (hurtAlly.id !== botPlayer.id) {
+          const dx = hurtAlly.x - botPlayer.x;
+          const dy = hurtAlly.y + 1.0 - eyeY;
+          const dz = hurtAlly.z - botPlayer.z;
+          const len = Math.hypot(dx, dy, dz) || 1;
+          dir = [dx / len, dy / len, dz / len];
+          botPlayer.yaw = Math.atan2(-dx, -dz);
+        }
+        this.handleGadget(botPlayer, origin, dir, now);
+        brain.nextGadgetAt = now + 5200;
+      } else {
+        brain.nextGadgetAt = now + 1800;
+      }
+      return;
+    }
+
+    // 2. Plate: drop vest crate early in prep/action near allies or site
+    if (op === 'plate') {
+      const distGoal = Math.hypot(brain.goalX - botPlayer.x, brain.goalZ - botPlayer.z);
+      if (isPrep || distGoal < 9) {
+        this.handleGadget(botPlayer, origin, [fwd.x, -0.1, fwd.z], now);
+        brain.nextGadgetAt = now + 15000;
+      } else {
+        brain.nextGadgetAt = now + 2200;
+      }
+      return;
+    }
+
+    // 3. Defender fortification gadgets (Rampart, Static, Arc, Siphon): deploy near site/chokes in prep or early action
+    if (op === 'rampart' || op === 'static' || op === 'arc' || op === 'siphon') {
+      const nearSite = map.objectiveSites.some(
+        (s) => Math.hypot(botPlayer.x - s.x, botPlayer.z - s.z) < s.radius + 7.5 && Math.abs(botPlayer.y - s.y) < 1.8
+      );
+      if ((isPrep && !isAttacker && nearSite) || (isAction && !visibleEnemy && nearSite)) {
+        const dirYaw = brain.holdYaw || botPlayer.yaw;
+        const f = yawToForward(dirYaw);
+        this.handleGadget(botPlayer, origin, [f.x, -0.06, f.z], now);
+        brain.nextGadgetAt = now + 9500 + Math.random() * 3500;
+      } else {
+        brain.nextGadgetAt = now + 2000;
+      }
+      return;
+    }
+
+    if (!isAction) {
+      brain.nextGadgetAt = now + 1500;
+      return;
+    }
+
+    // 4. Bulwark / Visor: raise frontal ballistic shield specifically when engaging a visible enemy or retreating under fire
+    if (op === 'bulwark' || op === 'visor') {
+      if (botPlayer.shieldActiveUntil <= now && ((visibleEnemy && closestDist < 20) || now < brain.retreatUntil)) {
+        this.handleGadget(botPlayer, origin, [fwd.x, 0, fwd.z], now);
+        brain.nextGadgetAt = now + 9500;
+      } else {
+        brain.nextGadgetAt = now + 1200;
+      }
+      return;
+    }
+
+    // 5. Sonar: sweep when enemies are nearby and out of sight
+    if (op === 'sonar') {
+      if (!visibleEnemy && closestDist < 28) {
+        this.handleGadget(botPlayer, origin, [fwd.x, 0, fwd.z], now);
+        brain.nextGadgetAt = now + 11000;
+      } else {
+        brain.nextGadgetAt = now + 2200;
+      }
+      return;
+    }
+
+    // 6. Veil: smoke cover when retreating under fire, or covering a plant/defuse near site
+    if (op === 'veil') {
+      const nearPlant =
+        this.plantPos !== null && Math.hypot(botPlayer.x - this.plantPos[0], botPlayer.z - this.plantPos[2]) < 7.5;
+      const onSite = findObjectiveSiteAt(botPlayer.x, botPlayer.y, botPlayer.z, map.objectiveSites) !== null;
+      if (now < brain.retreatUntil || nearPlant || (isAttacker && onSite && !this.plantedSiteId)) {
+        this.handleGadget(botPlayer, origin, [fwd.x, -0.05, fwd.z], now);
+        brain.nextGadgetAt = now + 10000;
+      } else {
+        brain.nextGadgetAt = now + 2200;
+      }
+      return;
+    }
+
+    // 7. Wraith: cloak when flanking at mid-range before contact
+    if (op === 'wraith') {
+      if (botPlayer.cloakUntil <= now && !visibleEnemy && closestDist > 6.5 && closestDist < 24) {
+        this.handleGadget(botPlayer, origin, [fwd.x, 0, fwd.z], now);
+        brain.nextGadgetAt = now + 11500;
+      } else {
+        brain.nextGadgetAt = now + 2000;
+      }
+      return;
+    }
+
+    // 8. Cinder / Torrent / Tether: fire at visible enemy or known threat cluster
+    if (op === 'cinder' || op === 'torrent' || op === 'tether') {
+      if (visibleEnemy) {
+        const d = Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z);
+        if (d > 4.2 && d < 20) {
+          const dx = visibleEnemy.x - botPlayer.x;
+          const dy = visibleEnemy.y + 0.9 - eyeY;
+          const dz = visibleEnemy.z - botPlayer.z;
+          const len = Math.hypot(dx, dy, dz) || 1;
+          this.handleGadget(botPlayer, origin, [dx / len, dy / len, dz / len], now);
+          brain.nextGadgetAt = now + 9000 + Math.random() * 3000;
+          return;
+        }
+      }
+      brain.nextGadgetAt = now + 2000;
+    }
+  }
+
+  private computeAnchorHoldYaw(x: number, y: number, z: number, map: MapDefinition): number {
+    // Point toward the nearest reachable nav waypoint 4-15m away (doorways / approaches)
+    let bestYaw = Math.atan2(-x, -z);
+    let bestScore = Infinity;
+    for (const node of map.navNodes) {
+      if (Math.abs(node.y - y) > 1.4) continue;
+      const d = Math.hypot(node.x - x, node.z - z);
+      if (d < 3.5 || d > 18) continue;
+      if (hasLineOfSight(x, y + 1.15, z, node.x, node.y + 1.15, node.z, map.boxes, this.brokenIds)) {
+        if (d < bestScore) {
+          bestScore = d;
+          bestYaw = Math.atan2(-(node.x - x), -(node.z - z));
+        }
+      }
+    }
+    return bestYaw;
+  }
+
+  private updateBot(botPlayer: InternalPlayer, brain: BotBrain, dt: number, now: number): void {
+    const map = this.getMap();
+    const isAttacker = this.mode === 'tactical' ? botPlayer.team === this.attackingTeam : false;
+    const isPrep = this.mode === 'tactical' && this.roundPhase === 'prep';
+    const isAction = this.mode === 'classic' || this.roundPhase === 'action';
+
+    // Staggered target scanning (every ~125ms per bot; immediate when alerted by damage/gunfire)
     let closestEnemy: InternalPlayer | null = null;
     let closestDist = Infinity;
     let visibleEnemy: InternalPlayer | null = null;
 
     if (now >= brain.nextScanAt) {
-      brain.nextScanAt = now + 140 + (botPlayer.spawnIndex % 4) * 25;
-      let visibleDist = Infinity;
+      brain.nextScanAt = now + 120 + (botPlayer.spawnIndex % 4) * 20;
+      let visibleScore = Infinity;
       const botEyeY = botPlayer.y + getEyeHeightForStance(botPlayer.crouching, botPlayer.prone);
 
       for (const other of this.players.values()) {
@@ -2645,7 +2904,6 @@ export class ArenaSimulation {
         if (
           !cloaked &&
           d < 58 &&
-          d < visibleDist &&
           this.hasLineOfSightWithSmoke(
             botPlayer.x,
             botEyeY,
@@ -2655,8 +2913,13 @@ export class ArenaSimulation {
             other.z
           )
         ) {
-          visibleDist = d;
-          visibleEnemy = other;
+          // Prioritize the enemy who just damaged us, or closest low-HP threat
+          const threatBonus = brain.threatId === other.id ? -6 : 0;
+          const score = d + threatBonus;
+          if (score < visibleScore) {
+            visibleScore = score;
+            visibleEnemy = other;
+          }
         }
       }
       brain.cachedClosestId = closestEnemy?.id ?? null;
@@ -2686,25 +2949,115 @@ export class ArenaSimulation {
       }
     }
 
-    // Deliberate target reaction delay so peeking corners feels tactical
+    // Update combat memory whenever an enemy is visibly spotted
     if (visibleEnemy) {
+      brain.lastKnownEnemyX = visibleEnemy.x;
+      brain.lastKnownEnemyY = visibleEnemy.y;
+      brain.lastKnownEnemyZ = visibleEnemy.z;
+      brain.lastSeenAt = now;
+      brain.alertUntil = now + 4200;
+      brain.threatId = visibleEnemy.id;
       if (brain.spottedTargetId !== visibleEnemy.id) {
         brain.spottedTargetId = visibleEnemy.id;
-        brain.aimReadyAt = now + 380 + Math.random() * 220;
+        const alreadyAlert = now < brain.alertUntil && brain.threatId === visibleEnemy.id;
+        brain.aimReadyAt = now + (alreadyAlert ? 170 : 280) + Math.random() * 140;
       }
     } else {
       brain.spottedTargetId = null;
     }
 
-    // Goal Selection
+    // Proactive tactical reload out of sight so bots enter fights with full energy
+    const weaponSpec = WEAPONS[botPlayer.weapon];
+    if (
+      !visibleEnemy &&
+      botPlayer.reloadingUntil <= now &&
+      botPlayer.energy < weaponSpec.maxEnergy * 0.42
+    ) {
+      botPlayer.reloadingUntil = now + weaponSpec.reloadMs;
+    }
+    // If reloading while visible to an enemy, sidestep into cover!
+    if (visibleEnemy && botPlayer.reloadingUntil > now && now >= brain.retreatUntil) {
+      const toEx = visibleEnemy.x - botPlayer.x;
+      const toEz = visibleEnemy.z - botPlayer.z;
+      const d = Math.hypot(toEx, toEz) || 1;
+      brain.coverDirX = (-toEz / d) * brain.strafeDir * 0.8 - (toEx / d) * 0.45;
+      brain.coverDirZ = (toEx / d) * brain.strafeDir * 0.8 - (toEz / d) * 0.45;
+      brain.retreatUntil = Math.min(botPlayer.reloadingUntil, now + 950);
+    }
+
+    // Context-aware operator gadget deployment
+    this.tryUseBotGadget(botPlayer, brain, visibleEnemy, closestDist, isAttacker, now);
+
+    // Tactical Objective Channeling (Plant / Defuse) — abort cleanly if spotted closely!
+    if (this.mode === 'tactical' && this.roundPhase === 'action') {
+      const closeVisibleThreat =
+        visibleEnemy !== null && Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 9.0;
+
+      if (brain.channelingObjective && this.activeChannel?.playerId === botPlayer.id) {
+        if (closeVisibleThreat) {
+          brain.channelingObjective = false;
+        } else {
+          botPlayer.crouching = true;
+          botPlayer.prone = false;
+          botPlayer.vx = 0;
+          botPlayer.vz = 0;
+          return;
+        }
+      }
+
+      if (!this.plantedSiteId && isAttacker && !this.activeChannel && botPlayer.jammedUntil <= now && !closeVisibleThreat) {
+        const site = findObjectiveSiteAt(botPlayer.x, botPlayer.y, botPlayer.z, map.objectiveSites);
+        if (site) {
+          let immediateDanger = false;
+          for (const o of this.players.values()) {
+            if (o.team === botPlayer.team || o.eliminated || o.deadUntil > now) continue;
+            const d = Math.hypot(o.x - botPlayer.x, o.z - botPlayer.z);
+            if (
+              d < 7.5 &&
+              Math.abs(o.y - botPlayer.y) < 1.8 &&
+              this.hasLineOfSightWithSmoke(botPlayer.x, botPlayer.y + 1.2, botPlayer.z, o.x, o.y + 1.2, o.z)
+            ) {
+              immediateDanger = true;
+              break;
+            }
+          }
+          if (!immediateDanger) {
+            brain.channelingObjective = true;
+            botPlayer.crouching = true;
+            botPlayer.prone = false;
+            botPlayer.vx = 0;
+            botPlayer.vz = 0;
+            return;
+          }
+        }
+      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel && !closeVisibleThreat) {
+        const distToPlant = Math.hypot(botPlayer.x - this.plantPos[0], botPlayer.z - this.plantPos[2]);
+        if (distToPlant <= 3.1 && Math.abs(botPlayer.y - this.plantPos[1]) <= 1.6) {
+          brain.channelingObjective = true;
+          botPlayer.crouching = true;
+          botPlayer.prone = false;
+          botPlayer.vx = 0;
+          botPlayer.vz = 0;
+          return;
+        }
+      }
+      brain.channelingObjective = false;
+    }
+
+    // Strategic Goal Selection (role-driven squad coordination)
     if (now >= brain.nextDecisionAt) {
-      brain.nextDecisionAt = now + 900 + Math.random() * 700;
+      brain.nextDecisionAt = now + 1100 + Math.random() * 800;
       if (Math.random() < 0.35) brain.strafeDir *= -1;
 
       if (this.mode === 'tactical') {
-        const isAttacker = botPlayer.team === this.attackingTeam;
-        const primarySite = map.objectiveSites[botPlayer.spawnIndex % map.objectiveSites.length];
-        if (this.roundPhase === 'prep') {
+        const siteCount = map.objectiveSites.length;
+        const primarySiteIdx =
+          brain.role === 'flanker' ? (botPlayer.spawnIndex + 1) % siteCount : botPlayer.spawnIndex % siteCount;
+        const primarySite = map.objectiveSites[primarySiteIdx];
+        const angleSlot = ((botPlayer.spawnIndex * 2.15) % (Math.PI * 2));
+        const anchorDist = Math.min(3.6, primarySite.radius * 0.62);
+
+        if (isPrep) {
           if (isAttacker) {
             if (map.id !== 'labyrinth') {
               const extSp = map.cobaltSpawns[botPlayer.spawnIndex % map.cobaltSpawns.length];
@@ -2719,65 +3072,146 @@ export class ArenaSimulation {
               brain.goalZ = lanes[botPlayer.spawnIndex % lanes.length];
             }
           } else {
-            brain.goalX = primarySite.x + (Math.random() - 0.5) * 6;
+            // Defenders move to distinct cover anchors inside their assigned site and compute doorway hold angle
+            const rawX = primarySite.x + Math.cos(angleSlot) * anchorDist;
+            const rawZ = primarySite.z + Math.sin(angleSlot) * anchorDist;
+            const res = resolveHorizontalCollision(rawX, primarySite.y, rawZ, undefined, map.boxes, this.brokenIds);
+            brain.goalX = res.x;
             brain.goalY = primarySite.y;
-            brain.goalZ = primarySite.z + (Math.random() - 0.5) * 6;
+            brain.goalZ = res.z;
+            brain.holdYaw = this.computeAnchorHoldYaw(res.x, primarySite.y, res.z, map);
           }
         } else if (this.plantedSiteId && this.plantPos) {
-          brain.goalX = this.plantPos[0] + (isAttacker ? (Math.random() - 0.5) * 4.5 : 0);
-          brain.goalY = this.plantPos[1];
-          brain.goalZ = this.plantPos[2] + (isAttacker ? (Math.random() - 0.5) * 4.5 : 0);
+          // Bomb is live! Defenders rush plant to defuse/cover; Attackers lock down crossfire angles around plant
+          if (!isAttacker) {
+            const someoneDefusing = this.activeChannel?.action === 'defuse';
+            if (someoneDefusing && this.activeChannel?.playerId !== botPlayer.id) {
+              // Cover the defuser from an offset angle
+              brain.goalX = this.plantPos[0] + Math.cos(angleSlot) * 3.4;
+              brain.goalY = this.plantPos[1];
+              brain.goalZ = this.plantPos[2] + Math.sin(angleSlot) * 3.4;
+            } else {
+              brain.goalX = this.plantPos[0];
+              brain.goalY = this.plantPos[1];
+              brain.goalZ = this.plantPos[2];
+            }
+          } else {
+            const guardX = this.plantPos[0] + Math.cos(angleSlot) * 4.4;
+            const guardZ = this.plantPos[2] + Math.sin(angleSlot) * 4.4;
+            const res = resolveHorizontalCollision(guardX, this.plantPos[1], guardZ, undefined, map.boxes, this.brokenIds);
+            brain.goalX = res.x;
+            brain.goalY = this.plantPos[1];
+            brain.goalZ = res.z;
+            brain.holdYaw = Math.atan2(-(this.plantPos[0] - res.x), -(this.plantPos[2] - res.z));
+          }
         } else if (isAttacker) {
-          brain.goalX = primarySite.x + (Math.random() - 0.5) * 3.5;
-          brain.goalY = primarySite.y;
-          brain.goalZ = primarySite.z + (Math.random() - 0.5) * 3.5;
-        } else if (closestEnemy && closestDist < 14) {
-          brain.goalX = closestEnemy.x;
-          brain.goalY = closestEnemy.y;
-          brain.goalZ = closestEnemy.z;
+          // Attackers push objectives, hunt alerted contacts if close, or flank via nav nodes
+          const hasRecentAlert = now < brain.alertUntil && Math.hypot(brain.lastKnownEnemyX - botPlayer.x, brain.lastKnownEnemyZ - botPlayer.z) < 15;
+          if (hasRecentAlert && (brain.role === 'entry' || brain.role === 'flanker')) {
+            brain.goalX = brain.lastKnownEnemyX;
+            brain.goalY = brain.lastKnownEnemyY;
+            brain.goalZ = brain.lastKnownEnemyZ;
+          } else {
+            const spread = brain.role === 'support' ? 1.8 : 2.8;
+            const gx = primarySite.x + Math.cos(angleSlot) * spread;
+            const gz = primarySite.z + Math.sin(angleSlot) * spread;
+            const res = resolveHorizontalCollision(gx, primarySite.y, gz, undefined, map.boxes, this.brokenIds);
+            brain.goalX = res.x;
+            brain.goalY = primarySite.y;
+            brain.goalZ = res.z;
+          }
         } else {
-          brain.goalX = primarySite.x + (Math.random() - 0.5) * 6;
-          brain.goalY = primarySite.y;
-          brain.goalZ = primarySite.z + (Math.random() - 0.5) * 6;
+          // Defenders: Roamers patrol & flank alerted attackers; Anchors hold strong angles around Site A/B
+          const hasAlert = now < brain.alertUntil;
+          if (brain.role === 'roamer') {
+            if (hasAlert) {
+              brain.goalX = brain.lastKnownEnemyX;
+              brain.goalY = brain.lastKnownEnemyY;
+              brain.goalZ = brain.lastKnownEnemyZ;
+            } else if (closestEnemy && closestDist < 22) {
+              brain.goalX = closestEnemy.x;
+              brain.goalY = closestEnemy.y;
+              brain.goalZ = closestEnemy.z;
+            } else if (map.navNodes.length > 0) {
+              const patrolNode = map.navNodes[(botPlayer.spawnIndex * 3 + Math.floor(now / 6000)) % map.navNodes.length];
+              brain.goalX = patrolNode.x;
+              brain.goalY = patrolNode.y;
+              brain.goalZ = patrolNode.z;
+            }
+          } else {
+            // Anchor stays disciplined on site unless an enemy pushes right into their room
+            const rawX = primarySite.x + Math.cos(angleSlot) * anchorDist;
+            const rawZ = primarySite.z + Math.sin(angleSlot) * anchorDist;
+            const res = resolveHorizontalCollision(rawX, primarySite.y, rawZ, undefined, map.boxes, this.brokenIds);
+            brain.goalX = res.x;
+            brain.goalY = primarySite.y;
+            brain.goalZ = res.z;
+            brain.holdYaw = this.computeAnchorHoldYaw(res.x, primarySite.y, res.z, map);
+          }
         }
       } else {
+        // Classic Skirmish mode: seek shield pads when cracked, otherwise contest objectives & fight
         const site = map.objectiveSites[botPlayer.spawnIndex % map.objectiveSites.length];
-        if (brain.archetype === 'bastion') {
-          const shieldPad = this.pickups.find((p) => p.active && p.kind === 'shield');
-          if (botPlayer.shield < 20 && shieldPad) {
-            brain.goalX = shieldPad.x;
-            brain.goalY = shieldPad.y;
-            brain.goalZ = shieldPad.z;
-          } else {
-            brain.goalX = site.x + (Math.random() - 0.5) * 5.5;
-            brain.goalY = site.y;
-            brain.goalZ = site.z + (Math.random() - 0.5) * 5.5;
-          }
-        } else if (closestEnemy) {
+        const shieldPad =
+          botPlayer.shield < 15
+            ? this.pickups.find(
+                (p) => p.active && p.kind === 'shield' && Math.hypot(p.x - botPlayer.x, p.z - botPlayer.z) < 22
+              )
+            : undefined;
+        if (shieldPad) {
+          brain.goalX = shieldPad.x;
+          brain.goalY = shieldPad.y;
+          brain.goalZ = shieldPad.z;
+        } else if (now < brain.alertUntil && brain.archetype !== 'marksman') {
+          brain.goalX = brain.lastKnownEnemyX;
+          brain.goalY = brain.lastKnownEnemyY;
+          brain.goalZ = brain.lastKnownEnemyZ;
+        } else if (closestEnemy && closestDist < 26) {
           brain.goalX = closestEnemy.x;
           brain.goalY = closestEnemy.y;
           brain.goalZ = closestEnemy.z;
         } else {
-          brain.goalX = site.x;
+          const angleSlot = ((botPlayer.spawnIndex * 2.15) % (Math.PI * 2));
+          brain.goalX = site.x + Math.cos(angleSlot) * 4.5;
           brain.goalY = site.y;
-          brain.goalZ = site.z;
+          brain.goalZ = site.z + Math.sin(angleSlot) * 4.5;
         }
       }
-      brain.repathAt = 0; // trigger immediate waypoint refresh for new goal
+      brain.repathAt = 0;
     }
 
-    // Tactical Stance Decisions (Crouch / Prone / Peek Lean)
+    const distGoal = Math.hypot(brain.goalX - botPlayer.x, brain.goalZ - botPlayer.z);
+    const isAnchorHolding =
+      this.mode === 'tactical' &&
+      !isAttacker &&
+      brain.role === 'anchor' &&
+      !this.plantedSiteId &&
+      distGoal < 2.2 &&
+      Math.abs(brain.goalY - botPlayer.y) < 1.2 &&
+      !visibleEnemy &&
+      now >= brain.retreatUntil;
+
+    const isWatchingMemory =
+      !visibleEnemy &&
+      isAction &&
+      now < brain.alertUntil &&
+      now - brain.lastSeenAt < 3400 &&
+      (brain.archetype === 'marksman' || isAnchorHolding);
+
+    // Tactical Stance Decisions (Crouch / Prone / Q-E Peek Lean)
     if (now >= brain.nextStanceCheckAt) {
-      brain.nextStanceCheckAt = now + 650 + Math.random() * 450;
-      const distGoal = Math.hypot(brain.goalX - botPlayer.x, brain.goalZ - botPlayer.z);
-      const isHolding = !visibleEnemy && distGoal < 4.5;
+      brain.nextStanceCheckAt = now + 550 + Math.random() * 400;
       const lowHealth = botPlayer.hp < botPlayer.maxHp * 0.42;
-      if (visibleEnemy) {
+      if (now < brain.retreatUntil || now < brain.escapeUntil) {
+        botPlayer.crouching = false;
+        botPlayer.prone = false;
+        botPlayer.lean = 0;
+      } else if (visibleEnemy) {
         const distEnemy = Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z);
         if (lowHealth && brain.archetype !== 'striker' && distEnemy > 11) {
           botPlayer.prone = true;
           botPlayer.crouching = false;
-        } else if (brain.archetype === 'marksman' && distEnemy > 14) {
+        } else if (distEnemy > 10 && (brain.archetype === 'marksman' || brain.role === 'anchor')) {
           botPlayer.crouching = true;
           botPlayer.prone = false;
         } else {
@@ -2785,10 +3219,10 @@ export class ArenaSimulation {
           botPlayer.prone = false;
         }
         botPlayer.lean = brain.strafeDir * 0.72;
-      } else if (isHolding && this.mode === 'tactical') {
-        botPlayer.crouching = botPlayer.spawnIndex % 3 !== 0;
-        botPlayer.prone = botPlayer.spawnIndex % 3 === 0 && lowHealth;
-        botPlayer.lean = 0;
+      } else if (isAnchorHolding || isWatchingMemory) {
+        botPlayer.crouching = true;
+        botPlayer.prone = false;
+        botPlayer.lean = brain.strafeDir * 0.65;
       } else {
         botPlayer.crouching = false;
         botPlayer.prone = false;
@@ -2798,10 +3232,12 @@ export class ArenaSimulation {
 
     let moveX = 0;
     let moveZ = 0;
-    // Slower, deliberate Siege bot speeds
+    let desiredYaw = botPlayer.yaw;
+    let turnRate = 5.8;
+
     const baseBotSpeed =
-      brain.archetype === 'striker' ? 4.4 : brain.archetype === 'marksman' ? 3.8 : 3.5;
-    const stanceMult = botPlayer.prone ? PRONE_SPEED_MULTIPLIER : botPlayer.crouching ? 0.65 : 1;
+      brain.archetype === 'striker' ? 4.45 : brain.archetype === 'marksman' ? 3.85 : 3.6;
+    const stanceMult = botPlayer.prone ? PRONE_SPEED_MULTIPLIER : botPlayer.crouching ? 0.66 : 1;
     const speed =
       baseBotSpeed *
       OPERATORS[botPlayer.operatorId].speedMultiplier *
@@ -2811,52 +3247,74 @@ export class ArenaSimulation {
     if (now < brain.escapeUntil) {
       moveX = brain.escapeDirX;
       moveZ = brain.escapeDirZ;
+      desiredYaw = Math.atan2(-moveX, -moveZ);
       botPlayer.prone = false;
-    } else if (visibleEnemy && (this.mode === 'classic' || this.roundPhase === 'action')) {
+    } else if (now < brain.retreatUntil) {
+      // Tactical cover retreat: move rapidly into chosen cover vector while keeping eyes on threat
+      moveX = brain.coverDirX;
+      moveZ = brain.coverDirZ;
+      const threatX = visibleEnemy ? visibleEnemy.x : brain.lastKnownEnemyX;
+      const threatZ = visibleEnemy ? visibleEnemy.z : brain.lastKnownEnemyZ;
+      desiredYaw = Math.atan2(-(threatX - botPlayer.x), -(threatZ - botPlayer.z));
+      turnRate = 9.0;
+    } else if (visibleEnemy && isAction) {
       const toEnemyX = visibleEnemy.x - botPlayer.x;
       const toEnemyZ = visibleEnemy.z - botPlayer.z;
       const dist = Math.hypot(toEnemyX, toEnemyZ) || 1;
-      botPlayer.yaw = Math.atan2(-toEnemyX, -toEnemyZ);
+      desiredYaw = Math.atan2(-toEnemyX, -toEnemyZ);
+      turnRate = 9.2;
 
-      const idealMin = brain.archetype === 'marksman' ? 14 : brain.archetype === 'bastion' ? 5 : 7;
-      const idealMax = brain.archetype === 'marksman' ? 24 : brain.archetype === 'bastion' ? 11 : 14;
+      const idealMin = brain.archetype === 'marksman' ? 14 : brain.archetype === 'bastion' ? 5.5 : 7.5;
+      const idealMax = brain.archetype === 'marksman' ? 24 : brain.archetype === 'bastion' ? 11.5 : 14.5;
 
       const fwdX = toEnemyX / dist;
       const fwdZ = toEnemyZ / dist;
       const rightX = -fwdZ;
       const rightZ = fwdX;
 
-      if (dist > idealMax) {
-        moveX += fwdX;
-        moveZ += fwdZ;
+      if (dist > idealMax && !isAnchorHolding) {
+        moveX += fwdX * 0.85;
+        moveZ += fwdZ * 0.85;
       } else if (dist < idealMin) {
-        moveX -= fwdX * 0.6;
-        moveZ -= fwdZ * 0.6;
+        moveX -= fwdX * 0.65;
+        moveZ -= fwdZ * 0.65;
       }
 
-      // Check lateral wall clearance before strafing into walls
+      // Smart strafe: check lateral clearance before stepping into walls
       const strafeX = rightX * brain.strafeDir;
       const strafeZ = rightZ * brain.strafeDir;
       const sideClear = raycastArenaWalls(
         botPlayer.x,
-        botPlayer.y + 1.1,
+        botPlayer.y + 0.9,
         botPlayer.z,
         strafeX,
         0,
         strafeZ,
-        2.0,
+        2.1,
         map.boxes,
         this.brokenIds
       );
-      if (sideClear < 1.2) {
+      if (sideClear < 1.25) {
         brain.strafeDir *= -1;
       } else {
-        moveX += strafeX * 0.65;
-        moveZ += strafeZ * 0.65;
+        moveX += strafeX * 0.7;
+        moveZ += strafeZ * 0.7;
       }
+    } else if (isWatchingMemory) {
+      // Hold the corner aimed directly at where the enemy just ducked behind cover
+      desiredYaw = Math.atan2(-(brain.lastKnownEnemyX - botPlayer.x), -(brain.lastKnownEnemyZ - botPlayer.z));
+      turnRate = 7.5;
+    } else if (isAnchorHolding) {
+      // Disciplined anchor: stay posted in cover watching the entry lane (or alerted threat)
+      if (now < brain.alertUntil) {
+        desiredYaw = Math.atan2(-(brain.lastKnownEnemyX - botPlayer.x), -(brain.lastKnownEnemyZ - botPlayer.z));
+      } else {
+        desiredYaw = brain.holdYaw;
+      }
+      turnRate = 6.2;
     } else {
       const distWp = Math.hypot(botPlayer.x - brain.waypointX, botPlayer.z - brain.waypointZ);
-      if (now >= brain.repathAt || distWp < 1.15) {
+      if (now >= brain.repathAt || distWp < 1.2) {
         brain.repathAt = now + 260;
         const nextHop = getMapNavStep(
           map,
@@ -2879,58 +3337,111 @@ export class ArenaSimulation {
       if (dist > 0.65) {
         moveX = toGoalX / dist;
         moveZ = toGoalZ / dist;
-        botPlayer.yaw = Math.atan2(-moveX, -moveZ);
-      }
 
-      // Check if a destructible glass pane or soft wall sits right in front of the bot!
-      if (
-        (this.mode === 'classic' || this.roundPhase === 'action') &&
-        moveLenCheck(moveX, moveZ)
-      ) {
-        const fwd = yawToForward(botPlayer.yaw);
+        // If alerted to a nearby enemy while advancing, keep crosshair pre-aimed at threat!
+        if (
+          isAction &&
+          now < brain.alertUntil &&
+          Math.hypot(brain.lastKnownEnemyX - botPlayer.x, brain.lastKnownEnemyZ - botPlayer.z) < 16
+        ) {
+          desiredYaw = Math.atan2(-(brain.lastKnownEnemyX - botPlayer.x), -(brain.lastKnownEnemyZ - botPlayer.z));
+          turnRate = 7.0;
+        } else {
+          desiredYaw = Math.atan2(-moveX, -moveZ);
+        }
+
+        // Check if destructible glass/soft wall or solid corner sits right in front of the bot
         const frontHit = raycastArenaWallsWithHit(
           botPlayer.x,
-          botPlayer.y + 1.2,
+          botPlayer.y + 0.85,
           botPlayer.z,
-          fwd.x,
+          moveX,
           0,
-          fwd.z,
-          3.2,
+          moveZ,
+          2.6,
           map.boxes,
           this.brokenIds
         );
-        if (frontHit.hitBox?.kind === 'glass' && botPlayer.reloadingUntil <= now) {
+
+        if (isAction && frontHit.hitBox?.kind === 'glass' && botPlayer.reloadingUntil <= now) {
+          desiredYaw = Math.atan2(-moveX, -moveZ);
           this.handleShoot(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [fwd.x, 0, fwd.z],
+            [moveX, 0, moveZ],
             botPlayer.weapon,
             now
           );
         } else if (
+          isAction &&
           frontHit.hitBox?.kind === 'soft_wall' &&
           botPlayer.breachCharges > 0 &&
           now >= brain.nextBreachAt
         ) {
           brain.nextBreachAt = now + 9000;
+          desiredYaw = Math.atan2(-moveX, -moveZ);
           this.handleBreachCharge(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [fwd.x, 0, fwd.z],
+            [moveX, 0, moveZ],
             now
           );
-        } else if (frontHit.hitBox?.kind === 'soft_wall' && botPlayer.reloadingUntil <= now) {
-          // Shoot through soft wall if out of breach charges
+          // Step back safely from our own breach charge blast!
+          brain.escapeDirX = -moveX;
+          brain.escapeDirZ = -moveZ;
+          brain.escapeUntil = now + 1050;
+        } else if (isAction && frontHit.hitBox?.kind === 'soft_wall' && botPlayer.reloadingUntil <= now) {
+          desiredYaw = Math.atan2(-moveX, -moveZ);
           this.handleShoot(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [fwd.x, 0, fwd.z],
+            [moveX, 0, moveZ],
             botPlayer.weapon,
             now
           );
+        } else if (frontHit.dist < 1.35 && frontHit.hitBox && frontHit.hitBox.kind !== 'glass' && frontHit.hitBox.kind !== 'soft_wall') {
+          // Proactive local obstacle avoidance around door jambs, desks, and pillars
+          const openDir = findOpenSteeringDirection(
+            botPlayer.x,
+            botPlayer.y,
+            botPlayer.z,
+            moveX,
+            moveZ,
+            map.boxes,
+            this.brokenIds,
+            3.2
+          );
+          moveX = moveX * 0.25 + openDir.x * 0.75;
+          moveZ = moveZ * 0.25 + openDir.z * 0.75;
         }
       }
     }
+
+    // Soft teammate separation so squads spread cleanly instead of stacking on each other
+    if (moveLenCheck(moveX, moveZ)) {
+      let sepX = 0;
+      let sepZ = 0;
+      for (const ally of this.players.values()) {
+        if (ally.id === botPlayer.id || ally.team !== botPlayer.team || ally.eliminated || ally.deadUntil > now) {
+          continue;
+        }
+        if (Math.abs(ally.y - botPlayer.y) > 1.2) continue;
+        const dx = botPlayer.x - ally.x;
+        const dz = botPlayer.z - ally.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-4 && dSq < 1.85 * 1.85) {
+          const d = Math.sqrt(dSq);
+          const push = (1.85 - d) / 1.85;
+          sepX += (dx / d) * push;
+          sepZ += (dz / d) * push;
+        }
+      }
+      moveX += sepX * 0.65;
+      moveZ += sepZ * 0.65;
+    }
+
+    // Smooth yaw tracking
+    botPlayer.yaw = turnTowardYaw(botPlayer.yaw, desiredYaw, turnRate * Math.max(dt, 0.016));
 
     const moveLen = Math.hypot(moveX, moveZ);
     if (moveLen > 0.01) {
@@ -2950,7 +3461,7 @@ export class ArenaSimulation {
       );
       let clampedX = resolved.x;
       let clampedZ = resolved.z;
-      if (this.mode === 'tactical' && this.roundPhase === 'prep') {
+      if (isPrep) {
         const staged = clampToPrepStagingPosition(
           clampedX,
           clampedZ,
@@ -2962,18 +3473,25 @@ export class ArenaSimulation {
         clampedZ = staged.z;
       }
       const actualMoved = Math.hypot(clampedX - botPlayer.x, clampedZ - botPlayer.z);
-      if (actualMoved < speed * dt * 0.22) {
+      if (actualMoved < speed * dt * 0.24) {
         brain.stuckTicks += 1;
         brain.strafeDir *= -1;
-        if (brain.stuckTicks >= 4) {
+        if (brain.stuckTicks >= 3) {
           brain.stuckTicks = 0;
           brain.repathAt = 0;
-          const nX = moveX / moveLen;
-          const nZ = moveZ / moveLen;
-          const sideSign = brain.strafeDir >= 0 ? 1 : -1;
-          brain.escapeDirX = -nZ * sideSign;
-          brain.escapeDirZ = nX * sideSign;
-          brain.escapeUntil = now + 480;
+          const openDir = findOpenSteeringDirection(
+            botPlayer.x,
+            botPlayer.y,
+            botPlayer.z,
+            moveX / moveLen,
+            moveZ / moveLen,
+            map.boxes,
+            this.brokenIds,
+            3.8
+          );
+          brain.escapeDirX = openDir.x;
+          brain.escapeDirZ = openDir.z;
+          brain.escapeUntil = now + 460;
           botPlayer.crouching = false;
           botPlayer.prone = false;
         }
@@ -2988,21 +3506,23 @@ export class ArenaSimulation {
     }
     botPlayer.y = groundHeightAt(botPlayer.x, botPlayer.z, botPlayer.y, map.boxes, map.ramps);
 
-    const canFireInRound = this.mode === 'classic' || this.roundPhase === 'action';
+    // Firing logic with realistic burst control & marksman windup
     if (
-      canFireInRound &&
+      isAction &&
       visibleEnemy &&
       now >= brain.aimReadyAt &&
+      now >= brain.burstPauseUntil &&
       visibleEnemy.invulnUntil <= now &&
       botPlayer.reloadingUntil <= now
     ) {
-      const spec = WEAPONS[botPlayer.weapon];
-      const botFireCadence = spec.fireIntervalMs * (brain.archetype === 'striker' ? 2.9 : 2.1);
+      const botFireCadence =
+        weaponSpec.fireIntervalMs *
+        (brain.archetype === 'striker' ? 1.75 : brain.archetype === 'marksman' ? 1.55 : 1.65);
 
       if (brain.archetype === 'marksman') {
         if (botPlayer.windupUntil === 0 && now - botPlayer.lastFireAt > botFireCadence) {
-          if (this.botAttacksInWindow < 3) {
-            botPlayer.windupUntil = now + 540;
+          if (this.botAttacksInWindow < 6) {
+            botPlayer.windupUntil = now + 420;
             brain.pendingTargetId = visibleEnemy.id;
             this.botAttacksInWindow += 1;
           }
@@ -3012,9 +3532,15 @@ export class ArenaSimulation {
             (brain.pendingTargetId && this.players.get(brain.pendingTargetId)) || visibleEnemy;
           this.fireBotAt(botPlayer, target, now);
         }
-      } else if (now - botPlayer.lastFireAt > botFireCadence && this.botAttacksInWindow < 3) {
+      } else if (now - botPlayer.lastFireAt > botFireCadence && this.botAttacksInWindow < 6) {
         this.botAttacksInWindow += 1;
         this.fireBotAt(botPlayer, visibleEnemy, now);
+        if (botPlayer.weapon === 'pulse') {
+          brain.burstRemaining = brain.burstRemaining > 0 ? brain.burstRemaining - 1 : 2 + (botPlayer.spawnIndex % 2);
+          if (brain.burstRemaining <= 0) {
+            brain.burstPauseUntil = now + 260 + Math.random() * 180;
+          }
+        }
       }
     } else {
       botPlayer.windupUntil = 0;
@@ -3025,10 +3551,20 @@ export class ArenaSimulation {
     const ox = botPlayer.x;
     const oy = botPlayer.y + getEyeHeightForStance(botPlayer.crouching, botPlayer.prone);
     const oz = botPlayer.z;
-    const aimH = target.prone ? 0.34 : target.crouching ? 0.82 : 1.15;
-    const tx = target.x + (Math.random() - 0.5) * 0.95;
-    const ty = target.y + aimH + (Math.random() - 0.5) * 0.45;
-    const tz = target.z + (Math.random() - 0.5) * 0.95;
+    const aimH = target.prone ? 0.36 : target.crouching ? 0.86 : 1.24;
+
+    const rawDist = Math.hypot(target.x - ox, target.z - oz);
+    // Subtle human velocity lead + distance-scaled angular dispersion (accurate up close, fair at range)
+    const leadSec = Math.min(0.14, rawDist * 0.004);
+    const stanceAccuracy = botPlayer.crouching || botPlayer.prone ? 0.72 : 1.0;
+    const roleAccuracy = botPlayer.archetype === 'marksman' ? 0.68 : botPlayer.archetype === 'bastion' ? 0.92 : 0.84;
+    const angularSpread = 0.026 * stanceAccuracy * roleAccuracy;
+    const lateralErr = Math.max(0.14, rawDist * angularSpread);
+    const vertErr = Math.max(0.1, rawDist * angularSpread * 0.55);
+
+    const tx = target.x + target.vx * leadSec + (Math.random() - 0.5) * lateralErr * 2;
+    const ty = target.y + aimH + (Math.random() - 0.5) * vertErr * 2;
+    const tz = target.z + target.vz * leadSec + (Math.random() - 0.5) * lateralErr * 2;
     const dx = tx - ox;
     const dy = ty - oy;
     const dz = tz - oz;

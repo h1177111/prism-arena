@@ -429,7 +429,7 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
       {/* Touch controls when enabled on mobile/tablet */}
       {touchEnabled && (
         <TouchControls
-          reloading={false}
+          reloading={hud.reloading}
           gadgetCharges={3}
           gadgetCooldownSec={0}
           breachCharges={2}
@@ -771,6 +771,14 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
             </g>
           )}
         </svg>
+        {hud.reloading && (
+          <div
+            data-testid="range-venting-badge"
+            className="absolute left-1/2 top-full mt-1 -translate-x-1/2 px-1.5 py-0.5 bg-[#0b111e]/95 border border-amber-400/70 text-[9px] font-mono-num font-bold uppercase tracking-[0.16em] text-amber-300 whitespace-nowrap"
+          >
+            VENTING
+          </div>
+        )}
       </div>
 
       {/* BOTTOM-LEFT: Operator Vitality + Stance Controls (Stand / Crouch / Prone / Peek) */}
@@ -928,13 +936,23 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
           })}
         </div>
 
-        <div className="w-[206px] sm:w-72 sci-panel sci-chamfer-sm px-3.5 py-2 flex items-baseline justify-between gap-2">
-          <span className="text-[10px] sm:text-xs font-mono-num uppercase text-slate-300 truncate">
-            {activeWeapon.name}
-          </span>
-          <span className="text-lg font-display font-bold text-amber-300 tabular-nums shrink-0">
-            {activeWeapon.maxEnergy} / ∞
-          </span>
+        <div className="w-[206px] sm:w-72 sci-panel sci-chamfer-sm px-3.5 py-2 space-y-1.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[10px] sm:text-xs font-mono-num uppercase text-slate-300 truncate">
+              {activeWeapon.name}
+            </span>
+            <span className="text-lg font-display font-bold text-amber-300 tabular-nums shrink-0">
+              {hud.reloading ? 'VENTING' : `${Math.round(hud.energy)} / ∞`}
+            </span>
+          </div>
+          <div className="h-1 bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full transition-[width] duration-75 ${hud.reloading ? 'bg-amber-400' : 'bg-cyan-400'}`}
+              style={{
+                width: `${Math.max(0, Math.min(100, (hud.energy / Math.max(1, hud.maxEnergy)) * 100))}%`,
+              }}
+            />
+          </div>
         </div>
       </div>
     </div>

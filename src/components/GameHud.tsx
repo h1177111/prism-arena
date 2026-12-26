@@ -93,7 +93,7 @@ const RadarStaticLayer = React.memo(function RadarStaticLayer({
   );
 });
 
-export const GameHud: React.FC<GameHudProps> = ({
+export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
   hud,
   snapshot,
   localPlayerId,
@@ -118,7 +118,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchJumpStart,
   onTouchJumpEnd,
   onTouchReload,
-}) => {
+}) {
   const cobaltScore = snapshot?.teamScores.cobalt ?? 0;
   const crimsonScore = snapshot?.teamScores.crimson ?? 0;
   const timeRemaining = snapshot?.timeRemainingSec ?? 240;
@@ -1097,4 +1097,4 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
     </div>
   );
-};
+});

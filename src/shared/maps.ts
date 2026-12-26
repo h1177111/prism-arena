@@ -144,46 +144,46 @@ const ANNEX_BOXES: ArenaBox[] = [
   { id: 'anx-ext-e1', minX: 29, maxX: 31, minY: 0, maxY: 1.5, minZ: -11, maxZ: -5, kind: 'cover', team: 'crimson' },
   { id: 'anx-ext-e2', minX: 29, maxX: 31, minY: 0, maxY: 1.5, minZ: 5, maxZ: 11, kind: 'cover', team: 'crimson' },
 
-  // Building Exterior 1F Shell (x: [-20, 20], z: [-18, 18], H: 3.6)
+  // Building Exterior 1F Shell (x: [-20, 20], z: [-18, 18], H: 3.4 cleanly supporting 2F slab at 3.4..3.8)
   // West Facade (x = -20..-19.2): Front Lobby Door (-2.2..2.2), Soft Breach (-10..-6), Glass Window (6..11)
-  { id: 'anx-w-nw', minX: -20, maxX: -19.2, minY: 0, maxY: 3.6, minZ: -18, maxZ: -10, kind: 'wall' },
-  { id: 'anx-soft-w1', minX: -20, maxX: -19.2, minY: 0, maxY: 3.6, minZ: -10, maxZ: -6, kind: 'soft_wall', maxHp: 140 },
-  { id: 'anx-w-mw', minX: -20, maxX: -19.2, minY: 0, maxY: 3.6, minZ: -6, maxZ: -2.2, kind: 'wall' },
-  { id: 'anx-w-doorhdr', minX: -20, maxX: -19.2, minY: 2.75, maxY: 3.6, minZ: -2.2, maxZ: 2.2, kind: 'wall' },
-  { id: 'anx-w-ms', minX: -20, maxX: -19.2, minY: 0, maxY: 3.6, minZ: 2.2, maxZ: 6, kind: 'wall' },
+  { id: 'anx-w-nw', minX: -20, maxX: -19.2, minY: 0, maxY: 3.4, minZ: -18, maxZ: -10, kind: 'wall' },
+  { id: 'anx-soft-w1', minX: -20, maxX: -19.2, minY: 0, maxY: 3.4, minZ: -10, maxZ: -6, kind: 'soft_wall', maxHp: 140 },
+  { id: 'anx-w-mw', minX: -20, maxX: -19.2, minY: 0, maxY: 3.4, minZ: -6, maxZ: -2.2, kind: 'wall' },
+  { id: 'anx-w-doorhdr', minX: -20, maxX: -19.2, minY: 2.75, maxY: 3.4, minZ: -2.2, maxZ: 2.2, kind: 'wall' },
+  { id: 'anx-w-ms', minX: -20, maxX: -19.2, minY: 0, maxY: 3.4, minZ: 2.2, maxZ: 6, kind: 'wall' },
   { id: 'anx-glass-w1', minX: -19.8, maxX: -19.4, minY: 0, maxY: 2.8, minZ: 6, maxZ: 11, kind: 'glass', maxHp: 30 },
-  { id: 'anx-w-glhdr', minX: -20, maxX: -19.2, minY: 2.8, maxY: 3.6, minZ: 6, maxZ: 11, kind: 'wall' },
-  { id: 'anx-w-sw', minX: -20, maxX: -19.2, minY: 0, maxY: 3.6, minZ: 11, maxZ: 18, kind: 'wall' },
+  { id: 'anx-w-glhdr', minX: -20, maxX: -19.2, minY: 2.8, maxY: 3.4, minZ: 6, maxZ: 11, kind: 'wall' },
+  { id: 'anx-w-sw', minX: -20, maxX: -19.2, minY: 0, maxY: 3.4, minZ: 11, maxZ: 18, kind: 'wall' },
 
   // East Facade (x = 19.2..20): East Rear Door (-2.2..2.2), Glass Window (-11..-6), Soft Breach (6..10)
-  { id: 'anx-e-nw', minX: 19.2, maxX: 20, minY: 0, maxY: 3.6, minZ: -18, maxZ: -11, kind: 'wall' },
+  { id: 'anx-e-nw', minX: 19.2, maxX: 20, minY: 0, maxY: 3.4, minZ: -18, maxZ: -11, kind: 'wall' },
   { id: 'anx-glass-e1', minX: 19.4, maxX: 19.8, minY: 0, maxY: 2.8, minZ: -11, maxZ: -6, kind: 'glass', maxHp: 30 },
-  { id: 'anx-e-glhdr', minX: 19.2, maxX: 20, minY: 2.8, maxY: 3.6, minZ: -11, maxZ: -6, kind: 'wall' },
-  { id: 'anx-e-mw', minX: 19.2, maxX: 20, minY: 0, maxY: 3.6, minZ: -6, maxZ: -2.2, kind: 'wall' },
-  { id: 'anx-e-doorhdr', minX: 19.2, maxX: 20, minY: 2.75, maxY: 3.6, minZ: -2.2, maxZ: 2.2, kind: 'wall' },
-  { id: 'anx-e-ms', minX: 19.2, maxX: 20, minY: 0, maxY: 3.6, minZ: 2.2, maxZ: 6, kind: 'wall' },
-  { id: 'anx-soft-e1', minX: 19.2, maxX: 20, minY: 0, maxY: 3.6, minZ: 6, maxZ: 10, kind: 'soft_wall', maxHp: 140 },
-  { id: 'anx-e-sw', minX: 19.2, maxX: 20, minY: 0, maxY: 3.6, minZ: 10, maxZ: 18, kind: 'wall' },
+  { id: 'anx-e-glhdr', minX: 19.2, maxX: 20, minY: 2.8, maxY: 3.4, minZ: -11, maxZ: -6, kind: 'wall' },
+  { id: 'anx-e-mw', minX: 19.2, maxX: 20, minY: 0, maxY: 3.4, minZ: -6, maxZ: -2.2, kind: 'wall' },
+  { id: 'anx-e-doorhdr', minX: 19.2, maxX: 20, minY: 2.75, maxY: 3.4, minZ: -2.2, maxZ: 2.2, kind: 'wall' },
+  { id: 'anx-e-ms', minX: 19.2, maxX: 20, minY: 0, maxY: 3.4, minZ: 2.2, maxZ: 6, kind: 'wall' },
+  { id: 'anx-soft-e1', minX: 19.2, maxX: 20, minY: 0, maxY: 3.4, minZ: 6, maxZ: 10, kind: 'soft_wall', maxHp: 140 },
+  { id: 'anx-e-sw', minX: 19.2, maxX: 20, minY: 0, maxY: 3.4, minZ: 10, maxZ: 18, kind: 'wall' },
 
   // North Facade (z = -18..-17.2): North Door (-2.2..2.2), Soft Wall (-13..-9), Glass (8..13)
-  { id: 'anx-n-w', minX: -19.2, maxX: -13, minY: 0, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'wall' },
-  { id: 'anx-soft-n1', minX: -13, maxX: -9, minY: 0, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'soft_wall', maxHp: 140 },
-  { id: 'anx-n-m1', minX: -9, maxX: -2.2, minY: 0, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'wall' },
-  { id: 'anx-n-doorhdr', minX: -2.2, maxX: 2.2, minY: 2.75, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'wall' },
-  { id: 'anx-n-m2', minX: 2.2, maxX: 8, minY: 0, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'wall' },
+  { id: 'anx-n-w', minX: -19.2, maxX: -13, minY: 0, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'wall' },
+  { id: 'anx-soft-n1', minX: -13, maxX: -9, minY: 0, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'soft_wall', maxHp: 140 },
+  { id: 'anx-n-m1', minX: -9, maxX: -2.2, minY: 0, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'wall' },
+  { id: 'anx-n-doorhdr', minX: -2.2, maxX: 2.2, minY: 2.75, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'wall' },
+  { id: 'anx-n-m2', minX: 2.2, maxX: 8, minY: 0, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'wall' },
   { id: 'anx-glass-n1', minX: 8, maxX: 13, minY: 0, maxY: 2.8, minZ: -17.8, maxZ: -17.4, kind: 'glass', maxHp: 30 },
-  { id: 'anx-n-glhdr', minX: 8, maxX: 13, minY: 2.8, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'wall' },
-  { id: 'anx-n-e', minX: 13, maxX: 19.2, minY: 0, maxY: 3.6, minZ: -18, maxZ: -17.2, kind: 'wall' },
+  { id: 'anx-n-glhdr', minX: 8, maxX: 13, minY: 2.8, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'wall' },
+  { id: 'anx-n-e', minX: 13, maxX: 19.2, minY: 0, maxY: 3.4, minZ: -18, maxZ: -17.2, kind: 'wall' },
 
   // South Facade (z = 17.2..18): South Door (-2.2..2.2), Glass (-13..-8), Soft Wall (9..13)
-  { id: 'anx-s-w', minX: -19.2, maxX: -13, minY: 0, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'wall' },
+  { id: 'anx-s-w', minX: -19.2, maxX: -13, minY: 0, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'wall' },
   { id: 'anx-glass-s1', minX: -13, maxX: -8, minY: 0, maxY: 2.8, minZ: 17.4, maxZ: 17.8, kind: 'glass', maxHp: 30 },
-  { id: 'anx-s-glhdr', minX: -13, maxX: -8, minY: 2.8, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'wall' },
-  { id: 'anx-s-m1', minX: -8, maxX: -2.2, minY: 0, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'wall' },
-  { id: 'anx-s-doorhdr', minX: -2.2, maxX: 2.2, minY: 2.75, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'wall' },
-  { id: 'anx-s-m2', minX: 2.2, maxX: 9, minY: 0, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'wall' },
-  { id: 'anx-soft-s1', minX: 9, maxX: 13, minY: 0, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'soft_wall', maxHp: 140 },
-  { id: 'anx-s-e', minX: 13, maxX: 19.2, minY: 0, maxY: 3.6, minZ: 17.2, maxZ: 18, kind: 'wall' },
+  { id: 'anx-s-glhdr', minX: -13, maxX: -8, minY: 2.8, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'wall' },
+  { id: 'anx-s-m1', minX: -8, maxX: -2.2, minY: 0, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'wall' },
+  { id: 'anx-s-doorhdr', minX: -2.2, maxX: 2.2, minY: 2.75, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'wall' },
+  { id: 'anx-s-m2', minX: 2.2, maxX: 9, minY: 0, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'wall' },
+  { id: 'anx-soft-s1', minX: 9, maxX: 13, minY: 0, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'soft_wall', maxHp: 140 },
+  { id: 'anx-s-e', minX: 13, maxX: 19.2, minY: 0, maxY: 3.4, minZ: 17.2, maxZ: 18, kind: 'wall' },
 
   // Interior 1F Room Partitions (Archive Room + Security Hall + Atrium)
   // West Wing divider (x = -7.5): doorway (-2..2) and soft breach (-11..-7)
@@ -207,14 +207,11 @@ const ANNEX_BOXES: ArenaBox[] = [
   { id: 'anx-desk-c1', minX: -14, maxX: -11.5, minY: 0, maxY: 1.4, minZ: -3.5, maxZ: 3.5, kind: 'cover' },
   { id: 'anx-desk-e1', minX: 11.5, maxX: 14, minY: 0, maxY: 1.4, minZ: -3.5, maxZ: 3.5, kind: 'cover' },
 
-  // 2F Floor Slabs (y = 3.4..3.8, walkableTop: true) — leaving stairwells open at West & East South wings!
-  // Main 2F Central & North Slab (covers x: [-19.2, 19.2], z: [-17.2, 7.5])
-  { id: 'anx-slab-main', minX: -19.2, maxX: 19.2, minY: 3.4, maxY: 3.8, minZ: -17.2, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
-  // 2F South Center Mezzanine Bridge (between East & West stairs, x: [-7.5, 7.5], z: [7.5, 17.2])
-  { id: 'anx-slab-south', minX: -7.5, maxX: 7.5, minY: 3.4, maxY: 3.8, minZ: 7.5, maxZ: 17.2, kind: 'floor_slab', walkableTop: true },
-  // 2F Exterior Rappel Balconies (jutting out 2m at West & East 2F)
-  { id: 'anx-balc-w', minX: -22.2, maxX: -19.2, minY: 3.4, maxY: 3.8, minZ: -7.5, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
-  { id: 'anx-balc-e', minX: 19.2, maxX: 22.2, minY: 3.4, maxY: 3.8, minZ: -7.5, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
+  // 2F Floor Slabs (y = 3.4..3.8, non-overlapping flush seams, leaving stairwells open!)
+  { id: 'anx-slab-main', minX: -20, maxX: 20, minY: 3.4, maxY: 3.8, minZ: -18, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-slab-south', minX: -7.5, maxX: 7.5, minY: 3.4, maxY: 3.8, minZ: 7.5, maxZ: 18, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-balc-w', minX: -22.2, maxX: -20, minY: 3.4, maxY: 3.8, minZ: -7.5, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-balc-e', minX: 20, maxX: 22.2, minY: 3.4, maxY: 3.8, minZ: -7.5, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
 
   // 2F Walls, Glass Windows & Soft Breach Panels (y = 3.8..7.2)
   // West 2F Balcony Wall (with wide glass window -3..3)
@@ -256,54 +253,57 @@ const FOUNDRY_BOXES: ArenaBox[] = [
   { id: 'fnd-ext-w1', minX: -32, maxX: -30, minY: 0, maxY: 1.7, minZ: -9, maxZ: 9, kind: 'cover', team: 'cobalt' },
   { id: 'fnd-ext-e1', minX: 30, maxX: 32, minY: 0, maxY: 1.7, minZ: -9, maxZ: 9, kind: 'cover', team: 'crimson' },
 
-  // Foundry Shell (x: [-22, 22], z: [-19, 19])
+  // Foundry Shell (x: [-22, 22], z: [-19, 19], H: 3.4 cleanly supporting 2F mezzanine at 3.4..3.8)
   // West Wall: North Door (-13..-9), Center Soft Wall (-4..4), South Door (9..13)
-  { id: 'fnd-w1', minX: -22, maxX: -21.2, minY: 0, maxY: 3.6, minZ: -19, maxZ: -13, kind: 'wall' },
-  { id: 'fnd-w2', minX: -22, maxX: -21.2, minY: 0, maxY: 3.6, minZ: -9, maxZ: -4, kind: 'wall' },
-  { id: 'fnd-soft-w', minX: -22, maxX: -21.2, minY: 0, maxY: 3.6, minZ: -4, maxZ: 4, kind: 'soft_wall', maxHp: 140 },
-  { id: 'fnd-w3', minX: -22, maxX: -21.2, minY: 0, maxY: 3.6, minZ: 4, maxZ: 9, kind: 'wall' },
-  { id: 'fnd-w4', minX: -22, maxX: -21.2, minY: 0, maxY: 3.6, minZ: 13, maxZ: 19, kind: 'wall' },
+  { id: 'fnd-w1', minX: -22, maxX: -21.2, minY: 0, maxY: 3.4, minZ: -19, maxZ: -13, kind: 'wall' },
+  { id: 'fnd-w2', minX: -22, maxX: -21.2, minY: 0, maxY: 3.4, minZ: -9, maxZ: -4, kind: 'wall' },
+  { id: 'fnd-soft-w', minX: -22, maxX: -21.2, minY: 0, maxY: 3.4, minZ: -4, maxZ: 4, kind: 'soft_wall', maxHp: 140 },
+  { id: 'fnd-w3', minX: -22, maxX: -21.2, minY: 0, maxY: 3.4, minZ: 4, maxZ: 9, kind: 'wall' },
+  { id: 'fnd-w4', minX: -22, maxX: -21.2, minY: 0, maxY: 3.4, minZ: 13, maxZ: 19, kind: 'wall' },
 
   // East Wall: North Door (-13..-9), Center Soft Wall (-4..4), South Door (9..13)
-  { id: 'fnd-e1', minX: 21.2, maxX: 22, minY: 0, maxY: 3.6, minZ: -19, maxZ: -13, kind: 'wall' },
-  { id: 'fnd-e2', minX: 21.2, maxX: 22, minY: 0, maxY: 3.6, minZ: -9, maxZ: -4, kind: 'wall' },
-  { id: 'fnd-soft-e', minX: 21.2, maxX: 22, minY: 0, maxY: 3.6, minZ: -4, maxZ: 4, kind: 'soft_wall', maxHp: 140 },
-  { id: 'fnd-e3', minX: 21.2, maxX: 22, minY: 0, maxY: 3.6, minZ: 4, maxZ: 9, kind: 'wall' },
-  { id: 'fnd-e4', minX: 21.2, maxX: 22, minY: 0, maxY: 3.6, minZ: 13, maxZ: 19, kind: 'wall' },
+  { id: 'fnd-e1', minX: 21.2, maxX: 22, minY: 0, maxY: 3.4, minZ: -19, maxZ: -13, kind: 'wall' },
+  { id: 'fnd-e2', minX: 21.2, maxX: 22, minY: 0, maxY: 3.4, minZ: -9, maxZ: -4, kind: 'wall' },
+  { id: 'fnd-soft-e', minX: 21.2, maxX: 22, minY: 0, maxY: 3.4, minZ: -4, maxZ: 4, kind: 'soft_wall', maxHp: 140 },
+  { id: 'fnd-e3', minX: 21.2, maxX: 22, minY: 0, maxY: 3.4, minZ: 4, maxZ: 9, kind: 'wall' },
+  { id: 'fnd-e4', minX: 21.2, maxX: 22, minY: 0, maxY: 3.4, minZ: 13, maxZ: 19, kind: 'wall' },
 
   // North & South Walls with Glass Loading Windows & Doors
-  { id: 'fnd-n1', minX: -21.2, maxX: -12, minY: 0, maxY: 3.6, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  { id: 'fnd-n1', minX: -21.2, maxX: -12, minY: 0, maxY: 3.4, minZ: -19, maxZ: -18.2, kind: 'wall' },
   { id: 'fnd-glass-n', minX: -12, maxX: -6, minY: 0, maxY: 2.8, minZ: -18.8, maxZ: -18.4, kind: 'glass', maxHp: 30 },
-  { id: 'fnd-n2', minX: -6, maxX: -2.2, minY: 0, maxY: 3.6, minZ: -19, maxZ: -18.2, kind: 'wall' },
-  { id: 'fnd-n3', minX: 2.2, maxX: 12, minY: 0, maxY: 3.6, minZ: -19, maxZ: -18.2, kind: 'wall' },
-  { id: 'fnd-soft-n', minX: 12, maxX: 17, minY: 0, maxY: 3.6, minZ: -19, maxZ: -18.2, kind: 'soft_wall', maxHp: 140 },
-  { id: 'fnd-n4', minX: 17, maxX: 21.2, minY: 0, maxY: 3.6, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  { id: 'fnd-n2', minX: -6, maxX: -2.2, minY: 0, maxY: 3.4, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  { id: 'fnd-n3', minX: 2.2, maxX: 12, minY: 0, maxY: 3.4, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  { id: 'fnd-soft-n', minX: 12, maxX: 17, minY: 0, maxY: 3.4, minZ: -19, maxZ: -18.2, kind: 'soft_wall', maxHp: 140 },
+  { id: 'fnd-n4', minX: 17, maxX: 21.2, minY: 0, maxY: 3.4, minZ: -19, maxZ: -18.2, kind: 'wall' },
 
-  { id: 'fnd-s1', minX: -21.2, maxX: -17, minY: 0, maxY: 3.6, minZ: 18.2, maxZ: 19, kind: 'wall' },
-  { id: 'fnd-soft-s', minX: -17, maxX: -12, minY: 0, maxY: 3.6, minZ: 18.2, maxZ: 19, kind: 'soft_wall', maxHp: 140 },
-  { id: 'fnd-s2', minX: -12, maxX: -2.2, minY: 0, maxY: 3.6, minZ: 18.2, maxZ: 19, kind: 'wall' },
-  { id: 'fnd-s3', minX: 2.2, maxX: 6, minY: 0, maxY: 3.6, minZ: 18.2, maxZ: 19, kind: 'wall' },
+  { id: 'fnd-s1', minX: -21.2, maxX: -17, minY: 0, maxY: 3.4, minZ: 18.2, maxZ: 19, kind: 'wall' },
+  { id: 'fnd-soft-s', minX: -17, maxX: -12, minY: 0, maxY: 3.4, minZ: 18.2, maxZ: 19, kind: 'soft_wall', maxHp: 140 },
+  { id: 'fnd-s2', minX: -12, maxX: -2.2, minY: 0, maxY: 3.4, minZ: 18.2, maxZ: 19, kind: 'wall' },
+  { id: 'fnd-s3', minX: 2.2, maxX: 6, minY: 0, maxY: 3.4, minZ: 18.2, maxZ: 19, kind: 'wall' },
   { id: 'fnd-glass-s', minX: 6, maxX: 12, minY: 0, maxY: 2.8, minZ: 18.4, maxZ: 18.8, kind: 'glass', maxHp: 30 },
-  { id: 'fnd-s4', minX: 12, maxX: 21.2, minY: 0, maxY: 3.6, minZ: 18.2, maxZ: 19, kind: 'wall' },
+  { id: 'fnd-s4', minX: 12, maxX: 21.2, minY: 0, maxY: 3.4, minZ: 18.2, maxZ: 19, kind: 'wall' },
 
   // Interior Foundry Bulkheads & Smelting Pillars
-  { id: 'fnd-pil-1', minX: -10, maxX: -7.5, minY: 0, maxY: 3.6, minZ: -7.5, maxZ: -5, kind: 'pillar' },
-  { id: 'fnd-pil-2', minX: 7.5, maxX: 10, minY: 0, maxY: 3.6, minZ: -7.5, maxZ: -5, kind: 'pillar' },
-  { id: 'fnd-pil-3', minX: -10, maxX: -7.5, minY: 0, maxY: 3.6, minZ: 5, maxZ: 7.5, kind: 'pillar' },
-  { id: 'fnd-pil-4', minX: 7.5, maxX: 10, minY: 0, maxY: 3.6, minZ: 5, maxZ: 7.5, kind: 'pillar' },
+  { id: 'fnd-pil-1', minX: -10, maxX: -7.5, minY: 0, maxY: 3.4, minZ: -7.5, maxZ: -5, kind: 'pillar' },
+  { id: 'fnd-pil-2', minX: 7.5, maxX: 10, minY: 0, maxY: 3.4, minZ: -7.5, maxZ: -5, kind: 'pillar' },
+  { id: 'fnd-pil-3', minX: -10, maxX: -7.5, minY: 0, maxY: 3.4, minZ: 5, maxZ: 7.5, kind: 'pillar' },
+  { id: 'fnd-pil-4', minX: 7.5, maxX: 10, minY: 0, maxY: 3.4, minZ: 5, maxZ: 7.5, kind: 'pillar' },
   { id: 'fnd-soft-mid1', minX: -3.5, maxX: 3.5, minY: 0, maxY: 3.4, minZ: -6, maxZ: -5.4, kind: 'soft_wall', maxHp: 140 },
   { id: 'fnd-cov-core', minX: -2.2, maxX: 2.2, minY: 0, maxY: 1.45, minZ: 2.5, maxZ: 4.0, kind: 'cover' },
 
-  // 2F Control Mezzanine Slabs (North half + side catwalks, South open for stairs)
-  { id: 'fnd-slab-n', minX: -21.2, maxX: 21.2, minY: 3.4, maxY: 3.8, minZ: -18.2, maxZ: -6, kind: 'floor_slab', walkableTop: true },
-  { id: 'fnd-slab-w', minX: -21.2, maxX: -12, minY: 3.4, maxY: 3.8, minZ: -6, maxZ: 9, kind: 'floor_slab', walkableTop: true },
-  { id: 'fnd-slab-e', minX: 12, maxX: 21.2, minY: 3.4, maxY: 3.8, minZ: -6, maxZ: 9, kind: 'floor_slab', walkableTop: true },
+  // 2F Control Mezzanine Slabs (non-overlapping flush seams, South open for stairs)
+  { id: 'fnd-slab-n', minX: -22, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -19, maxZ: -6, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-slab-w', minX: -22, maxX: -12, minY: 3.4, maxY: 3.8, minZ: -6, maxZ: 9, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-slab-e', minX: 12, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -6, maxZ: 9, kind: 'floor_slab', walkableTop: true },
   // 2F North Control Room Glass Observation Wall (looking over 1F Turbine Floor!)
   { id: 'fnd-glass-2f-obs', minX: -7, maxX: 7, minY: 3.8, maxY: 6.6, minZ: -6.4, maxZ: -6.0, kind: 'glass', maxHp: 30 },
-  { id: 'fnd-2f-wall-n', minX: -21.2, maxX: 21.2, minY: 3.8, maxY: 7.0, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  // Split 2F North wall cleanly around the (-4..4) rappel glass breach window!
+  { id: 'fnd-2f-wall-nw', minX: -21.2, maxX: -4, minY: 3.8, maxY: 7.0, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  { id: 'fnd-2f-wall-ne', minX: 4, maxX: 21.2, minY: 3.8, maxY: 7.0, minZ: -19, maxZ: -18.2, kind: 'wall' },
+  { id: 'fnd-2f-wall-nhdr', minX: -4, maxX: 4, minY: 6.4, maxY: 7.0, minZ: -19, maxZ: -18.2, kind: 'wall' },
   { id: 'fnd-2f-soft-n', minX: -4, maxX: 4, minY: 3.8, maxY: 7.0, minZ: -13, maxZ: -12.4, kind: 'soft_wall', maxHp: 140 },
-  // 2F Rappel Landing Terraces
-  { id: 'fnd-balc-n', minX: -6, maxX: 6, minY: 3.4, maxY: 3.8, minZ: -21.5, maxZ: -18.2, kind: 'floor_slab', walkableTop: true },
+  // 2F Rappel Landing Terrace (flush with north exterior wall at z = -19)
+  { id: 'fnd-balc-n', minX: -6, maxX: 6, minY: 3.4, maxY: 3.8, minZ: -21.5, maxZ: -19, kind: 'floor_slab', walkableTop: true },
   { id: 'fnd-glass-2fn', minX: -4, maxX: 4, minY: 3.8, maxY: 6.4, minZ: -18.8, maxZ: -18.4, kind: 'glass', maxHp: 30 },
 ];
 
@@ -324,28 +324,28 @@ const ESTATE_BOXES: ArenaBox[] = [
   { id: 'est-ext-e1', minX: 28.2, maxX: 30, minY: 0, maxY: 1.5, minZ: -14, maxZ: -6, kind: 'cover', team: 'crimson' },
   { id: 'est-ext-e2', minX: 28.2, maxX: 30, minY: 0, maxY: 1.5, minZ: 6, maxZ: 14, kind: 'cover', team: 'crimson' },
 
-  // Manor Perimeter (x: [-18, 18], z: [-16, 16])
+  // Manor Perimeter (x: [-18, 18], z: [-16, 16], H: 3.4 cleanly supporting 2F Gallery slab at 3.4..3.8)
   // West Wing with French Glass Doors & Grand Entry
-  { id: 'est-w1', minX: -18, maxX: -17.2, minY: 0, maxY: 3.6, minZ: -16, maxZ: -9, kind: 'wall' },
+  { id: 'est-w1', minX: -18, maxX: -17.2, minY: 0, maxY: 3.4, minZ: -16, maxZ: -9, kind: 'wall' },
   { id: 'est-glass-w1', minX: -17.8, maxX: -17.4, minY: 0, maxY: 2.8, minZ: -9, maxZ: -4, kind: 'glass', maxHp: 30 },
-  { id: 'est-w2', minX: -18, maxX: -17.2, minY: 0, maxY: 3.6, minZ: -4, maxZ: -2, kind: 'wall' },
-  { id: 'est-w3', minX: -18, maxX: -17.2, minY: 0, maxY: 3.6, minZ: 2, maxZ: 6, kind: 'wall' },
-  { id: 'est-soft-w1', minX: -18, maxX: -17.2, minY: 0, maxY: 3.6, minZ: 6, maxZ: 11, kind: 'soft_wall', maxHp: 140 },
-  { id: 'est-w4', minX: -18, maxX: -17.2, minY: 0, maxY: 3.6, minZ: 11, maxZ: 16, kind: 'wall' },
+  { id: 'est-w2', minX: -18, maxX: -17.2, minY: 0, maxY: 3.4, minZ: -4, maxZ: -2, kind: 'wall' },
+  { id: 'est-w3', minX: -18, maxX: -17.2, minY: 0, maxY: 3.4, minZ: 2, maxZ: 6, kind: 'wall' },
+  { id: 'est-soft-w1', minX: -18, maxX: -17.2, minY: 0, maxY: 3.4, minZ: 6, maxZ: 11, kind: 'soft_wall', maxHp: 140 },
+  { id: 'est-w4', minX: -18, maxX: -17.2, minY: 0, maxY: 3.4, minZ: 11, maxZ: 16, kind: 'wall' },
 
   // East Wing
-  { id: 'est-e1', minX: 17.2, maxX: 18, minY: 0, maxY: 3.6, minZ: -16, maxZ: -11, kind: 'wall' },
-  { id: 'est-soft-e1', minX: 17.2, maxX: 18, minY: 0, maxY: 3.6, minZ: -11, maxZ: -6, kind: 'soft_wall', maxHp: 140 },
-  { id: 'est-e2', minX: 17.2, maxX: 18, minY: 0, maxY: 3.6, minZ: -6, maxZ: -2, kind: 'wall' },
-  { id: 'est-e3', minX: 17.2, maxX: 18, minY: 0, maxY: 3.6, minZ: 2, maxZ: 4, kind: 'wall' },
+  { id: 'est-e1', minX: 17.2, maxX: 18, minY: 0, maxY: 3.4, minZ: -16, maxZ: -11, kind: 'wall' },
+  { id: 'est-soft-e1', minX: 17.2, maxX: 18, minY: 0, maxY: 3.4, minZ: -11, maxZ: -6, kind: 'soft_wall', maxHp: 140 },
+  { id: 'est-e2', minX: 17.2, maxX: 18, minY: 0, maxY: 3.4, minZ: -6, maxZ: -2, kind: 'wall' },
+  { id: 'est-e3', minX: 17.2, maxX: 18, minY: 0, maxY: 3.4, minZ: 2, maxZ: 4, kind: 'wall' },
   { id: 'est-glass-e1', minX: 17.4, maxX: 17.8, minY: 0, maxY: 2.8, minZ: 4, maxZ: 9, kind: 'glass', maxHp: 30 },
-  { id: 'est-e4', minX: 17.2, maxX: 18, minY: 0, maxY: 3.6, minZ: 9, maxZ: 16, kind: 'wall' },
+  { id: 'est-e4', minX: 17.2, maxX: 18, minY: 0, maxY: 3.4, minZ: 9, maxZ: 16, kind: 'wall' },
 
   // North & South Walls
-  { id: 'est-n1', minX: -17.2, maxX: -2.2, minY: 0, maxY: 3.6, minZ: -16, maxZ: -15.2, kind: 'wall' },
-  { id: 'est-n2', minX: 2.2, maxX: 17.2, minY: 0, maxY: 3.6, minZ: -16, maxZ: -15.2, kind: 'wall' },
-  { id: 'est-s1', minX: -17.2, maxX: -2.2, minY: 0, maxY: 3.6, minZ: 15.2, maxZ: 16, kind: 'wall' },
-  { id: 'est-s2', minX: 2.2, maxX: 17.2, minY: 0, maxY: 3.6, minZ: 15.2, maxZ: 16, kind: 'wall' },
+  { id: 'est-n1', minX: -17.2, maxX: -2.2, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'wall' },
+  { id: 'est-n2', minX: 2.2, maxX: 17.2, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'wall' },
+  { id: 'est-s1', minX: -17.2, maxX: -2.2, minY: 0, maxY: 3.4, minZ: 15.2, maxZ: 16, kind: 'wall' },
+  { id: 'est-s2', minX: 2.2, maxX: 17.2, minY: 0, maxY: 3.4, minZ: 15.2, maxZ: 16, kind: 'wall' },
 
   // Interior Parlor / Dining Room Soft Partitions & Cover
   { id: 'est-int-1', minX: -6.5, maxX: -5.9, minY: 0, maxY: 3.4, minZ: -15.2, maxZ: -4, kind: 'wall' },
@@ -354,9 +354,9 @@ const ESTATE_BOXES: ArenaBox[] = [
   { id: 'est-int-3', minX: 5.9, maxX: 6.5, minY: 0, maxY: 3.4, minZ: 4, maxZ: 15.2, kind: 'wall' },
   { id: 'est-table-1', minX: -2.4, maxX: 2.4, minY: 0, maxY: 1.25, minZ: -1.2, maxZ: 1.2, kind: 'cover' },
 
-  // 2F Gallery Slab (North & Center, South East/West open for stairs)
-  { id: 'est-slab-main', minX: -17.2, maxX: 17.2, minY: 3.4, maxY: 3.8, minZ: -15.2, maxZ: 5, kind: 'floor_slab', walkableTop: true },
-  { id: 'est-slab-balc-n', minX: -6, maxX: 6, minY: 3.4, maxY: 3.8, minZ: -18.5, maxZ: -15.2, kind: 'floor_slab', walkableTop: true },
+  // 2F Gallery Slab (non-overlapping flush seam with North rappel terrace)
+  { id: 'est-slab-main', minX: -18, maxX: 18, minY: 3.4, maxY: 3.8, minZ: -16, maxZ: 5, kind: 'floor_slab', walkableTop: true },
+  { id: 'est-slab-balc-n', minX: -6, maxX: 6, minY: 3.4, maxY: 3.8, minZ: -18.5, maxZ: -16, kind: 'floor_slab', walkableTop: true },
   { id: 'est-glass-2fn', minX: -4, maxX: 4, minY: 3.8, maxY: 6.4, minZ: -15.8, maxZ: -15.4, kind: 'glass', maxHp: 30 },
   { id: 'est-2f-soft', minX: -0.3, maxX: 0.3, minY: 3.8, maxY: 7.0, minZ: -12, maxZ: -4, kind: 'soft_wall', maxHp: 140 },
   { id: 'est-2f-cov', minX: 6, maxX: 10, minY: 3.8, maxY: 5.0, minZ: -8, maxZ: -6.8, kind: 'cover' },
