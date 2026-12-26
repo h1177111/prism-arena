@@ -31,4 +31,12 @@ test('resolveWebSocketUrl handles VITE_WS_URL, HTTP hosts, and capacitor:// offl
     resolveWebSocketUrl(undefined, { protocol: 'capacitor:', host: 'localhost' }),
     null
   );
+  assert.equal(
+    resolveWebSocketUrl(undefined, { protocol: 'https:', host: 'player.github.io' }),
+    null
+  );
+  assert.equal(
+    resolveWebSocketUrl('wss://arena.example.com/ws', { protocol: 'https:', host: 'player.github.io' }),
+    'wss://arena.example.com/ws'
+  );
 });

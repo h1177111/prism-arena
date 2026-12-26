@@ -2786,8 +2786,8 @@ export class ArenaSimulation {
         }
         botPlayer.lean = brain.strafeDir * 0.72;
       } else if (isHolding && this.mode === 'tactical') {
-        botPlayer.crouching = brain.spawnIndex % 3 !== 0;
-        botPlayer.prone = brain.spawnIndex % 3 === 0 && lowHealth;
+        botPlayer.crouching = botPlayer.spawnIndex % 3 !== 0;
+        botPlayer.prone = botPlayer.spawnIndex % 3 === 0 && lowHealth;
         botPlayer.lean = 0;
       } else {
         botPlayer.crouching = false;

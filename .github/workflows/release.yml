@@ -1,0 +1,84 @@
+name: Build & Publish Game Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      title:
+        description: 'Release headline (e.g. Prism Arena v1.0.0 — Tactical Breach)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            TITLE="${{ inputs.title }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            TITLE=""
+          fi
+          if [ -z "$TITLE" ]; then
+            TITLE="Prism Arena ${TAG}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Verify lint & unit tests
+        run: |
+          npm run lint
+          npm test
+
+      - name: Build playable offline web bundle
+        run: npm run build:pages
+
+      - name: Package downloadable release archives
+        run: |
+          mkdir -p release-artifacts
+          ARCHIVE_NAME="prism-arena-web-${{ steps.meta.outputs.tag }}"
+          cp -r dist "${ARCHIVE_NAME}"
+          cp LICENSE CHANGELOG.md "${ARCHIVE_NAME}/"
+          zip -r "release-artifacts/${ARCHIVE_NAME}.zip" "${ARCHIVE_NAME}"
+          tar -czf "release-artifacts/${ARCHIVE_NAME}.tar.gz" "${ARCHIVE_NAME}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          generate_release_notes: true
+          body: |
+            ## Prism Arena ${{ steps.meta.outputs.tag }}
+
+            **Playable Web Release** — Download the `.zip` or `.tar.gz` archive below, unzip it, and serve with any static web server (e.g. `npx serve`) to play full 8v8 Tactical Breach & Skirmish with bots offline, or run the full WebSocket multiplayer server from source (`npm install && npm run dev`).
+
+            Licensed under **GNU GPL v3.0** — fork, mod, and redistribute freely.
+          files: |
+            release-artifacts/*.zip
+            release-artifacts/*.tar.gz

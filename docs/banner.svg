@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" role="img" aria-label="Prism Arena — 3D Tactical Breach & Laser Skirmish">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050811"/>
+      <stop offset="55%" stop-color="#0b1324"/>
+      <stop offset="100%" stop-color="#060b16"/>
+    </linearGradient>
+    <linearGradient id="prismTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="prismBot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0"/>
+      <stop offset="25%" stop-color="#22d3ee"/>
+      <stop offset="75%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.7" opacity="0.5"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="280" rx="12" fill="url(#bg)"/>
+  <rect width="1200" height="280" rx="12" fill="url(#grid)"/>
+
+  <!-- Corner tactical brackets -->
+  <path d="M 20 56 L 20 20 L 56 20" fill="none" stroke="#22d3ee" stroke-width="2.5" opacity="0.85"/>
+  <path d="M 1144 20 L 1180 20 L 1180 56" fill="none" stroke="#f59e0b" stroke-width="2.5" opacity="0.85"/>
+  <path d="M 20 224 L 20 260 L 56 260" fill="none" stroke="#22d3ee" stroke-width="2.5" opacity="0.85"/>
+  <path d="M 1144 260 L 1180 260 L 1180 224" fill="none" stroke="#f59e0b" stroke-width="2.5" opacity="0.85"/>
+
+  <!-- Diagonal laser streaks -->
+  <line x1="760" y1="0" x2="1120" y2="280" stroke="#22d3ee" stroke-width="1.5" opacity="0.18"/>
+  <line x1="840" y1="0" x2="1200" y2="280" stroke="#f59e0b" stroke-width="1.5" opacity="0.18"/>
+
+  <!-- Prism Emblem -->
+  <g transform="translate(132, 140)">
+    <polygon points="0,-62 52,0 0,62 -52,0" fill="#0f172a" stroke="#38bdf8" stroke-width="2.5"/>
+    <polygon points="0,-52 42,0 0,-4 -42,0" fill="url(#prismTop)" opacity="0.92"/>
+    <polygon points="0,52 42,0 0,4 -42,0" fill="url(#prismBot)" opacity="0.92"/>
+    <line x1="-46" y1="0" x2="46" y2="0" stroke="#e2e8f0" stroke-width="1.5" opacity="0.9"/>
+    <circle cx="0" cy="0" r="5" fill="#ffffff"/>
+  </g>
+
+  <!-- Title Typography -->
+  <text x="228" y="128" fill="#f8fafc" font-family="'Segoe UI', 'Inter', system-ui, sans-serif" font-size="72" font-weight="900" letter-spacing="10">PRISM ARENA</text>
+  <rect x="228" y="144" width="690" height="3" fill="url(#accentLine)"/>
+  <text x="230" y="182" fill="#94a3b8" font-family="ui-monospace, 'SFMono-Regular', Menlo, monospace" font-size="18" font-weight="700" letter-spacing="4">3D TACTICAL BREACH &amp; LASER SKIRMISH FPS · 8V8 · 14 OPERATORS · 4 MAPS</text>
+
+  <!-- Feature tags -->
+  <g transform="translate(230, 206)" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700">
+    <rect x="0" y="0" width="136" height="26" rx="3" fill="#0f1d30" stroke="#22d3ee" stroke-width="1"/>
+    <text x="68" y="17" fill="#67e8f9" text-anchor="middle">THREE.JS WEBGL</text>
+
+    <rect x="148" y="0" width="144" height="26" rx="3" fill="#1f180c" stroke="#f59e0b" stroke-width="1"/>
+    <text x="220" y="17" fill="#fcd34d" text-anchor="middle">TACTICAL BREACH</text>
+
+    <rect x="304" y="0" width="148" height="26" rx="3" fill="#0f1d30" stroke="#38bdf8" stroke-width="1"/>
+    <text x="378" y="17" fill="#7dd3fc" text-anchor="middle">3D FIRING RANGE</text>
+
+    <rect x="464" y="0" width="130" height="26" rx="3" fill="#102218" stroke="#10b981" stroke-width="1"/>
+    <text x="529" y="17" fill="#6ee7b7" text-anchor="middle">GNU GPL V3.0</text>
+  </g>
+</svg>

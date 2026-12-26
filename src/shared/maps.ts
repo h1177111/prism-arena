@@ -440,9 +440,9 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     ],
     cobaltSpawns: [
       { id: 'anx-c-west', label: 'West Courtyard', side: 'cobalt', floorLabel: 'EXT', x: -34, y: 0, z: 0, yaw: -Math.PI / 2 },
-      { id: 'anx-c-nw', label: 'North-West Gate', side: 'cobalt', floorLabel: 'EXT', x: -28, y: 0, z: -24, yaw: -Math.PI / 2 + 0.35 },
-      { id: 'anx-c-sw', label: 'South-West Garden', side: 'cobalt', floorLabel: 'EXT', x: -28, y: 0, z: 24, yaw: -Math.PI / 2 - 0.35 },
-      { id: 'anx-c-balc', label: 'South Courtyard', side: 'cobalt', floorLabel: 'EXT', x: -12, y: 0, z: 34, yaw: Math.PI },
+      { id: 'anx-c-nw', label: 'North-West Gate', side: 'cobalt', floorLabel: 'EXT', x: -28, y: 0, z: -24, yaw: -Math.PI / 2 - 0.65 },
+      { id: 'anx-c-sw', label: 'South-West Garden', side: 'cobalt', floorLabel: 'EXT', x: -28, y: 0, z: 24, yaw: -Math.PI / 2 + 0.65 },
+      { id: 'anx-c-balc', label: 'South Courtyard', side: 'cobalt', floorLabel: 'EXT', x: -12, y: 0, z: 34, yaw: -0.34 },
     ],
     crimsonSpawns: [
       { id: 'anx-r-archive', label: '1F Archive Vault', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -14, yaw: Math.PI / 2 },
@@ -513,8 +513,8 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     ],
     cobaltSpawns: [
       { id: 'fnd-c-west', label: 'West Loading Yard', side: 'cobalt', floorLabel: 'EXT', x: -35, y: 0, z: 0, yaw: -Math.PI / 2 },
-      { id: 'fnd-c-nw', label: 'North Gantry Gate', side: 'cobalt', floorLabel: 'EXT', x: -24, y: 0, z: -26, yaw: -Math.PI / 4 },
-      { id: 'fnd-c-sw', label: 'South Rail Yard', side: 'cobalt', floorLabel: 'EXT', x: -24, y: 0, z: 26, yaw: -Math.PI * 0.75 },
+      { id: 'fnd-c-nw', label: 'North Gantry Gate', side: 'cobalt', floorLabel: 'EXT', x: -24, y: 0, z: -26, yaw: -Math.PI * 0.75 },
+      { id: 'fnd-c-sw', label: 'South Rail Yard', side: 'cobalt', floorLabel: 'EXT', x: -24, y: 0, z: 26, yaw: -Math.PI / 4 },
     ],
     crimsonSpawns: [
       { id: 'fnd-r-core', label: '1F Turbine Core', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: 1, yaw: Math.PI / 2 },

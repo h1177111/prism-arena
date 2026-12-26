@@ -157,8 +157,8 @@ test('stance helpers lower eye height, hitbox height, and movement speed when cr
   assert.ok(PRONE_SPEED_MULTIPLIER > 0 && PRONE_SPEED_MULTIPLIER < 0.5);
 
   // Standing shot at y = 1.25 hits standing & crouched players, but misses prone player (height 0.58)
-  const hitStanding = rayIntersectsPlayerHitbox(-10, 1.25, 0, 1, 0, 0, 0, 0, 0, 20, PLAYER_HEIGHT);
-  const hitProne = rayIntersectsPlayerHitbox(-10, 1.25, 0, 1, 0, 0, 0, 0, 0, 20, PLAYER_PRONE_HEIGHT);
+  const hitStanding = rayIntersectsPlayerHitbox(-10, 1.25, 0, 1, 0, 0, 0, 0, 0, 20, 0.62, PLAYER_HEIGHT);
+  const hitProne = rayIntersectsPlayerHitbox(-10, 1.25, 0, 1, 0, 0, 0, 0, 0, 20, 0.62, PLAYER_PRONE_HEIGHT);
   assert.ok(hitStanding !== null);
   assert.equal(hitProne, null);
 });

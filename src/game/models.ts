@@ -31,7 +31,8 @@ function loadModel(file: string): Promise<THREE.Group | null> {
   const cached = modelCache.get(file);
   if (cached) return cached;
 
-  const base = import.meta.env.BASE_URL || '/';
+  const rawBase = import.meta.env.BASE_URL || '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
   const request = new GLTFLoader()
     .loadAsync(`${base}models/${file}`)
     .then((gltf) => gltf.scene)

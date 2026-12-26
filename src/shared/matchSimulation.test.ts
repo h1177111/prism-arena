@@ -41,7 +41,10 @@ test('ArenaSimulation syncs prone stance and opens Siege map_vote lobby in both 
   });
 
   // 1. Join Classic with useSiegeLobby -> enters map_vote -> vote lock -> deploy_select -> ready -> live
-  const pid = sim.joinPlayer(null, 'LobbyTester', 'cobalt', 'classic', 'annex', 'cinder', true);
+  const pid = sim.joinPlayer(null, 'LobbyTester', 'cobalt', 'classic', 'cinder', {
+    mapId: 'annex',
+    useSiegeLobby: true,
+  });
   let snap = sim.buildSnapshot();
   assert.equal(snap.mode, 'classic');
   assert.equal(snap.lobby?.stage, 'map_vote');
@@ -56,7 +59,7 @@ test('ArenaSimulation syncs prone stance and opens Siege map_vote lobby in both 
   snap = sim.buildSnapshot();
   assert.equal(snap.lobby?.stage, 'live');
 
-  // Prone state updates cleanly on live player
+  // Prone state updates cleanly on live player (prone takes precedence over crouch)
   const me = snap.players.find((p) => p.id === pid)!;
   sim.handleClientMessage(pid, {
     type: 'state',
@@ -74,11 +77,14 @@ test('ArenaSimulation syncs prone stance and opens Siege map_vote lobby in both 
   snap = sim.buildSnapshot();
   const updatedMe = snap.players.find((p) => p.id === pid)!;
   assert.equal(updatedMe.prone, true);
-  assert.equal(updatedMe.crouching, true);
+  assert.equal(updatedMe.crouching, false);
   assert.equal(updatedMe.operatorId, 'sonar');
 
   // Re-joining same player in tactical with useSiegeLobby resets cleanly back to map_vote
-  sim.joinPlayer(pid, 'LobbyTester', 'cobalt', 'tactical', 'annex', 'cinder', true);
+  sim.joinPlayer(pid, 'LobbyTester', 'cobalt', 'tactical', 'cinder', {
+    mapId: 'annex',
+    useSiegeLobby: true,
+  });
   snap = sim.buildSnapshot();
   assert.equal(snap.mode, 'tactical');
   assert.equal(snap.lobby?.stage, 'map_vote');

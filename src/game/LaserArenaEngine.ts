@@ -646,10 +646,13 @@ export class LaserArenaEngine {
     const locked = document.pointerLockElement === this.renderer.domElement;
     if (!locked && !this.isDraggingLook) return;
 
-    const dx = locked ? e.movementX : e.clientX - this.lastPointerX;
-    const dy = locked ? e.movementY : e.clientY - this.lastPointerY;
+    const rawDx = locked ? e.movementX : e.clientX - this.lastPointerX;
+    const rawDy = locked ? e.movementY : e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    if (locked && (Math.abs(rawDx) > 220 || Math.abs(rawDy) > 220)) return;
+    const dx = Math.max(-140, Math.min(140, rawDx));
+    const dy = Math.max(-140, Math.min(140, rawDy));
 
     const sensitivity = 0.0024;
     this.yaw -= dx * sensitivity;
@@ -858,11 +861,14 @@ export class LaserArenaEngine {
     if (this.phase === 'range') {
       const carriageZ = this.firingRange.carriageGroup.position.z;
       this.handleExplosionEvent({
+        id: `range-exp-${Date.now()}`,
         x: 0,
         y: 0.4,
         z: carriageZ,
         radius: 4.5,
         kind: 'thermic',
+        team: 'cobalt',
+        timestamp: Date.now(),
       });
       return;
     }
@@ -1745,12 +1751,14 @@ export class LaserArenaEngine {
       const ey = oy + ndy * endDist;
       const ez = oz + ndz * endDist;
       this.spawnBeam({
+        id: `range-beam-${now}-${Math.random().toString(36).slice(2, 6)}`,
         shooterId: this.localPlayerId ?? 'range-local',
         team: 'cobalt',
         weapon: this.currentWeapon,
         from: [ox, oy, oz],
         to: [ex, ey, ez],
-        hitPlayerId: hitTarget ? 'range-target' : null,
+        hitPlayerId: hitTarget ? 'range-target' : undefined,
+        timestamp: Date.now(),
       });
     }
 

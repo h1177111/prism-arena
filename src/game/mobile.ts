@@ -52,6 +52,11 @@ export function resolveWebSocketUrl(
 ): string | null {
   const trimmed = configuredUrl?.trim();
   if (trimmed) return trimmed;
+  const hostLower = locationLike.host.toLowerCase();
+  // Static GitHub Pages hosts have no WebSocket game server; fall straight into local 8v8 bot mode
+  if (hostLower === 'github.io' || hostLower.endsWith('.github.io')) {
+    return null;
+  }
   if (locationLike.protocol === 'http:' || locationLike.protocol === 'https:') {
     const proto = locationLike.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${locationLike.host}/ws`;
@@ -70,6 +75,10 @@ export function detectTouchEnvironment(): boolean {
 }
 
 export function isOfflineModeForced(): boolean {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  if (env?.VITE_OFFLINE_ONLY === '1' || env?.VITE_OFFLINE_ONLY === 'true') {
+    return true;
+  }
   if (typeof window === 'undefined') return false;
   return new URLSearchParams(window.location.search).get('offline') === '1';
 }
