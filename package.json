@@ -1,6 +1,6 @@
 {
   "name": "prism-arena",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Prism Arena — 3D Tactical Breach & Laser Skirmish FPS built with Three.js, React 19, and WebSockets",
   "license": "GPL-3.0-only",
   "type": "module",
