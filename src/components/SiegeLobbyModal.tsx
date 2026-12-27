@@ -214,6 +214,10 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
   onBackToTitle,
 }) => {
   const [roleFilter, setRoleFilter] = useState<'all' | OperatorRole>('all');
+  const [mapPreviewMode, setMapPreviewMode] = useState<'3d' | 'blueprint'>('3d');
+  const assetBase = (import.meta.env.BASE_URL || '/').endsWith('/')
+    ? import.meta.env.BASE_URL || '/'
+    : `${import.meta.env.BASE_URL}/`;
   const lobby = snapshot.lobby;
   const me = snapshot.players.find((p) => p.id === localPlayerId);
   const myTeam = me?.team ?? 'cobalt';
@@ -255,6 +259,36 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
             </div>
 
             <div className="flex items-center gap-3">
+              <div
+                className="flex items-center border border-slate-700/90 bg-[#0b111e] p-0.5 sci-chamfer-sm"
+                role="group"
+                aria-label="Map preview mode"
+              >
+                <button
+                  type="button"
+                  data-testid="map-preview-3d"
+                  onClick={() => setMapPreviewMode('3d')}
+                  className={`px-2.5 py-1 text-[11px] font-mono-num uppercase tracking-wider cursor-pointer transition-colors ${
+                    mapPreviewMode === '3d'
+                      ? 'bg-cyan-500 text-slate-950 font-bold'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  3D View
+                </button>
+                <button
+                  type="button"
+                  data-testid="map-preview-blueprint"
+                  onClick={() => setMapPreviewMode('blueprint')}
+                  className={`px-2.5 py-1 text-[11px] font-mono-num uppercase tracking-wider cursor-pointer transition-colors ${
+                    mapPreviewMode === 'blueprint'
+                      ? 'bg-amber-400 text-slate-950 font-bold'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Blueprint
+                </button>
+              </div>
               <div className="text-right">
                 <div className="text-[10px] font-mono-num uppercase text-slate-400">Vote Closes</div>
                 <div className="text-lg font-mono-num font-bold text-amber-300 tabular-nums">
@@ -290,7 +324,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                   type="button"
                   data-testid={`vote-map-${mapDef.id}`}
                   onClick={() => onVoteMap(mapDef.id, false)}
-                  className={`flex flex-col text-left sci-chamfer-sm border p-2.5 transition-colors cursor-pointer ${
+                  className={`group flex flex-col text-left sci-chamfer-sm border p-2.5 transition-colors cursor-pointer ${
                     isMyVote
                       ? 'border-amber-400 bg-[#172135]'
                       : isLeading
@@ -298,8 +332,31 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                         : 'border-slate-700/80 bg-[#0d1424] hover:border-cyan-400/60'
                   }`}
                 >
-                  <div className="w-full aspect-square border border-slate-800 overflow-hidden mb-2.5">
-                    <MapBlueprintSvg mapDef={mapDef} size={160} />
+                  <div className="relative w-full aspect-[16/10] border border-slate-800 bg-[#080d18] overflow-hidden mb-2.5">
+                    {mapPreviewMode === '3d' ? (
+                      <>
+                        <img
+                          src={`${assetBase}previews/map_${mapDef.id}.png`}
+                          alt={`${mapDef.name} 3D tactical arena preview`}
+                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#080d18]/90 via-[#080d18]/35 to-transparent" />
+                        <div className="pointer-events-none absolute bottom-1.5 left-2 right-2 flex items-center justify-between text-[9px] font-mono-num uppercase tracking-wider">
+                          <span className="text-cyan-200/95 font-bold">
+                            {mapDef.rappels.length > 0
+                              ? `${mapDef.rappels.length} Rappels · 2F`
+                              : 'Symmetric Spire'}
+                          </span>
+                          <span className="text-amber-300/95 font-bold">
+                            {mapDef.objectiveSites.length} Sites
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-[#090f1d]">
+                        <MapBlueprintSvg mapDef={mapDef} size={180} />
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between gap-2 mb-1">
@@ -340,7 +397,9 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               Leading Sector:{' '}
               <span className="font-display font-bold text-amber-300">{winningMap.name}</span> ·{' '}
               <span className="text-slate-400">
-                Amber = Breachable Soft Wall · Blue = Breakable Glass · Triangles = Rappel Lines
+                {mapPreviewMode === '3d'
+                  ? 'Live 3D PBR compound preview · Toggle Blueprint for breach walls & rappel lines'
+                  : 'Amber = Breachable Soft Wall · Blue = Breakable Glass · Triangles = Rappel Lines'}
               </span>
             </div>
             <button

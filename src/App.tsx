@@ -106,6 +106,10 @@ const AUTOSTART =
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('autostart') === '1';
 
+const PREVIEW_MAP_MODE =
+  typeof window !== 'undefined' &&
+  Boolean(new URLSearchParams(window.location.search).get('previewMap'));
+
 const INITIAL_PHASE: GamePhase = AUTOSTART ? 'playing' : 'title';
 
 export default function App() {
@@ -631,7 +635,7 @@ export default function App() {
         </div>
       )}
 
-      {phase === 'title' && (
+      {phase === 'title' && !PREVIEW_MAP_MODE && (
         <TitleOverlay
           callsign={callsign}
           onCallsignChange={setCallsign}

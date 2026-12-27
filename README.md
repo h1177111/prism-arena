@@ -23,13 +23,13 @@ Breach multi-story compounds, shatter glass, rappel exteriors, lean corners, and
 | :---: | :---: |
 | ![Combat Title Screen](docs/screenshots/title-combat.png) | ![Operators Armory](docs/screenshots/operators-armory.png) |
 
-| Live 3D Firing Range | Blueprint Deploy & Spawn Selection |
+| Live 3D Firing Range | 3D Map Vote & Blueprint Lobby |
 | :---: | :---: |
-| ![3D Firing Range](docs/screenshots/firing-range.png) | ![Siege Blueprint Lobby](docs/screenshots/siege-lobby.png) |
+| ![3D Firing Range](docs/screenshots/firing-range.png) | ![Siege 3D Map Vote Lobby](docs/screenshots/siege-lobby.png) |
 
 <div align="center">
 
-### Live 8v8 Tactical Breach Combat
+### Live 8v8 Tactical Breach Combat (PBR Weapons, 14 Unique Operator Kits & Compounds)
 ![Live Tactical HUD](docs/screenshots/tactical-hud.png)
 
 </div>
@@ -44,6 +44,8 @@ Breach multi-story compounds, shatter glass, rappel exteriors, lean corners, and
 - **Tactical Movement & Gunplay:** `Q` / `E` angular leaning/peeking, `C` crouch, `Z` / `Ctrl` prone (with true eye-height & hitbox reduction), 3 energy weapons (`Pulse Carbine`, `Scatter Prism`, `Rail Lance`), recoil kick, hit-marker pulse, and dynamic camera shake.
 - **Operators & 3D Firing Range:** Dedicated top-bar Armory & live 3D Shooting Range with selectable target distance (`5m` / `10m` / `20m` / `30m`), Bullseye & Dummy modes, real-time scatter plot, accuracy/damage telemetry, and gadget testing.
 - **Smart Multi-Floor AI:** Waypoint-graph pathfinding across staircases and breach lanes, tactical stances, objective planting/defusing, and automatic 8v8 squad balancing.
+- **Cycles-Baked PBR 3D Art & Performance:** 41 hard-surface `.glb` assets (3 hero FPS weapons with animated bolt/mag pivots, 3 articulated operator rigs, 14 unique operator kits, 10 animated gadgets, and architectural facades/props) paired with seamless WebP PBR maps, static shadow baking, and shared GPU materials.
+- **3D Map Vote & Blueprint Spawn Planner:** Accurate 3D PBR arena previews for all 4 sectors with an instant `3D View` / `Blueprint` toggle during Map Vote, followed by interactive floorplan spawn selection.
 - **Desktop + Mobile Touch + Offline Mode:** Built-in twin-stick mobile touch HUD (`?touch=1` or auto-detected on phones/tablets), haptic feedback, and seamless client-side 8v8 AI fallback (`?offline=1` or static GitHub Pages builds).
 
 ---
@@ -116,7 +118,7 @@ Open **`http://localhost:3000`** in your browser. The local Express + WebSocket 
 ```bash
 npm run dev          # Full-stack dev server (Express + WebSockets + Vite on :3000)
 npm run lint         # TypeScript type-check (tsc --noEmit)
-npm test             # Run all 27 unit tests (arena, tactical, simulation, animations, mobile)
+npm test             # Run all 32 unit tests (arena, tactical, simulation, animations, mobile)
 npm run build        # Production web bundle
 npm run build:pages  # Static offline-ready bundle for GitHub Pages (./ base path + 8v8 AI)
 ```

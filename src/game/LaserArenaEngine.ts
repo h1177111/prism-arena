@@ -129,6 +129,7 @@ interface RemoteVisual {
   hitFlashUntil: number;
   hitFlashDurationMs: number;
   hitFlashLethal: boolean;
+  wasHitFlashing: boolean;
   spawnStartAt: number;
   koStartAt: number;
   wasDead: boolean;
@@ -262,6 +263,7 @@ export class LaserArenaEngine {
   private disposed = false;
 
   private currentMapId: MapId = DEFAULT_MAP_ID;
+  private previewMapId: MapId | null = null;
   private brokenIds = new Set<string>();
   private arenaBuild: ReturnType<typeof buildArenaScene>;
   private tacticalWorld: TacticalWorldVisuals;
@@ -407,20 +409,38 @@ export class LaserArenaEngine {
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    // Keep the cheap procedural path on software GL; GLB assets stay unused.
-    setDetailedModelsEnabled(!this.isSoftwareGl);
+    const searchParams =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const forceHighDetail = searchParams?.get('hq') === '1';
+    const requestedPreviewMap = searchParams?.get('previewMap');
+    if (
+      requestedPreviewMap === 'annex' ||
+      requestedPreviewMap === 'foundry' ||
+      requestedPreviewMap === 'estate' ||
+      requestedPreviewMap === 'labyrinth'
+    ) {
+      this.previewMapId = requestedPreviewMap;
+      this.currentMapId = requestedPreviewMap;
+    }
+
+    // Keep the cheap procedural path on software GL unless ?hq=1 is explicitly requested.
+    setDetailedModelsEnabled(!this.isSoftwareGl || forceHighDetail);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl || forceHighDetail,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    const maxDpr = detectTouchEnvironment() ? 1.25 : 1.5;
+    const maxDpr = detectTouchEnvironment() ? 1.0 : 1.25;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, maxDpr));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    const enableShadows = !this.isSoftwareGl || Boolean(this.previewMapId);
+    this.renderer.shadowMap.enabled = enableShadows;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Bake static architecture/facade/prop shadows on demand (0ms per-frame shadow pass overhead!)
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = enableShadows;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -437,19 +457,19 @@ export class LaserArenaEngine {
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.45;
+    this.scene.environmentIntensity = 0.52;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(76, width / height, 0.1, 160);
+    this.camera = new THREE.PerspectiveCamera(this.previewMapId ? 58 : 76, width / height, 0.1, 160);
     this.scene.add(this.camera);
 
-    // Three-point + warm/cool stadium lighting rig
-    const hemi = new THREE.HemisphereLight(0xc7e0ff, 0x1e293b, 1.18);
+    // Three-point + warm/cool stadium lighting rig (single central accent PointLight cuts per-pixel PBR cost)
+    const hemi = new THREE.HemisphereLight(0xc7e0ff, 0x1e293b, 1.26);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffe7c7, 1.55);
+    const keyLight = new THREE.DirectionalLight(0xffe7c7, 1.62);
     keyLight.position.set(24, 38, 18);
-    if (!this.isSoftwareGl) {
+    if (enableShadows) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.left = -45;
@@ -463,24 +483,27 @@ export class LaserArenaEngine {
     }
     this.scene.add(keyLight);
 
-    // 3 Unshadowed accent PointLights (within 4-6 budget)
-    const centerLight = new THREE.PointLight(0xf59e0b, 32, 32, 1.5);
+    // Central unshadowed accent PointLight (keeps PBR specular warmth without 3x per-pixel light loops)
+    const centerLight = new THREE.PointLight(0xf59e0b, 34, 36, 1.45);
     centerLight.position.set(0, 6.5, 0);
     this.scene.add(centerLight);
 
-    const cobaltLight = new THREE.PointLight(0x0ea5e9, 28, 30, 1.5);
-    cobaltLight.position.set(-34, 4.5, 0);
-    this.scene.add(cobaltLight);
-
-    const crimsonLight = new THREE.PointLight(0xe11d48, 28, 30, 1.5);
-    crimsonLight.position.set(34, 4.5, 0);
-    this.scene.add(crimsonLight);
-
     // Build Arena for default map + dedicated Firing Range Bay
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     const initialMap = getMapDefinition(this.currentMapId);
-    this.arenaBuild = buildArenaScene(this.scene, maxAniso, initialMap);
+    this.arenaBuild = buildArenaScene(this.scene, maxAniso, initialMap, () => {
+      this.markShadowsDirty();
+      if (this.previewMapId && typeof window !== 'undefined') {
+        (window as unknown as { __PRISM_PREVIEW_READY?: boolean }).__PRISM_PREVIEW_READY = true;
+      }
+    });
+    if (this.previewMapId) {
+      this.arenaBuild.trussInst.visible = false;
+    }
     this.tacticalWorld = buildTacticalWorldVisuals(this.scene, initialMap);
+    if (this.previewMapId) {
+      this.tacticalWorld.root.visible = false;
+    }
     this.firingRange = buildFiringRangeScene(this.scene, maxAniso);
 
     // Build FPS Blaster Viewmodel
@@ -1009,14 +1032,22 @@ export class LaserArenaEngine {
     }
   }
 
+  private markShadowsDirty(): void {
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
   public setPhase(phase: GamePhase): void {
     const prev = this.phase;
     this.phase = phase;
     const isRangeScene = phase === 'operators' || phase === 'range';
 
     this.arenaBuild.root.visible = !isRangeScene;
-    this.tacticalWorld.root.visible = !isRangeScene && this.latestSnapshot?.mode === 'tactical';
+    this.tacticalWorld.root.visible =
+      !this.previewMapId && !isRangeScene && this.latestSnapshot?.mode === 'tactical';
     this.firingRange.root.visible = isRangeScene;
+    this.markShadowsDirty();
 
     for (const vis of this.remoteVisuals.values()) {
       vis.rig.root.visible = !isRangeScene && !vis.wasDead;
@@ -1181,6 +1212,7 @@ export class LaserArenaEngine {
   }
 
   public ingestSnapshot(snapshot: MatchSnapshot): void {
+    if (this.previewMapId) return;
     const prevMatchId = this.lastLocalMatchId;
     this.latestSnapshot = snapshot;
     this.snapshotPlayerMap.clear();
@@ -1190,7 +1222,7 @@ export class LaserArenaEngine {
 
     // Hot-swap 3D map geometry & tactical sites whenever mapId changes
     const isRangeScene = this.phase === 'operators' || this.phase === 'range';
-    if (snapshot.mapId && snapshot.mapId !== this.currentMapId) {
+    if (!this.previewMapId && snapshot.mapId && snapshot.mapId !== this.currentMapId) {
       this.currentMapId = snapshot.mapId;
       this.brokenIds.clear();
       this.rappelling = false;
@@ -1205,11 +1237,14 @@ export class LaserArenaEngine {
       this.tacticalWorld.dispose();
       this.arenaBuild.dispose();
       const mapDef = getMapDefinition(this.currentMapId);
-      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-      this.arenaBuild = buildArenaScene(this.scene, maxAniso, mapDef);
+      const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+      this.arenaBuild = buildArenaScene(this.scene, maxAniso, mapDef, () => {
+        this.markShadowsDirty();
+      });
       this.tacticalWorld = buildTacticalWorldVisuals(this.scene, mapDef);
       this.arenaBuild.root.visible = !isRangeScene;
       this.tacticalWorld.root.visible = !isRangeScene && snapshot.mode === 'tactical';
+      this.markShadowsDirty();
     }
 
     const roundNumber = snapshot.tactical?.roundNumber ?? 0;
@@ -1283,10 +1318,12 @@ export class LaserArenaEngine {
 
     // Reconcile destructible glass panes and soft breachable walls
     const allowBreakFx = prevMatchId === snapshot.matchId && !isNewRoundStart;
+    let destructiblesChanged = false;
     for (const d of snapshot.destructibles ?? []) {
       const entry = this.arenaBuild.destructibleMeshes.get(d.id);
       if (d.broken) {
         const newlyBroken = !this.brokenIds.has(d.id);
+        if (newlyBroken) destructiblesChanged = true;
         this.brokenIds.add(d.id);
         if (entry) {
           entry.group.visible = false;
@@ -1306,15 +1343,19 @@ export class LaserArenaEngine {
           }
         }
       } else {
+        if (this.brokenIds.has(d.id)) destructiblesChanged = true;
         this.brokenIds.delete(d.id);
         if (entry) {
           entry.group.visible = true;
         }
       }
     }
+    if (destructiblesChanged) {
+      this.markShadowsDirty();
+    }
 
     // Reconcile tactical world visuals (sites, prep barrier, planted charge)
-    const isTactical = !isRangeScene && snapshot.mode === 'tactical';
+    const isTactical = !this.previewMapId && !isRangeScene && snapshot.mode === 'tactical';
     this.tacticalWorld.root.visible = isTactical;
     if (isTactical && snapshot.tactical) {
       const isPrep = snapshot.tactical.roundPhase === 'prep';
@@ -1413,6 +1454,7 @@ export class LaserArenaEngine {
           hitFlashUntil: 0,
           hitFlashDurationMs: 110,
           hitFlashLethal: false,
+          wasHitFlashing: false,
           spawnStartAt: nowPerf,
           koStartAt: isDead ? -9999 : 0,
           wasDead: isDead,
@@ -2387,8 +2429,12 @@ export class LaserArenaEngine {
             : 0;
         const pulseFactor =
           flashPct > 0 ? flashPct * (0.68 + 0.32 * Math.sin(flashPct * Math.PI * 3)) : 0;
-        const flashHex = vis.hitFlashLethal ? 0xfb7185 : 0xfef08a;
-        applyCombatantHitFlash(vis.rig, pulseFactor, flashHex);
+        const isFlashing = pulseFactor > 0.01;
+        if (isFlashing || vis.wasHitFlashing) {
+          const flashHex = vis.hitFlashLethal ? 0xfb7185 : 0xfef08a;
+          applyCombatantHitFlash(vis.rig, pulseFactor, flashHex);
+          vis.wasHitFlashing = isFlashing;
+        }
       }
     }
 
@@ -2413,7 +2459,19 @@ export class LaserArenaEngine {
     }
 
     // Update Local Player Physics & Camera
-    if (this.phase === 'title' || this.phase === 'lobby') {
+    if (this.previewMapId) {
+      const heroCameras: Record<MapId, { pos: [number, number, number]; look: [number, number, number] }> = {
+        annex: { pos: [-29, 10.6, 24], look: [0, 2.8, -1] },
+        foundry: { pos: [31, 11.0, 25], look: [0, 3.0, -1] },
+        estate: { pos: [-28, 10.6, 23], look: [0, 2.8, -1] },
+        labyrinth: { pos: [-25, 10.2, 22], look: [0, 3.0, 0] },
+      };
+      const cam = heroCameras[this.previewMapId];
+      this.camera.position.set(cam.pos[0], cam.pos[1], cam.pos[2]);
+      this.camera.lookAt(cam.look[0], cam.look[1], cam.look[2]);
+      if (this.blaster) this.blaster.root.visible = false;
+      for (const vis of this.remoteVisuals.values()) vis.rig.root.visible = false;
+    } else if (this.phase === 'title' || this.phase === 'lobby') {
       this.titleOrbitAngle += dt * 0.19;
       const r = 34 + Math.sin(this.titleOrbitAngle * 0.6) * 2.5;
       this.camera.position.set(

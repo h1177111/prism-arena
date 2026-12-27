@@ -62,7 +62,16 @@ type PbrTexturePrefix =
 
 const modelCache = new Map<string, Promise<THREE.Group | null>>();
 const pbrBaseTexCache = new Map<string, Promise<THREE.Texture | null>>();
+const pbrConfiguredTexCache = new Map<string, THREE.Texture>();
+const coverMaterialCache = new Map<string, Map<THREE.Material, THREE.Material>>();
 let detailedModelsEnabled = true;
+
+function freezeStaticHierarchy(root: THREE.Object3D): void {
+  root.updateMatrixWorld(true);
+  root.traverse((node) => {
+    node.matrixAutoUpdate = false;
+  });
+}
 
 export function setDetailedModelsEnabled(enabled: boolean): void {
   detailedModelsEnabled = enabled;
@@ -129,7 +138,10 @@ async function applyPbrTextureSet(
   ]);
   if (opts.isDisposed()) return;
 
-  const configure = (src: THREE.Texture, srgb: boolean): THREE.Texture => {
+  const configure = (src: THREE.Texture, kind: 'base' | 'norm' | 'orm', srgb: boolean): THREE.Texture => {
+    const key = `${prefix}:${kind}:${opts.repeatX}:${opts.repeatY}:${opts.maxAnisotropy}`;
+    const existing = pbrConfiguredTexCache.get(key);
+    if (existing) return existing;
     const tex = src.clone();
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
@@ -138,21 +150,21 @@ async function applyPbrTextureSet(
     tex.anisotropy = opts.maxAnisotropy;
     tex.channel = 0;
     tex.needsUpdate = true;
-    opts.disposables.push(tex);
+    pbrConfiguredTexCache.set(key, tex);
     return tex;
   };
 
   if (baseTex) {
-    material.map = configure(baseTex, true);
+    material.map = configure(baseTex, 'base', true);
   }
   if (normTex) {
     const ns = opts.normalScale ?? 0.75;
-    material.normalMap = configure(normTex, false);
+    material.normalMap = configure(normTex, 'norm', false);
     material.normalScale.set(ns, ns);
     material.bumpMap = null;
   }
   if (ormTex) {
-    const orm = configure(ormTex, false);
+    const orm = configure(ormTex, 'orm', false);
     material.roughnessMap = orm;
     material.metalnessMap = orm;
     material.aoMap = orm;
@@ -165,10 +177,15 @@ async function applyPbrTextureSet(
 
 function cloneGlbSubtree(
   source: THREE.Object3D,
-  opts: { castShadow?: boolean; receiveShadow?: boolean } = {}
+  opts: {
+    castShadow?: boolean;
+    receiveShadow?: boolean;
+    shareMaterials?: boolean;
+    materialCache?: Map<THREE.Material, THREE.Material>;
+  } = {}
 ): { object: THREE.Object3D; materials: THREE.Material[] } {
   const object = source.clone(true);
-  const materialMap = new Map<THREE.Material, THREE.Material>();
+  const materialMap = opts.materialCache ?? new Map<THREE.Material, THREE.Material>();
   const materials: THREE.Material[] = [];
 
   object.traverse((node) => {
@@ -177,6 +194,15 @@ function cloneGlbSubtree(
     mesh.userData.sharedGeometry = true;
     if (opts.castShadow !== undefined) mesh.castShadow = opts.castShadow;
     if (opts.receiveShadow !== undefined) mesh.receiveShadow = opts.receiveShadow;
+
+    if (opts.shareMaterials) {
+      mesh.userData.sharedMaterial = true;
+      return;
+    }
+
+    if (opts.materialCache) {
+      mesh.userData.sharedMaterial = true;
+    }
 
     const cloneMat = (mat: THREE.Material): THREE.Material => {
       const existing = materialMap.get(mat);
@@ -400,6 +426,7 @@ function createContactShadowTexture(): THREE.CanvasTexture {
 export interface ArenaBuildResult {
   root: THREE.Group;
   prismCore: THREE.Group;
+  trussInst: THREE.InstancedMesh;
   wallMeshes: THREE.Object3D[];
   destructibleMeshes: Map<string, { group: THREE.Group; box: ArenaBox }>;
   dispose: () => void;
@@ -408,13 +435,15 @@ export interface ArenaBuildResult {
 export function buildArenaScene(
   scene: THREE.Scene,
   maxAnisotropy: number,
-  mapDef: MapDefinition = getMapDefinition('annex')
+  mapDef: MapDefinition = getMapDefinition('annex'),
+  onLandmarksReady?: () => void
 ): ArenaBuildResult {
   const root = new THREE.Group();
   root.name = `ArenaMap_${mapDef.id}`;
   scene.add(root);
 
   const disposables: Array<{ dispose: () => void }> = [];
+  const pbrTasks: Array<Promise<void>> = [];
   const wallMeshes: THREE.Object3D[] = [];
   const destructibleMeshes = new Map<string, { group: THREE.Group; box: ArenaBox }>();
   const coverSlots: Array<{ group: THREE.Group; box: ArenaBox }> = [];
@@ -442,15 +471,17 @@ export function buildArenaScene(
   root.add(floor);
   disposables.push(floorGeo, floorMat);
 
-  void applyPbrTextureSet(floorMat, 'floor_tactical', {
-    maxAnisotropy,
-    repeatX: 21,
-    repeatY: 21,
-    normalScale: 0.7,
-    aoMapIntensity: 0.85,
-    disposables,
-    isDisposed: () => disposed,
-  });
+  pbrTasks.push(
+    applyPbrTextureSet(floorMat, 'floor_tactical', {
+      maxAnisotropy,
+      repeatX: 21,
+      repeatY: 21,
+      normalScale: 0.7,
+      aoMapIntensity: 0.85,
+      disposables,
+      isDisposed: () => disposed,
+    })
+  );
 
   // Interior Building Flooring Contrast Pad (for compound maps, cleanly lifted with polygonOffset)
   if (mapDef.id !== 'labyrinth') {
@@ -472,15 +503,17 @@ export function buildArenaScene(
     root.add(intFloor);
     disposables.push(intFloorGeo, intFloorMat);
 
-    void applyPbrTextureSet(intFloorMat, 'floor_tactical', {
-      maxAnisotropy,
-      repeatX: Math.max(4, Math.round(padW / 3.6)),
-      repeatY: Math.max(4, Math.round(padD / 3.6)),
-      normalScale: 0.65,
-      aoMapIntensity: 0.85,
-      disposables,
-      isDisposed: () => disposed,
-    });
+    pbrTasks.push(
+      applyPbrTextureSet(intFloorMat, 'floor_tactical', {
+        maxAnisotropy,
+        repeatX: Math.max(4, Math.round(padW / 3.6)),
+        repeatY: Math.max(4, Math.round(padD / 3.6)),
+        normalScale: 0.65,
+        aoMapIntensity: 0.85,
+        disposables,
+        isDisposed: () => disposed,
+      })
+    );
   }
 
   // Team Wing Staging Accent Strips (depthWrite: false + strong polygonOffset prevents ground flicker)
@@ -612,60 +645,62 @@ export function buildArenaScene(
   );
 
   // Upgrade architectural materials with seamless 1024px/2048px PBR sets (BaseColor, Normal, ORM)
-  void applyPbrTextureSet(wallMat, 'wall_concrete', {
-    maxAnisotropy,
-    repeatX: 1,
-    repeatY: 1,
-    normalScale: 0.8,
-    aoMapIntensity: 0.85,
-    disposables,
-    isDisposed: () => disposed,
-  });
-  void applyPbrTextureSet(interiorWallMat, 'wall_interior', {
-    maxAnisotropy,
-    repeatX: 1,
-    repeatY: 1,
-    normalScale: 0.7,
-    aoMapIntensity: 0.85,
-    disposables,
-    isDisposed: () => disposed,
-  });
-  void applyPbrTextureSet(softWallMat, 'soft_wall_breach', {
-    maxAnisotropy,
-    repeatX: 1,
-    repeatY: 1,
-    normalScale: 0.85,
-    aoMapIntensity: 0.9,
-    disposables,
-    isDisposed: () => disposed,
-  });
-  void applyPbrTextureSet(deckMat, 'metal_trim', {
-    maxAnisotropy,
-    repeatX: 1,
-    repeatY: 1,
-    normalScale: 0.7,
-    aoMapIntensity: 0.8,
-    disposables,
-    isDisposed: () => disposed,
-  });
-  void applyPbrTextureSet(slabMat, 'wall_interior', {
-    maxAnisotropy,
-    repeatX: 1,
-    repeatY: 1,
-    normalScale: 0.55,
-    aoMapIntensity: 0.75,
-    disposables,
-    isDisposed: () => disposed,
-  });
-  void applyPbrTextureSet(plinthMat, 'metal_trim', {
-    maxAnisotropy,
-    repeatX: 1,
-    repeatY: 1,
-    normalScale: 0.65,
-    aoMapIntensity: 0.8,
-    disposables,
-    isDisposed: () => disposed,
-  });
+  pbrTasks.push(
+    applyPbrTextureSet(wallMat, 'wall_concrete', {
+      maxAnisotropy,
+      repeatX: 1,
+      repeatY: 1,
+      normalScale: 0.8,
+      aoMapIntensity: 0.85,
+      disposables,
+      isDisposed: () => disposed,
+    }),
+    applyPbrTextureSet(interiorWallMat, 'wall_interior', {
+      maxAnisotropy,
+      repeatX: 1,
+      repeatY: 1,
+      normalScale: 0.7,
+      aoMapIntensity: 0.85,
+      disposables,
+      isDisposed: () => disposed,
+    }),
+    applyPbrTextureSet(softWallMat, 'soft_wall_breach', {
+      maxAnisotropy,
+      repeatX: 1,
+      repeatY: 1,
+      normalScale: 0.85,
+      aoMapIntensity: 0.9,
+      disposables,
+      isDisposed: () => disposed,
+    }),
+    applyPbrTextureSet(deckMat, 'metal_trim', {
+      maxAnisotropy,
+      repeatX: 1,
+      repeatY: 1,
+      normalScale: 0.7,
+      aoMapIntensity: 0.8,
+      disposables,
+      isDisposed: () => disposed,
+    }),
+    applyPbrTextureSet(slabMat, 'wall_interior', {
+      maxAnisotropy,
+      repeatX: 1,
+      repeatY: 1,
+      normalScale: 0.55,
+      aoMapIntensity: 0.75,
+      disposables,
+      isDisposed: () => disposed,
+    }),
+    applyPbrTextureSet(plinthMat, 'metal_trim', {
+      maxAnisotropy,
+      repeatX: 1,
+      repeatY: 1,
+      normalScale: 0.65,
+      aoMapIntensity: 0.8,
+      disposables,
+      isDisposed: () => disposed,
+    })
+  );
 
   const staticBuckets = {
     wallNoShadow: [] as THREE.BufferGeometry[],
@@ -920,6 +955,8 @@ export function buildArenaScene(
     const mesh = new THREE.Mesh(merged, mat);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = receiveShadow;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     root.add(mesh);
     wallMeshes.push(mesh);
     disposables.push(merged);
@@ -994,6 +1031,8 @@ export function buildArenaScene(
   }
   trussInst.instanceMatrix.needsUpdate = true;
   trussInst.computeBoundingSphere();
+  trussInst.matrixAutoUpdate = false;
+  trussInst.updateMatrix();
   root.add(trussInst);
   disposables.push(beamGeo, beamMat);
 
@@ -1037,20 +1076,25 @@ export function buildArenaScene(
   root.add(prismCore);
   disposables.push(outerOctGeo, outerOctMat, ringGeo, ringMat);
 
-  void mountArenaLandmarks(
-    root,
-    prismCore,
-    coverSlots,
-    glassSlots,
-    mapDef.id,
-    hasCenterDais,
-    disposables,
-    () => disposed
-  );
+  void Promise.all([
+    ...pbrTasks,
+    mountArenaLandmarks(
+      root,
+      prismCore,
+      coverSlots,
+      glassSlots,
+      mapDef.id,
+      hasCenterDais,
+      () => disposed
+    ),
+  ]).then(() => {
+    if (!disposed) onLandmarksReady?.();
+  });
 
   return {
     root,
     prismCore,
+    trussInst,
     wallMeshes,
     destructibleMeshes,
     dispose: () => {
@@ -1124,8 +1168,8 @@ async function mountArenaLandmarks(
   glassSlots: Array<{ box: ArenaBox; fallbackFrames: THREE.Object3D[] }>,
   mapId: MapId,
   hasCenterDais: boolean,
-  disposables: Array<{ dispose: () => void }>,
-  isDisposed: () => boolean
+  isDisposed: () => boolean,
+  onLandmarksReady?: () => void
 ): Promise<void> {
   const facadeFile = MAP_FACADE_FILES[mapId];
   const [spire, cover, windowFrame, facade, hvacRoof, crateTactical, serverRack, consoleDesk] =
@@ -1144,16 +1188,23 @@ async function mountArenaLandmarks(
   if (spire && hasCenterDais) {
     const base = spire.getObjectByName('SpireBase');
     if (base) {
-      const clonedBase = cloneGlbSubtree(base, { castShadow: true, receiveShadow: true });
-      disposables.push(...clonedBase.materials);
+      const clonedBase = cloneGlbSubtree(base, {
+        castShadow: true,
+        receiveShadow: true,
+        shareMaterials: true,
+      });
       clonedBase.object.position.set(0, 0.7, 0);
       root.add(clonedBase.object);
+      freezeStaticHierarchy(clonedBase.object);
     }
 
     const crystal = spire.getObjectByName('SpireCrystal');
     if (crystal) {
-      const clonedCrystal = cloneGlbSubtree(crystal, { castShadow: true, receiveShadow: true });
-      disposables.push(...clonedCrystal.materials);
+      const clonedCrystal = cloneGlbSubtree(crystal, {
+        castShadow: false,
+        receiveShadow: true,
+        shareMaterials: true,
+      });
       clonedCrystal.object.position.set(0, 0, 0);
       for (const child of [...prismCore.children]) prismCore.remove(child);
       prismCore.userData.ring1 = undefined;
@@ -1165,15 +1216,28 @@ async function mountArenaLandmarks(
   if (cover) {
     for (const slot of coverSlots) {
       const { box, group } = slot;
-      const cloned = cloneGlbSubtree(cover, { castShadow: true, receiveShadow: true });
-      disposables.push(...cloned.materials);
-      const tint =
-        box.team === 'cobalt'
-          ? TEAM_COLORS.cobalt.hex
-          : box.team === 'crimson'
-            ? TEAM_COLORS.crimson.hex
-            : 0xf59e0b;
-      tintCoverMaterials(cloned.materials, tint);
+      const teamKey = box.team ?? 'neutral';
+      let cachedMap = coverMaterialCache.get(teamKey);
+      const isNewCache = !cachedMap;
+      if (!cachedMap) {
+        cachedMap = new Map<THREE.Material, THREE.Material>();
+        coverMaterialCache.set(teamKey, cachedMap);
+      }
+
+      const cloned = cloneGlbSubtree(cover, {
+        castShadow: true,
+        receiveShadow: true,
+        materialCache: cachedMap,
+      });
+      if (isNewCache && cloned.materials.length > 0) {
+        const tint =
+          box.team === 'cobalt'
+            ? TEAM_COLORS.cobalt.hex
+            : box.team === 'crimson'
+              ? TEAM_COLORS.crimson.hex
+              : 0xf59e0b;
+        tintCoverMaterials(cloned.materials, tint);
+      }
 
       const w = Math.max(0.05, box.maxX - box.minX);
       const h = Math.max(0.05, box.maxY - box.minY);
@@ -1184,6 +1248,7 @@ async function mountArenaLandmarks(
       for (const child of group.children) {
         if (child !== cloned.object) child.visible = false;
       }
+      freezeStaticHierarchy(group);
     }
   }
 
@@ -1197,8 +1262,11 @@ async function mountArenaLandmarks(
       const cx = (box.minX + box.maxX) / 2;
       const cz = (box.minZ + box.maxZ) / 2;
 
-      const cloned = cloneGlbSubtree(windowFrame, { castShadow: false, receiveShadow: true });
-      disposables.push(...cloned.materials);
+      const cloned = cloneGlbSubtree(windowFrame, {
+        castShadow: false,
+        receiveShadow: true,
+        shareMaterials: true,
+      });
       cloned.object.position.set(cx, box.minY, cz);
       if (d > w) {
         cloned.object.rotation.y = Math.PI / 2;
@@ -1207,16 +1275,21 @@ async function mountArenaLandmarks(
         cloned.object.scale.set(w, h, Math.max(0.46, d + 0.14));
       }
       root.add(cloned.object);
+      freezeStaticHierarchy(cloned.object);
       for (const f of fallbackFrames) f.visible = false;
     }
   }
 
   // Mount 1:1 world-aligned exterior architectural facade shell overlay
   if (facade) {
-    const clonedFacade = cloneGlbSubtree(facade, { castShadow: true, receiveShadow: true });
-    disposables.push(...clonedFacade.materials);
+    const clonedFacade = cloneGlbSubtree(facade, {
+      castShadow: true,
+      receiveShadow: true,
+      shareMaterials: true,
+    });
     clonedFacade.object.position.set(0, 0, 0);
     root.add(clonedFacade.object);
+    freezeStaticHierarchy(clonedFacade.object);
   }
 
   // Mount modular architectural & interior props off nav chokepoints
@@ -1230,12 +1303,18 @@ async function mountArenaLandmarks(
   for (const p of placements) {
     const tpl = propTemplates[p.kind];
     if (!tpl) continue;
-    const cloned = cloneGlbSubtree(tpl, { castShadow: true, receiveShadow: true });
-    disposables.push(...cloned.materials);
+    const cloned = cloneGlbSubtree(tpl, {
+      castShadow: true,
+      receiveShadow: true,
+      shareMaterials: true,
+    });
     cloned.object.position.set(p.x, p.y, p.z);
     if (p.rotY) cloned.object.rotation.y = p.rotY;
     root.add(cloned.object);
+    freezeStaticHierarchy(cloned.object);
   }
+
+  onLandmarksReady?.();
 }
 
 function tintCoverMaterials(materials: THREE.Material[], color: number): void {
@@ -1712,7 +1791,8 @@ export function buildCombatantRig(
   // Async mount articulated PBR operator archetype GLB onto the exact animation pivots
   void loadModel(MODEL_FILES[archetype]).then((template) => {
     if (!template || isDisposedObject(root)) return;
-    const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+    // Dynamic combatants use grounded contact-shadow discs instead of per-frame shadow-map rasterization
+    const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
 
     for (const mat of cloned.materials) {
       if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
@@ -1824,7 +1904,7 @@ export function buildCombatantRig(
 
     void loadModel(`op_kit_${nextOpId}.glb`).then((template) => {
       if (!template || isDisposedObject(root) || reqId !== kitRequestSeq) return;
-      const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+      const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
 
       for (const mat of cloned.materials) {
         if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
@@ -2381,7 +2461,7 @@ export function buildTacticalWorldVisuals(
   let disposed = false;
   void loadModel(MODEL_FILES.objectiveCharge).then((template) => {
     if (!template || disposed) return;
-    const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+    const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
     disposables.push(...cloned.materials);
     const pulseMaterials: THREE.MeshStandardMaterial[] = [];
     for (const mat of cloned.materials) {
@@ -2426,7 +2506,7 @@ function mountGadgetModel(
   if (!file) return;
   void loadModel(file).then((template) => {
     if (!template || isDisposedObject(group)) return;
-    const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+    const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
     const teamPalette = TEAM_COLORS[team];
     const pulseMaterials: THREE.MeshStandardMaterial[] = [];
 
