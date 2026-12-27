@@ -3,7 +3,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ARENA_HALF_SIZE, type ArenaBox } from '../shared/arena.ts';
 import { getMapDefinition, type MapDefinition } from '../shared/maps.ts';
-import type { BotArchetype, GadgetKind, PickupKind, TeamId, WeaponId } from '../shared/types.ts';
+import { OPERATORS, type OperatorId } from '../shared/operators.ts';
+import type { BotArchetype, GadgetKind, MapId, PickupKind, TeamId, WeaponId } from '../shared/types.ts';
 
 export const TEAM_COLORS: Record<TeamId, { hex: number; css: string; emissive: number }> = {
   cobalt: { hex: 0x0ea5e9, css: '#22d3ee', emissive: 0x06b6d4 },
@@ -15,15 +16,61 @@ const MODEL_FILES = {
   marksman: 'player_marksman.glb',
   bastion: 'player_bastion.glb',
   blaster: 'blaster_viewmodel.glb',
+  weapon_pulse: 'weapon_pulse.glb',
+  weapon_scatter: 'weapon_scatter.glb',
+  weapon_rail: 'weapon_rail.glb',
   spire: 'center_spire.glb',
   cover: 'cover_module.glb',
+  windowFrame: 'arch_window_frame.glb',
+  hvacRoof: 'arch_hvac_roof.glb',
+  crateTactical: 'prop_crate_tactical.glb',
+  serverRack: 'prop_server_rack.glb',
+  consoleDesk: 'prop_console_desk.glb',
+  objectiveCharge: 'gadget_objective_charge.glb',
 } as const;
 
+const WEAPON_MODEL_FILES: Record<WeaponId, string> = {
+  pulse: MODEL_FILES.weapon_pulse,
+  scatter: MODEL_FILES.weapon_scatter,
+  rail: MODEL_FILES.weapon_rail,
+};
+
+const GADGET_MODEL_FILES: Record<GadgetKind, string> = {
+  thermic_charge: 'gadget_thermic_charge.glb',
+  breach_charge: 'gadget_breach_charge.glb',
+  vest_crate: 'gadget_vest_crate.glb',
+  disruptor_node: 'gadget_disruptor_node.glb',
+  arc_coil: 'gadget_arc_coil.glb',
+  interceptor_pylon: 'gadget_interceptor_pylon.glb',
+  smoke_cloud: 'gadget_smoke_canister.glb',
+  holo_barricade: 'gadget_holo_barricade.glb',
+  stasis_anchor: 'gadget_stasis_anchor.glb',
+};
+
+const MAP_FACADE_FILES: Partial<Record<MapId, string>> = {
+  annex: 'map_annex_facade.glb',
+  foundry: 'map_foundry_facade.glb',
+  estate: 'map_estate_facade.glb',
+};
+
+type PbrTexturePrefix =
+  | 'floor_tactical'
+  | 'wall_concrete'
+  | 'wall_interior'
+  | 'soft_wall_breach'
+  | 'metal_trim';
+
 const modelCache = new Map<string, Promise<THREE.Group | null>>();
+const pbrBaseTexCache = new Map<string, Promise<THREE.Texture | null>>();
 let detailedModelsEnabled = true;
 
 export function setDetailedModelsEnabled(enabled: boolean): void {
   detailedModelsEnabled = enabled;
+}
+
+function resolveAssetBase(): string {
+  const rawBase = import.meta.env.BASE_URL || '/';
+  return rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 }
 
 function loadModel(file: string): Promise<THREE.Group | null> {
@@ -31,8 +78,7 @@ function loadModel(file: string): Promise<THREE.Group | null> {
   const cached = modelCache.get(file);
   if (cached) return cached;
 
-  const rawBase = import.meta.env.BASE_URL || '/';
-  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const base = resolveAssetBase();
   const request = new GLTFLoader()
     .loadAsync(`${base}models/${file}`)
     .then((gltf) => gltf.scene)
@@ -44,13 +90,144 @@ function loadModel(file: string): Promise<THREE.Group | null> {
   return request;
 }
 
-function markModelShadows(instance: THREE.Object3D): void {
-  instance.traverse((object) => {
-    const mesh = object as THREE.Mesh;
+function loadBaseTexture(file: string): Promise<THREE.Texture | null> {
+  if (!detailedModelsEnabled) return Promise.resolve(null);
+  const cached = pbrBaseTexCache.get(file);
+  if (cached) return cached;
+
+  const base = resolveAssetBase();
+  const request = new THREE.TextureLoader()
+    .loadAsync(`${base}textures/${file}`)
+    .catch((error: unknown) => {
+      console.warn(`[models] could not load texture ${file}; keeping procedural fallback`, error);
+      return null;
+    });
+  pbrBaseTexCache.set(file, request);
+  return request;
+}
+
+async function applyPbrTextureSet(
+  material: THREE.MeshStandardMaterial,
+  prefix: PbrTexturePrefix,
+  opts: {
+    maxAnisotropy: number;
+    repeatX: number;
+    repeatY: number;
+    normalScale?: number;
+    aoMapIntensity?: number;
+    roughness?: number;
+    metalness?: number;
+    disposables: Array<{ dispose: () => void }>;
+    isDisposed: () => boolean;
+  }
+): Promise<void> {
+  if (!detailedModelsEnabled) return;
+  const [baseTex, normTex, ormTex] = await Promise.all([
+    loadBaseTexture(`${prefix}_basecolor.webp`),
+    loadBaseTexture(`${prefix}_normal.webp`),
+    loadBaseTexture(`${prefix}_orm.webp`),
+  ]);
+  if (opts.isDisposed()) return;
+
+  const configure = (src: THREE.Texture, srgb: boolean): THREE.Texture => {
+    const tex = src.clone();
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(opts.repeatX, opts.repeatY);
+    tex.anisotropy = opts.maxAnisotropy;
+    tex.channel = 0;
+    tex.needsUpdate = true;
+    opts.disposables.push(tex);
+    return tex;
+  };
+
+  if (baseTex) {
+    material.map = configure(baseTex, true);
+  }
+  if (normTex) {
+    const ns = opts.normalScale ?? 0.75;
+    material.normalMap = configure(normTex, false);
+    material.normalScale.set(ns, ns);
+    material.bumpMap = null;
+  }
+  if (ormTex) {
+    const orm = configure(ormTex, false);
+    material.roughnessMap = orm;
+    material.metalnessMap = orm;
+    material.aoMap = orm;
+    material.aoMapIntensity = opts.aoMapIntensity ?? 0.85;
+    material.roughness = opts.roughness ?? 1.0;
+    material.metalness = opts.metalness ?? 1.0;
+  }
+  material.needsUpdate = true;
+}
+
+function cloneGlbSubtree(
+  source: THREE.Object3D,
+  opts: { castShadow?: boolean; receiveShadow?: boolean } = {}
+): { object: THREE.Object3D; materials: THREE.Material[] } {
+  const object = source.clone(true);
+  const materialMap = new Map<THREE.Material, THREE.Material>();
+  const materials: THREE.Material[] = [];
+
+  object.traverse((node) => {
+    const mesh = node as THREE.Mesh;
     if (!mesh.isMesh) return;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
+    mesh.userData.sharedGeometry = true;
+    if (opts.castShadow !== undefined) mesh.castShadow = opts.castShadow;
+    if (opts.receiveShadow !== undefined) mesh.receiveShadow = opts.receiveShadow;
+
+    const cloneMat = (mat: THREE.Material): THREE.Material => {
+      const existing = materialMap.get(mat);
+      if (existing) return existing;
+      const cloned = mat.clone();
+      cloned.name = mat.name;
+      materialMap.set(mat, cloned);
+      materials.push(cloned);
+      return cloned;
+    };
+
+    mesh.material = Array.isArray(mesh.material)
+      ? mesh.material.map((m) => cloneMat(m))
+      : cloneMat(mesh.material);
   });
+
+  return { object, materials };
+}
+
+function scaleBoxUVs(
+  geo: THREE.BoxGeometry,
+  w: number,
+  h: number,
+  d: number,
+  tileMeters: number
+): void {
+  const uv = geo.attributes.uv;
+  if (!uv || uv.count < 24) return;
+  const inv = 1 / Math.max(0.25, tileMeters);
+  const faceDims: Array<[number, number]> = [
+    [d, h], // +X
+    [d, h], // -X
+    [w, d], // +Y
+    [w, d], // -Y
+    [w, h], // +Z
+    [w, h], // -Z
+  ];
+  for (let face = 0; face < 6; face++) {
+    const [fw, fh] = faceDims[face];
+    const su = Math.max(0.25, fw * inv);
+    const sv = Math.max(0.25, fh * inv);
+    const start = face * 4;
+    for (let i = 0; i < 4; i++) {
+      uv.setXY(start + i, uv.getX(start + i) * su, uv.getY(start + i) * sv);
+    }
+  }
+  uv.needsUpdate = true;
+}
+
+function isDisposedObject(root: THREE.Object3D): boolean {
+  return Boolean(root.userData.__disposed);
 }
 
 function createArenaFloorTextures(maxAnisotropy: number): {
@@ -241,6 +418,7 @@ export function buildArenaScene(
   const wallMeshes: THREE.Object3D[] = [];
   const destructibleMeshes = new Map<string, { group: THREE.Group; box: ArenaBox }>();
   const coverSlots: Array<{ group: THREE.Group; box: ArenaBox }> = [];
+  const glassSlots: Array<{ box: ArenaBox; fallbackFrames: THREE.Object3D[] }> = [];
   let disposed = false;
 
   const floorTex = createArenaFloorTextures(maxAnisotropy);
@@ -264,13 +442,23 @@ export function buildArenaScene(
   root.add(floor);
   disposables.push(floorGeo, floorMat);
 
+  void applyPbrTextureSet(floorMat, 'floor_tactical', {
+    maxAnisotropy,
+    repeatX: 21,
+    repeatY: 21,
+    normalScale: 0.7,
+    aoMapIntensity: 0.85,
+    disposables,
+    isDisposed: () => disposed,
+  });
+
   // Interior Building Flooring Contrast Pad (for compound maps, cleanly lifted with polygonOffset)
   if (mapDef.id !== 'labyrinth') {
     const padW = mapDef.id === 'foundry' ? 42.2 : mapDef.id === 'estate' ? 34.2 : 38.2;
     const padD = mapDef.id === 'foundry' ? 36.2 : mapDef.id === 'estate' ? 30.2 : 34.2;
     const intFloorGeo = new THREE.PlaneGeometry(padW, padD);
     const intFloorMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2232,
+      color: 0xb8c5d6,
       roughness: 0.56,
       metalness: 0.16,
       polygonOffset: true,
@@ -283,6 +471,16 @@ export function buildArenaScene(
     intFloor.receiveShadow = true;
     root.add(intFloor);
     disposables.push(intFloorGeo, intFloorMat);
+
+    void applyPbrTextureSet(intFloorMat, 'floor_tactical', {
+      maxAnisotropy,
+      repeatX: Math.max(4, Math.round(padW / 3.6)),
+      repeatY: Math.max(4, Math.round(padD / 3.6)),
+      normalScale: 0.65,
+      aoMapIntensity: 0.85,
+      disposables,
+      isDisposed: () => disposed,
+    });
   }
 
   // Team Wing Staging Accent Strips (depthWrite: false + strong polygonOffset prevents ground flicker)
@@ -320,7 +518,7 @@ export function buildArenaScene(
   root.add(crimsonZone);
   disposables.push(stripeGeo, cobaltFloorMat, crimsonFloorMat);
 
-  // Shared Architectural Materials
+  // Shared Architectural Materials (upgraded asynchronously with seamless PBR texture sets)
   const wallMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: panelTex.map,
@@ -328,6 +526,14 @@ export function buildArenaScene(
     bumpScale: 0.04,
     roughness: 0.66,
     metalness: 0.22,
+  });
+  const interiorWallMat = new THREE.MeshStandardMaterial({
+    color: 0xe6edf6,
+    map: panelTex.map,
+    bumpMap: panelTex.bumpMap,
+    bumpScale: 0.035,
+    roughness: 0.62,
+    metalness: 0.18,
   });
   const softWallMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -348,12 +554,12 @@ export function buildArenaScene(
     depthWrite: false,
   });
   const deckMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
+    color: 0xd0dce9,
     roughness: 0.45,
     metalness: 0.45,
   });
   const slabMat = new THREE.MeshStandardMaterial({
-    color: 0x263246,
+    color: 0xc2cfe0,
     roughness: 0.52,
     metalness: 0.32,
   });
@@ -379,7 +585,7 @@ export function buildArenaScene(
     metalness: 0.1,
   });
   const plinthMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
+    color: 0x8ea0b8,
     roughness: 0.78,
     metalness: 0.35,
   });
@@ -393,6 +599,7 @@ export function buildArenaScene(
 
   disposables.push(
     wallMat,
+    interiorWallMat,
     softWallMat,
     glassMat,
     deckMat,
@@ -404,9 +611,66 @@ export function buildArenaScene(
     cableMat
   );
 
+  // Upgrade architectural materials with seamless 1024px/2048px PBR sets (BaseColor, Normal, ORM)
+  void applyPbrTextureSet(wallMat, 'wall_concrete', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.8,
+    aoMapIntensity: 0.85,
+    disposables,
+    isDisposed: () => disposed,
+  });
+  void applyPbrTextureSet(interiorWallMat, 'wall_interior', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.7,
+    aoMapIntensity: 0.85,
+    disposables,
+    isDisposed: () => disposed,
+  });
+  void applyPbrTextureSet(softWallMat, 'soft_wall_breach', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.85,
+    aoMapIntensity: 0.9,
+    disposables,
+    isDisposed: () => disposed,
+  });
+  void applyPbrTextureSet(deckMat, 'metal_trim', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.7,
+    aoMapIntensity: 0.8,
+    disposables,
+    isDisposed: () => disposed,
+  });
+  void applyPbrTextureSet(slabMat, 'wall_interior', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.55,
+    aoMapIntensity: 0.75,
+    disposables,
+    isDisposed: () => disposed,
+  });
+  void applyPbrTextureSet(plinthMat, 'metal_trim', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.65,
+    aoMapIntensity: 0.8,
+    disposables,
+    isDisposed: () => disposed,
+  });
+
   const staticBuckets = {
     wallNoShadow: [] as THREE.BufferGeometry[],
     wallShadow: [] as THREE.BufferGeometry[],
+    interiorWall: [] as THREE.BufferGeometry[],
     slab: [] as THREE.BufferGeometry[],
     deck: [] as THREE.BufferGeometry[],
     plinth: [] as THREE.BufferGeometry[],
@@ -422,9 +686,11 @@ export function buildArenaScene(
     d: number,
     tx: number,
     ty: number,
-    tz: number
+    tz: number,
+    tileMeters = 3.4
   ) => {
     const geo = new THREE.BoxGeometry(w, h, d);
+    scaleBoxUVs(geo, w, h, d, tileMeters);
     geo.translate(tx, ty, tz);
     bucket.push(geo);
   };
@@ -460,6 +726,7 @@ export function buildArenaScene(
       group.add(botFrame);
       disposables.push(topFrameGeo);
 
+      glassSlots.push({ box, fallbackFrames: [topFrame, botFrame] });
       destructibleMeshes.set(box.id, { group, box });
       root.add(group);
       continue;
@@ -470,6 +737,7 @@ export function buildArenaScene(
       group.position.set(cx, cy, cz);
 
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      scaleBoxUVs(bodyGeo, w, h, d, 3.4);
       const body = new THREE.Mesh(bodyGeo, softWallMat);
       body.castShadow = true;
       body.receiveShadow = true;
@@ -492,16 +760,52 @@ export function buildArenaScene(
       continue;
     }
 
-    // Batch ALL static boxes (walls, cover, slabs, platforms) into merged geometry buckets to slash GPU draw calls
+    if (box.kind === 'cover') {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      scaleBoxUVs(bodyGeo, w, h, d, 2.8);
+      const body = new THREE.Mesh(bodyGeo, wallMat);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
+      const trimMat =
+        box.team === 'cobalt'
+          ? trimCobaltMat
+          : box.team === 'crimson'
+            ? trimCrimsonMat
+            : trimNeutralMat;
+      const trimGeo = new THREE.BoxGeometry(w + 0.06, 0.1, d + 0.06);
+      const trim = new THREE.Mesh(trimGeo, trimMat);
+      trim.position.y = h / 2 - 0.18;
+      group.add(trim);
+      disposables.push(trimGeo);
+
+      const pGeo = new THREE.BoxGeometry(w + 0.14, 0.18, d + 0.14);
+      const pMesh = new THREE.Mesh(pGeo, plinthMat);
+      pMesh.position.y = -h / 2 + 0.12;
+      group.add(pMesh);
+      disposables.push(pGeo);
+
+      coverSlots.push({ group, box });
+      root.add(group);
+      continue;
+    }
+
+    // Batch ALL static boxes (walls, pillars, slabs, platforms) into merged geometry buckets to slash GPU draw calls
     if (box.kind === 'floor_slab') {
       // Single clean slab volume with zero coplanar top/bottom trim so floors NEVER Z-fight or flicker
-      pushBox(staticBuckets.slab, w, h, d, cx, cy, cz);
+      pushBox(staticBuckets.slab, w, h, d, cx, cy, cz, 4.0);
     } else if (box.kind === 'platform') {
-      pushBox(staticBuckets.deck, w, h, d, cx, cy, cz);
+      pushBox(staticBuckets.deck, w, h, d, cx, cy, cz, 3.0);
       // Recessed side-only accent collar well below walkable top (maxY - 0.06) to prevent top-face Z-fighting
       pushBox(staticBuckets.trimNeutral, w + 0.06, 0.08, d + 0.06, cx, cy + h / 2 - 0.12, cz);
-    } else if (box.kind === 'cover' || box.kind === 'pillar' || box.kind === 'base_arch') {
-      pushBox(staticBuckets.wallShadow, w, h, d, cx, cy, cz);
+    } else if (box.kind === 'pillar' || box.kind === 'base_arch') {
+      pushBox(staticBuckets.wallShadow, w, h, d, cx, cy, cz, 3.4);
       const trimBucket =
         box.team === 'cobalt'
           ? staticBuckets.trimCobalt
@@ -510,10 +814,24 @@ export function buildArenaScene(
             : staticBuckets.trimNeutral;
       pushBox(trimBucket, w + 0.06, 0.1, d + 0.06, cx, cy + h / 2 - 0.18, cz);
       // Keep base plinth lifted 0.03 above y=0 so it never Z-fights with ground/interior floor planes
-      pushBox(staticBuckets.plinth, w + 0.14, 0.18, d + 0.14, cx, cy - h / 2 + 0.12, cz);
+      pushBox(staticBuckets.plinth, w + 0.14, 0.18, d + 0.14, cx, cy - h / 2 + 0.12, cz, 2.8);
     } else {
-      // wall
-      pushBox(staticBuckets.wallNoShadow, w, h, d, cx, cy, cz);
+      // wall: distinguish interior partitions from concrete exterior/perimeter walls
+      const isInteriorWall =
+        box.id.includes('-int-') ||
+        box.id.includes('2f-int') ||
+        box.id.includes('lab-ring') ||
+        box.id.includes('lab-ch');
+      pushBox(
+        isInteriorWall ? staticBuckets.interiorWall : staticBuckets.wallNoShadow,
+        w,
+        h,
+        d,
+        cx,
+        cy,
+        cz,
+        isInteriorWall ? 3.2 : 3.8
+      );
       const bandBucket =
         box.team === 'cobalt'
           ? staticBuckets.trimCobalt
@@ -527,7 +845,8 @@ export function buildArenaScene(
         d > w ? Math.max(0.1, d - 0.24) : d + 0.05,
         cx,
         cy + h / 2 - 0.16,
-        cz
+        cz,
+        2.8
       );
       if (box.minY < 0.2) {
         pushBox(
@@ -537,7 +856,8 @@ export function buildArenaScene(
           d > w ? Math.max(0.1, d - 0.12) : d + 0.06,
           cx,
           cy - h / 2 + 0.12,
-          cz
+          cz,
+          2.8
         );
       }
     }
@@ -607,6 +927,7 @@ export function buildArenaScene(
 
   emitMerged(staticBuckets.wallNoShadow, wallMat, false, true);
   emitMerged(staticBuckets.wallShadow, wallMat, true, true);
+  emitMerged(staticBuckets.interiorWall, interiorWallMat, false, true);
   emitMerged(staticBuckets.slab, slabMat, true, true);
   emitMerged(staticBuckets.deck, deckMat, true, true);
   emitMerged(staticBuckets.plinth, plinthMat, false, true);
@@ -649,10 +970,20 @@ export function buildArenaScene(
 
   // Overhead Architectural Beams
   const beamGeo = new THREE.BoxGeometry(84, 0.85, 1.3);
+  scaleBoxUVs(beamGeo, 84, 0.85, 1.3, 3.5);
   const beamMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
+    color: 0x7b8ea6,
     roughness: 0.55,
     metalness: 0.7,
+  });
+  void applyPbrTextureSet(beamMat, 'metal_trim', {
+    maxAnisotropy,
+    repeatX: 1,
+    repeatY: 1,
+    normalScale: 0.6,
+    aoMapIntensity: 0.8,
+    disposables,
+    isDisposed: () => disposed,
   });
   const trussInst = new THREE.InstancedMesh(beamGeo, beamMat, 7);
   const dummy = new THREE.Object3D();
@@ -706,7 +1037,16 @@ export function buildArenaScene(
   root.add(prismCore);
   disposables.push(outerOctGeo, outerOctMat, ringGeo, ringMat);
 
-  void mountArenaLandmarks(root, prismCore, coverSlots, hasCenterDais, () => disposed);
+  void mountArenaLandmarks(
+    root,
+    prismCore,
+    coverSlots,
+    glassSlots,
+    mapDef.id,
+    hasCenterDais,
+    disposables,
+    () => disposed
+  );
 
   return {
     root,
@@ -715,111 +1055,220 @@ export function buildArenaScene(
     destructibleMeshes,
     dispose: () => {
       disposed = true;
+      root.userData.__disposed = true;
       scene.remove(root);
       for (const d of disposables) d.dispose();
     },
   };
 }
 
+interface PropPlacement {
+  kind: 'hvacRoof' | 'crateTactical' | 'serverRack' | 'consoleDesk';
+  x: number;
+  y: number;
+  z: number;
+  rotY?: number;
+}
+
+const MAP_PROP_PLACEMENTS: Record<MapId, PropPlacement[]> = {
+  annex: [
+    // Rooftop HVAC units (above 2F roof at y = 7.2)
+    { kind: 'hvacRoof', x: -14, y: 7.2, z: -13, rotY: 0 },
+    { kind: 'hvacRoof', x: 14, y: 7.2, z: -13, rotY: Math.PI },
+    { kind: 'hvacRoof', x: -13, y: 7.2, z: 3.5, rotY: Math.PI / 2 },
+    // 1F & 2F interior dressing tucked flush against solid walls off all nav lanes
+    { kind: 'serverRack', x: -6.4, y: 0, z: -16.4, rotY: 0 },
+    { kind: 'serverRack', x: -5.2, y: 0, z: -16.4, rotY: 0 },
+    { kind: 'serverRack', x: 18.2, y: 0, z: -16.2, rotY: -Math.PI / 2 },
+    { kind: 'consoleDesk', x: -15.5, y: 0, z: 16.2, rotY: Math.PI },
+    { kind: 'consoleDesk', x: 0, y: 3.8, z: -16.2, rotY: 0 },
+    // Exterior courtyard corner tactical crates
+    { kind: 'crateTactical', x: -22.5, y: 0, z: -15.5, rotY: 0.35 },
+    { kind: 'crateTactical', x: 22.5, y: 0, z: 15.5, rotY: -0.4 },
+    { kind: 'crateTactical', x: -22.5, y: 0, z: 15.5, rotY: 0.2 },
+  ],
+  foundry: [
+    { kind: 'hvacRoof', x: -15, y: 7.0, z: -15, rotY: 0 },
+    { kind: 'hvacRoof', x: 15, y: 7.0, z: -15, rotY: Math.PI },
+    { kind: 'serverRack', x: -19.8, y: 3.8, z: -16.8, rotY: 0 },
+    { kind: 'serverRack', x: 19.8, y: 3.8, z: -16.8, rotY: 0 },
+    { kind: 'consoleDesk', x: -9.5, y: 3.8, z: -16.8, rotY: 0 },
+    { kind: 'consoleDesk', x: 9.5, y: 3.8, z: -16.8, rotY: 0 },
+    { kind: 'crateTactical', x: -19.8, y: 0, z: -16.8, rotY: 0.25 },
+    { kind: 'crateTactical', x: 19.8, y: 0, z: -16.8, rotY: -0.25 },
+  ],
+  estate: [
+    { kind: 'hvacRoof', x: -12, y: 7.0, z: -11, rotY: 0 },
+    { kind: 'hvacRoof', x: 12, y: 7.0, z: -11, rotY: Math.PI },
+    { kind: 'consoleDesk', x: -15.6, y: 0, z: -13.8, rotY: Math.PI / 2 },
+    { kind: 'serverRack', x: -8.0, y: 0, z: -14.0, rotY: 0 },
+    { kind: 'consoleDesk', x: 15.6, y: 3.8, z: -13.8, rotY: -Math.PI / 2 },
+    { kind: 'serverRack', x: -15.8, y: 3.8, z: -13.8, rotY: 0 },
+    { kind: 'crateTactical', x: 15.6, y: 0, z: -13.8, rotY: -0.3 },
+    { kind: 'crateTactical', x: 15.6, y: 0, z: 13.8, rotY: 0.4 },
+  ],
+  labyrinth: [
+    { kind: 'crateTactical', x: -39.2, y: 0, z: -34, rotY: 0.3 },
+    { kind: 'crateTactical', x: 39.2, y: 0, z: 34, rotY: -0.3 },
+    { kind: 'crateTactical', x: -39.2, y: 0, z: 34, rotY: -0.2 },
+    { kind: 'crateTactical', x: 39.2, y: 0, z: -34, rotY: 0.2 },
+    { kind: 'serverRack', x: -13.4, y: 0, z: -22.5, rotY: Math.PI / 2 },
+    { kind: 'serverRack', x: 13.4, y: 0, z: 22.5, rotY: -Math.PI / 2 },
+  ],
+};
+
 async function mountArenaLandmarks(
   root: THREE.Group,
   prismCore: THREE.Group,
   coverSlots: Array<{ group: THREE.Group; box: ArenaBox }>,
+  glassSlots: Array<{ box: ArenaBox; fallbackFrames: THREE.Object3D[] }>,
+  mapId: MapId,
   hasCenterDais: boolean,
+  disposables: Array<{ dispose: () => void }>,
   isDisposed: () => boolean
 ): Promise<void> {
-  const [spire, cover] = await Promise.all([
-    hasCenterDais ? loadModel(MODEL_FILES.spire) : Promise.resolve(null),
-    loadModel(MODEL_FILES.cover),
-  ]);
+  const facadeFile = MAP_FACADE_FILES[mapId];
+  const [spire, cover, windowFrame, facade, hvacRoof, crateTactical, serverRack, consoleDesk] =
+    await Promise.all([
+      hasCenterDais ? loadModel(MODEL_FILES.spire) : Promise.resolve(null),
+      coverSlots.length > 0 ? loadModel(MODEL_FILES.cover) : Promise.resolve(null),
+      glassSlots.length > 0 ? loadModel(MODEL_FILES.windowFrame) : Promise.resolve(null),
+      facadeFile ? loadModel(facadeFile) : Promise.resolve(null),
+      loadModel(MODEL_FILES.hvacRoof),
+      loadModel(MODEL_FILES.crateTactical),
+      loadModel(MODEL_FILES.serverRack),
+      loadModel(MODEL_FILES.consoleDesk),
+    ]);
   if (isDisposed()) return;
 
   if (spire && hasCenterDais) {
     const base = spire.getObjectByName('SpireBase');
     if (base) {
-      const baseInstance = base.clone(true);
-      markModelShadows(baseInstance);
-      baseInstance.position.set(0, 0.7, 0);
-      root.add(baseInstance);
+      const clonedBase = cloneGlbSubtree(base, { castShadow: true, receiveShadow: true });
+      disposables.push(...clonedBase.materials);
+      clonedBase.object.position.set(0, 0.7, 0);
+      root.add(clonedBase.object);
     }
 
     const crystal = spire.getObjectByName('SpireCrystal');
     if (crystal) {
-      const crystalInstance = crystal.clone(true);
-      markModelShadows(crystalInstance);
-      crystalInstance.position.set(0, 1.6, 0);
+      const clonedCrystal = cloneGlbSubtree(crystal, { castShadow: true, receiveShadow: true });
+      disposables.push(...clonedCrystal.materials);
+      clonedCrystal.object.position.set(0, 0, 0);
       for (const child of [...prismCore.children]) prismCore.remove(child);
-      prismCore.add(crystalInstance);
+      prismCore.userData.ring1 = undefined;
+      prismCore.userData.ring2 = undefined;
+      prismCore.add(clonedCrystal.object);
     }
   }
 
   if (cover) {
     for (const slot of coverSlots) {
       const { box, group } = slot;
-      const instance = cover.clone(true);
+      const cloned = cloneGlbSubtree(cover, { castShadow: true, receiveShadow: true });
+      disposables.push(...cloned.materials);
       const tint =
         box.team === 'cobalt'
           ? TEAM_COLORS.cobalt.hex
           : box.team === 'crimson'
             ? TEAM_COLORS.crimson.hex
             : 0xf59e0b;
-      tintCoverModules(instance, tint);
+      tintCoverMaterials(cloned.materials, tint);
 
       const w = Math.max(0.05, box.maxX - box.minX);
       const h = Math.max(0.05, box.maxY - box.minY);
       const d = Math.max(0.05, box.maxZ - box.minZ);
-      instance.scale.set(w, h, d);
-      instance.position.set(0, -h / 2, 0);
-      group.add(instance);
+      cloned.object.scale.set(w, h, d);
+      cloned.object.position.set(0, -h / 2, 0);
+      group.add(cloned.object);
       for (const child of group.children) {
-        if (child !== instance) child.visible = false;
+        if (child !== cloned.object) child.visible = false;
       }
+    }
+  }
+
+  // Mount persistent architectural frames around destructible glass openings (stays intact after shatter)
+  if (windowFrame) {
+    for (const slot of glassSlots) {
+      const { box, fallbackFrames } = slot;
+      const w = Math.max(0.05, box.maxX - box.minX);
+      const h = Math.max(0.05, box.maxY - box.minY);
+      const d = Math.max(0.05, box.maxZ - box.minZ);
+      const cx = (box.minX + box.maxX) / 2;
+      const cz = (box.minZ + box.maxZ) / 2;
+
+      const cloned = cloneGlbSubtree(windowFrame, { castShadow: false, receiveShadow: true });
+      disposables.push(...cloned.materials);
+      cloned.object.position.set(cx, box.minY, cz);
+      if (d > w) {
+        cloned.object.rotation.y = Math.PI / 2;
+        cloned.object.scale.set(d, h, Math.max(0.46, w + 0.14));
+      } else {
+        cloned.object.scale.set(w, h, Math.max(0.46, d + 0.14));
+      }
+      root.add(cloned.object);
+      for (const f of fallbackFrames) f.visible = false;
+    }
+  }
+
+  // Mount 1:1 world-aligned exterior architectural facade shell overlay
+  if (facade) {
+    const clonedFacade = cloneGlbSubtree(facade, { castShadow: true, receiveShadow: true });
+    disposables.push(...clonedFacade.materials);
+    clonedFacade.object.position.set(0, 0, 0);
+    root.add(clonedFacade.object);
+  }
+
+  // Mount modular architectural & interior props off nav chokepoints
+  const propTemplates = {
+    hvacRoof,
+    crateTactical,
+    serverRack,
+    consoleDesk,
+  };
+  const placements = MAP_PROP_PLACEMENTS[mapId] ?? [];
+  for (const p of placements) {
+    const tpl = propTemplates[p.kind];
+    if (!tpl) continue;
+    const cloned = cloneGlbSubtree(tpl, { castShadow: true, receiveShadow: true });
+    disposables.push(...cloned.materials);
+    cloned.object.position.set(p.x, p.y, p.z);
+    if (p.rotY) cloned.object.rotation.y = p.rotY;
+    root.add(cloned.object);
+  }
+}
+
+function tintCoverMaterials(materials: THREE.Material[], color: number): void {
+  for (const mat of materials) {
+    if (mat instanceof THREE.MeshStandardMaterial && mat.name === 'Mat_ModuleTrim') {
+      mat.color.setHex(color);
+      mat.emissive.setHex(color);
+      mat.emissiveIntensity = 1.1;
     }
   }
 }
 
-function tintCoverModules(instance: THREE.Object3D, color: number): void {
-  const cache = new Map<THREE.Material, THREE.MeshStandardMaterial>();
-  instance.traverse((object) => {
-    const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-
-    const swap = (material: THREE.Material): THREE.Material => {
-      if (!(material instanceof THREE.MeshStandardMaterial)) return material;
-      const cached = cache.get(material);
-      if (cached) return cached;
-      const clone = material.clone();
-      clone.name = material.name;
-      if (clone.name === 'Mat_ModuleTrim') {
-        clone.color.setHex(color);
-        clone.emissive.setHex(color);
-        clone.emissiveIntensity = 1.1;
-      }
-      cache.set(material, clone);
-      return clone;
-    };
-
-    mesh.material = Array.isArray(mesh.material)
-      ? mesh.material.map((material) => swap(material))
-      : swap(mesh.material);
-  });
-}
-
 export function disposeObject3D(root: THREE.Object3D): void {
+  root.userData.__disposed = true;
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
+    if (mesh.geometry && !mesh.userData.sharedGeometry) {
       mesh.geometry.dispose();
     }
     const mat = mesh.material;
+    if (mesh.userData.sharedMaterial) return;
     if (Array.isArray(mat)) {
       for (const m of mat) m.dispose();
     } else if (mat) {
       mat.dispose();
     }
   });
+}
+
+export interface EmissiveFlashEntry {
+  mat: THREE.MeshStandardMaterial;
+  baseHex: number;
+  baseIntensity: number;
 }
 
 export interface CombatantRig {
@@ -838,10 +1287,39 @@ export interface CombatantRig {
   muzzleFlashMat: THREE.MeshBasicMaterial;
   windupOrb: THREE.Mesh;
   hitFlashMaterials: THREE.MeshStandardMaterial[];
+  armorFlashMaterials: THREE.MeshStandardMaterial[];
+  emissiveFlashMaterials: EmissiveFlashEntry[];
   shieldRing: THREE.Mesh;
-  frontalShield: THREE.Mesh;
+  frontalShield: THREE.Group;
   sonarBeacon: THREE.Mesh;
   fallbackBody: THREE.Group;
+  setOperatorKit: (operatorId: OperatorId) => void;
+}
+
+export function applyCombatantHitFlash(
+  rig: CombatantRig,
+  pulseFactor: number,
+  flashHex: number
+): void {
+  const flashing = pulseFactor > 0.01;
+  for (const m of rig.armorFlashMaterials) {
+    if (flashing) {
+      m.emissive.setHex(flashHex);
+      m.emissiveIntensity = 0.95 * pulseFactor;
+    } else {
+      m.emissive.setHex(0x000000);
+      m.emissiveIntensity = 0;
+    }
+  }
+  for (const entry of rig.emissiveFlashMaterials) {
+    if (flashing) {
+      entry.mat.emissive.setHex(flashHex);
+      entry.mat.emissiveIntensity = entry.baseIntensity + 1.45 * pulseFactor;
+    } else {
+      entry.mat.emissive.setHex(entry.baseHex);
+      entry.mat.emissiveIntensity = entry.baseIntensity;
+    }
+  }
 }
 
 const sharedShadowTex = typeof document !== 'undefined' ? createContactShadowTexture() : null;
@@ -932,10 +1410,17 @@ function buildMuzzleFlashMesh(colorHex: number, scale = 1): {
   return { group, mat };
 }
 
-export function buildCombatantRig(team: TeamId, archetype: BotArchetype): CombatantRig {
+export function buildCombatantRig(
+  team: TeamId,
+  archetype: BotArchetype,
+  operatorId?: OperatorId
+): CombatantRig {
   const root = new THREE.Group();
   const teamPalette = TEAM_COLORS[team];
   const hitFlashMaterials: THREE.MeshStandardMaterial[] = [];
+  const armorFlashMaterials: THREE.MeshStandardMaterial[] = [];
+  const emissiveFlashMaterials: EmissiveFlashEntry[] = [];
+  const proceduralBodyMeshes: THREE.Object3D[] = [];
 
   if (sharedShadowTex) {
     const shadowGeo = new THREE.CircleGeometry(0.72, 20);
@@ -998,6 +1483,12 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     metalness: 0.22,
   });
   hitFlashMaterials.push(armorMat, opticMat);
+  armorFlashMaterials.push(armorMat);
+  emissiveFlashMaterials.push({
+    mat: opticMat,
+    baseHex: teamPalette.emissive,
+    baseIntensity: 1.35,
+  });
 
   const fallbackBody = new THREE.Group();
   fallbackBody.name = 'ProceduralBody';
@@ -1008,6 +1499,7 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   pelvis.position.set(0, 0.8, 0);
   pelvis.castShadow = true;
   fallbackBody.add(pelvis);
+  proceduralBodyMeshes.push(pelvis);
 
   // Helper for articulated hip + knee leg assembly
   const makeLeg = (side: -1 | 1) => {
@@ -1041,6 +1533,7 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     boot.castShadow = true;
     shinGroup.add(boot);
 
+    proceduralBodyMeshes.push(thigh, kneeCap, shin, greave, boot);
     return { hipGroup, shinGroup };
   };
 
@@ -1087,6 +1580,8 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   pRight.position.set(chestWidth / 2 + pauldronSize * 0.32, 0.54, 0);
   torso.add(pRight);
 
+  proceduralBodyMeshes.push(abdomen, chest, sensor, pack, packVent, pLeft, pRight);
+
   // Articulated Head pivoted at neck (y = 0.64 above waist -> 1.50m world)
   const head = new THREE.Group();
   head.position.set(0, 0.64, 0);
@@ -1105,18 +1600,23 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   visor.position.set(0, 0.22, -0.15);
   head.add(visor);
 
+  proceduralBodyMeshes.push(neck, helmet, visor);
+
   if (archetype === 'marksman') {
     const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.36, 6), opticMat);
     antenna.position.set(0.14, 0.42, 0.06);
     head.add(antenna);
+    proceduralBodyMeshes.push(antenna);
   } else if (archetype === 'striker') {
     const fin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.26), opticMat);
     fin.position.set(0, 0.4, 0.04);
     head.add(fin);
+    proceduralBodyMeshes.push(fin);
   } else {
     const brow = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.08, 0.16), trimMat);
     brow.position.set(0, 0.32, -0.13);
     head.add(brow);
+    proceduralBodyMeshes.push(brow);
   }
 
   // Articulated Left Support Arm pivoted at left shoulder
@@ -1134,6 +1634,8 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   foreArmL.rotation.y = -0.45;
   armL.add(foreArmL);
 
+  proceduralBodyMeshes.push(upperArmL, foreArmL);
+
   // Articulated Right Weapon Arm pivoted at right shoulder
   const armR = new THREE.Group();
   armR.position.set(chestWidth / 2 + 0.1, 0.48, 0);
@@ -1148,8 +1650,11 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   foreArmR.position.set(-0.04, -0.2, -0.24);
   armR.add(foreArmR);
 
+  proceduralBodyMeshes.push(upperArmR, foreArmR);
+
   // Weapon Group attached to right arm so recoil & aim pitch move the rifle cleanly
   const weaponGroup = new THREE.Group();
+  weaponGroup.name = 'WeaponMount';
   weaponGroup.position.set(-0.04, -0.18, -0.32);
   armR.add(weaponGroup);
 
@@ -1177,6 +1682,11 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   windupOrb.visible = false;
   weaponGroup.add(windupOrb);
 
+  const frontalShield = new THREE.Group();
+  frontalShield.position.set(0, 0.32, -0.62);
+  frontalShield.visible = false;
+  torso.add(frontalShield);
+
   const fShieldGeo = new THREE.BoxGeometry(1.15, 1.38, 0.08);
   const fShieldMat = new THREE.MeshBasicMaterial({
     color: teamPalette.hex,
@@ -1185,10 +1695,8 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const frontalShield = new THREE.Mesh(fShieldGeo, fShieldMat);
-  frontalShield.position.set(0, 0.32, -0.62);
-  frontalShield.visible = false;
-  torso.add(frontalShield);
+  const frontalShieldFallback = new THREE.Mesh(fShieldGeo, fShieldMat);
+  frontalShield.add(frontalShieldFallback);
 
   const beaconGeo = new THREE.OctahedronGeometry(0.22, 0);
   const beaconMat = new THREE.MeshBasicMaterial({
@@ -1200,6 +1708,172 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
   sonarBeacon.position.set(0, 2.38, 0);
   sonarBeacon.visible = false;
   bodyPivot.add(sonarBeacon);
+
+  // Async mount articulated PBR operator archetype GLB onto the exact animation pivots
+  void loadModel(MODEL_FILES[archetype]).then((template) => {
+    if (!template || isDisposedObject(root)) return;
+    const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+
+    for (const mat of cloned.materials) {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+      if (mat.name === 'TeamEmissive') {
+        mat.color.setHex(teamPalette.hex);
+        mat.emissive.setHex(teamPalette.emissive);
+        mat.emissiveIntensity = 1.35;
+        hitFlashMaterials.push(mat);
+        emissiveFlashMaterials.push({
+          mat,
+          baseHex: teamPalette.emissive,
+          baseIntensity: 1.35,
+        });
+      } else if (mat.name === 'ArmorBase') {
+        hitFlashMaterials.push(mat);
+        armorFlashMaterials.push(mat);
+      }
+    }
+
+    const glbPelvis = cloned.object.getObjectByName('Pelvis');
+    const glbLegL = cloned.object.getObjectByName('LegL');
+    const glbShinL = cloned.object.getObjectByName('ShinL');
+    const glbLegR = cloned.object.getObjectByName('LegR');
+    const glbShinR = cloned.object.getObjectByName('ShinR');
+    const glbTorso = cloned.object.getObjectByName('Torso');
+    const glbHead = cloned.object.getObjectByName('Head');
+    const glbArmL = cloned.object.getObjectByName('ArmL');
+    const glbArmR = cloned.object.getObjectByName('ArmR');
+    const glbWeaponMount = cloned.object.getObjectByName('WeaponMount');
+
+    // Sync procedural pivot offsets to the authored GLB joint positions before detaching children
+    if (glbLegL) leftLeg.hipGroup.position.copy(glbLegL.position);
+    if (glbShinL) leftLeg.shinGroup.position.copy(glbShinL.position);
+    if (glbLegR) rightLeg.hipGroup.position.copy(glbLegR.position);
+    if (glbShinR) rightLeg.shinGroup.position.copy(glbShinR.position);
+    if (glbTorso) torso.position.copy(glbTorso.position);
+    if (glbHead) head.position.copy(glbHead.position);
+    if (glbArmL) armL.position.copy(glbArmL.position);
+    if (glbArmR) armR.position.copy(glbArmR.position);
+    if (glbWeaponMount) weaponGroup.position.copy(glbWeaponMount.position);
+
+    // Detach nested GLB children so each limb mesh mounts cleanly inside its corresponding pivot
+    if (glbLegL && glbShinL) glbLegL.remove(glbShinL);
+    if (glbLegR && glbShinR) glbLegR.remove(glbShinR);
+    if (glbTorso) {
+      if (glbHead) glbTorso.remove(glbHead);
+      if (glbArmL) glbTorso.remove(glbArmL);
+      if (glbArmR) glbTorso.remove(glbArmR);
+    }
+    if (glbArmR && glbWeaponMount) glbArmR.remove(glbWeaponMount);
+
+    const mountPart = (part: THREE.Object3D | undefined, target: THREE.Object3D, keepPos = false) => {
+      if (!part) return;
+      part.removeFromParent();
+      if (!keepPos) part.position.set(0, 0, 0);
+      part.rotation.set(0, 0, 0);
+      part.scale.set(1, 1, 1);
+      target.add(part);
+    };
+
+    mountPart(glbPelvis, bodyPivot, true);
+    mountPart(glbLegL, leftLeg.hipGroup);
+    mountPart(glbShinL, leftLeg.shinGroup);
+    mountPart(glbLegR, rightLeg.hipGroup);
+    mountPart(glbShinR, rightLeg.shinGroup);
+    mountPart(glbTorso, torso);
+    mountPart(glbHead, head);
+    mountPart(glbArmL, armL);
+    mountPart(glbArmR, armR);
+
+    for (const mesh of proceduralBodyMeshes) {
+      mesh.visible = false;
+    }
+  });
+
+  // Operator-specific kit mounting (`HeadGear` -> Head, `BackRig` -> Torso, `WeaponMod` -> WeaponMount, Bulwark `TowerShield`)
+  let activeKitNodes: THREE.Object3D[] = [];
+  let activeKitArmorMats: THREE.MeshStandardMaterial[] = [];
+  let activeKitEmissiveEntries: EmissiveFlashEntry[] = [];
+  let kitRequestSeq = 0;
+
+  const clearOperatorKit = () => {
+    for (const node of activeKitNodes) {
+      node.removeFromParent();
+      disposeObject3D(node);
+    }
+    activeKitNodes = [];
+    for (const mat of activeKitArmorMats) {
+      const i = armorFlashMaterials.indexOf(mat);
+      if (i !== -1) armorFlashMaterials.splice(i, 1);
+      const hi = hitFlashMaterials.indexOf(mat);
+      if (hi !== -1) hitFlashMaterials.splice(hi, 1);
+    }
+    activeKitArmorMats = [];
+    for (const entry of activeKitEmissiveEntries) {
+      const i = emissiveFlashMaterials.indexOf(entry);
+      if (i !== -1) emissiveFlashMaterials.splice(i, 1);
+      const hi = hitFlashMaterials.indexOf(entry.mat);
+      if (hi !== -1) hitFlashMaterials.splice(hi, 1);
+    }
+    activeKitEmissiveEntries = [];
+    frontalShieldFallback.visible = true;
+  };
+
+  const setOperatorKit = (nextOpId: OperatorId) => {
+    kitRequestSeq += 1;
+    const reqId = kitRequestSeq;
+    clearOperatorKit();
+
+    void loadModel(`op_kit_${nextOpId}.glb`).then((template) => {
+      if (!template || isDisposedObject(root) || reqId !== kitRequestSeq) return;
+      const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+
+      for (const mat of cloned.materials) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        if (mat.name === 'OpticGlass') {
+          mat.transparent = true;
+          mat.depthWrite = false;
+        } else if (mat.name === 'TeamEmissive') {
+          const baseHex = mat.emissive.getHex() || teamPalette.emissive;
+          mat.emissiveIntensity = Math.max(1.15, mat.emissiveIntensity);
+          const entry: EmissiveFlashEntry = {
+            mat,
+            baseHex,
+            baseIntensity: mat.emissiveIntensity,
+          };
+          emissiveFlashMaterials.push(entry);
+          activeKitEmissiveEntries.push(entry);
+          hitFlashMaterials.push(mat);
+        } else {
+          armorFlashMaterials.push(mat);
+          activeKitArmorMats.push(mat);
+          hitFlashMaterials.push(mat);
+        }
+      }
+
+      const headGear = cloned.object.getObjectByName('HeadGear');
+      const backRig = cloned.object.getObjectByName('BackRig');
+      const weaponMod = cloned.object.getObjectByName('WeaponMod');
+      const towerShield = cloned.object.getObjectByName('TowerShield');
+
+      const attachKitPart = (part: THREE.Object3D | undefined, parent: THREE.Object3D) => {
+        if (!part) return;
+        part.removeFromParent();
+        parent.add(part);
+        activeKitNodes.push(part);
+      };
+
+      attachKitPart(headGear, head);
+      attachKitPart(backRig, torso);
+      attachKitPart(weaponMod, weaponGroup);
+      if (towerShield) {
+        attachKitPart(towerShield, frontalShield);
+        frontalShieldFallback.visible = false;
+      }
+    });
+  };
+
+  if (operatorId) {
+    setOperatorKit(operatorId);
+  }
 
   return {
     root,
@@ -1217,10 +1891,13 @@ export function buildCombatantRig(team: TeamId, archetype: BotArchetype): Combat
     muzzleFlashMat: muzzleFlashBuilt.mat,
     windupOrb,
     hitFlashMaterials,
+    armorFlashMaterials,
+    emissiveFlashMaterials,
     shieldRing,
     frontalShield,
     sonarBeacon,
     fallbackBody,
+    setOperatorKit,
   };
 }
 
@@ -1234,6 +1911,7 @@ export interface BlasterViewModel {
   muzzleFlash: THREE.Group;
   muzzleFlashMat: THREE.MeshBasicMaterial;
   ventMat: THREE.MeshStandardMaterial;
+  ventMaterials: THREE.MeshStandardMaterial[];
   setWeapon: (weapon: WeaponId) => void;
 }
 
@@ -1277,62 +1955,70 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
     depthWrite: false,
   });
 
+  // Procedural fallback body group (hidden per-weapon once that weapon's PBR GLB mounts)
+  const proceduralBody = new THREE.Group();
+  proceduralBody.name = 'ProceduralBlasterBody';
+  root.add(proceduralBody);
+
   // Lower Receiver + Grip + Side Cooling Fins
   const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.115, 0.52), chassisMat);
   receiver.position.set(0, -0.005, -0.14);
-  root.add(receiver);
+  proceduralBody.add(receiver);
 
   const grip = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.15, 0.085), chassisMat);
   grip.position.set(0, -0.11, 0.03);
   grip.rotation.x = 0.26;
-  root.add(grip);
+  proceduralBody.add(grip);
 
   const handGuard = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.068, 0.28), shroudMat);
   handGuard.position.set(0, -0.015, -0.34);
-  root.add(handGuard);
+  proceduralBody.add(handGuard);
 
   // Side heat-vent strips (glow hot during reload venting!)
   const ventL = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.022, 0.22), ventMat);
   ventL.position.set(-0.048, 0.025, -0.24);
-  root.add(ventL);
+  proceduralBody.add(ventL);
   const ventR = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.022, 0.22), ventMat);
   ventR.position.set(0.048, 0.025, -0.24);
-  root.add(ventR);
+  proceduralBody.add(ventR);
 
   // Reflex Holographic Optic Housing + Floating Dot
   const sightBase = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.024, 0.12), accentMetalMat);
   sightBase.position.set(0, 0.078, -0.07);
-  root.add(sightBase);
+  proceduralBody.add(sightBase);
 
   const sightFrame = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.0055, 8, 20), shroudMat);
   sightFrame.position.set(0, 0.122, -0.065);
-  root.add(sightFrame);
+  proceduralBody.add(sightFrame);
 
   const sightDot = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 6, 6), reticleMat);
   sightDot.position.set(0, 0.122, -0.065);
-  root.add(sightDot);
+  proceduralBody.add(sightDot);
 
   // Reciprocating Upper Bolt Slide (kicks backward on shot & locks during reload!)
   const boltSlide = new THREE.Group();
   boltSlide.name = 'BoltSlide';
   root.add(boltSlide);
 
+  const proceduralBolt = new THREE.Group();
+  boltSlide.add(proceduralBolt);
+
   const upperRailL = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.038, 0.42), shroudMat);
   upperRailL.position.set(-0.034, 0.062, -0.2);
-  boltSlide.add(upperRailL);
+  proceduralBolt.add(upperRailL);
 
   const upperRailR = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.038, 0.42), shroudMat);
   upperRailR.position.set(0.034, 0.062, -0.2);
-  boltSlide.add(upperRailR);
+  proceduralBolt.add(upperRailR);
 
   const boltBridge = new THREE.Mesh(new THREE.BoxGeometry(0.074, 0.02, 0.12), accentMetalMat);
   boltBridge.position.set(0, 0.072, 0.04);
-  boltSlide.add(boltBridge);
+  proceduralBolt.add(boltBridge);
 
   const core = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.36, 10), coreMat);
   core.rotation.x = Math.PI / 2;
   core.position.set(0, 0.056, -0.22);
-  boltSlide.add(core);
+  proceduralBolt.add(core);
 
   // Ejectable / Slammable Energy Magazine Core (animates down & back in during reload!)
   const magazineCore = new THREE.Group();
@@ -1340,14 +2026,17 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
   magazineCore.position.set(0, -0.075, -0.2);
   root.add(magazineCore);
 
+  const proceduralMag = new THREE.Group();
+  magazineCore.add(proceduralMag);
+
   const magShell = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.12, 0.092), accentMetalMat);
-  magazineCore.add(magShell);
+  proceduralMag.add(magShell);
 
   const magGlow = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.072, 0.052), coreMat);
   magGlow.position.set(0, -0.008, 0);
-  magazineCore.add(magGlow);
+  proceduralMag.add(magGlow);
 
-  // Weapon-Specific Barrel & Front Assemblies (swapped live via setWeapon!)
+  // Weapon-Specific Procedural Barrel & Front Assemblies
   const pulseGroup = new THREE.Group();
   const pulseBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.034, 0.18, 10), shroudMat);
   pulseBarrel.rotation.x = Math.PI / 2;
@@ -1356,7 +2045,7 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
   const pulseTip = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.005, 6, 14), coreMat);
   pulseTip.position.set(0, 0.032, -0.58);
   pulseGroup.add(pulseTip);
-  root.add(pulseGroup);
+  proceduralBody.add(pulseGroup);
 
   const scatterGroup = new THREE.Group();
   scatterGroup.visible = false;
@@ -1372,7 +2061,7 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
   const scatterCoil = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.022, 0.12), coreMat);
   scatterCoil.position.set(0, 0.062, -0.49);
   scatterGroup.add(scatterCoil);
-  root.add(scatterGroup);
+  proceduralBody.add(scatterGroup);
 
   const railGroup = new THREE.Group();
   railGroup.visible = false;
@@ -1390,10 +2079,10 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
   railScope.rotation.x = Math.PI / 2;
   railScope.position.set(0, 0.13, -0.12);
   railGroup.add(railScope);
-  root.add(railGroup);
+  proceduralBody.add(railGroup);
 
   const muzzlePoint = new THREE.Object3D();
-  muzzlePoint.position.set(0, 0.036, -0.62);
+  muzzlePoint.position.set(0, 0.032, -0.6);
   root.add(muzzlePoint);
 
   const muzzleFlashBuilt = buildMuzzleFlashMesh(0xfef08a, 1.0);
@@ -1401,20 +2090,130 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
 
   root.position.set(0.28, -0.24, -0.45);
 
-  const coreMaterials = [coreMat];
+  const coreMaterials: THREE.MeshStandardMaterial[] = [coreMat];
+  const ventMaterials: THREE.MeshStandardMaterial[] = [ventMat];
+
+  // Per-weapon PBR GLB mount slots attached to the live animated pivots
+  const glbBodies: Record<WeaponId, THREE.Group> = {
+    pulse: new THREE.Group(),
+    scatter: new THREE.Group(),
+    rail: new THREE.Group(),
+  };
+  const glbBolts: Record<WeaponId, THREE.Group> = {
+    pulse: new THREE.Group(),
+    scatter: new THREE.Group(),
+    rail: new THREE.Group(),
+  };
+  const glbMags: Record<WeaponId, THREE.Group> = {
+    pulse: new THREE.Group(),
+    scatter: new THREE.Group(),
+    rail: new THREE.Group(),
+  };
+  const glbLoaded: Record<WeaponId, boolean> = {
+    pulse: false,
+    scatter: false,
+    rail: false,
+  };
+  const defaultMuzzlePos: Record<WeaponId, THREE.Vector3> = {
+    pulse: new THREE.Vector3(0, 0.032, -0.6),
+    scatter: new THREE.Vector3(0, 0.026, -0.65),
+    rail: new THREE.Vector3(0, 0.036, -0.84),
+  };
+  const glbMuzzlePos: Record<WeaponId, THREE.Vector3> = {
+    pulse: defaultMuzzlePos.pulse.clone(),
+    scatter: defaultMuzzlePos.scatter.clone(),
+    rail: defaultMuzzlePos.rail.clone(),
+  };
+
+  for (const w of ['pulse', 'scatter', 'rail'] as const) {
+    glbBodies[w].visible = false;
+    glbBolts[w].visible = false;
+    glbMags[w].visible = false;
+    root.add(glbBodies[w]);
+    boltSlide.add(glbBolts[w]);
+    magazineCore.add(glbMags[w]);
+  }
+
+  let activeWeapon: WeaponId = 'pulse';
+
+  const syncWeaponVisibility = () => {
+    const useGlb = glbLoaded[activeWeapon];
+    proceduralBody.visible = !useGlb;
+    proceduralBolt.visible = !useGlb;
+    proceduralMag.visible = !useGlb;
+    pulseGroup.visible = activeWeapon === 'pulse';
+    scatterGroup.visible = activeWeapon === 'scatter';
+    railGroup.visible = activeWeapon === 'rail';
+
+    for (const w of ['pulse', 'scatter', 'rail'] as const) {
+      const show = useGlb && w === activeWeapon;
+      glbBodies[w].visible = show;
+      glbBolts[w].visible = show;
+      glbMags[w].visible = show;
+    }
+
+    muzzlePoint.position.copy(useGlb ? glbMuzzlePos[activeWeapon] : defaultMuzzlePos[activeWeapon]);
+  };
 
   const setWeapon = (weapon: WeaponId) => {
-    pulseGroup.visible = weapon === 'pulse';
-    scatterGroup.visible = weapon === 'scatter';
-    railGroup.visible = weapon === 'rail';
-    if (weapon === 'rail') {
-      muzzlePoint.position.set(0, 0.036, -0.84);
-    } else if (weapon === 'scatter') {
-      muzzlePoint.position.set(0, 0.026, -0.65);
-    } else {
-      muzzlePoint.position.set(0, 0.032, -0.6);
-    }
+    activeWeapon = weapon;
+    syncWeaponVisibility();
   };
+
+  // Async load all 3 PBR hero FPS weapon GLBs onto BoltSlide / MagazineCore / MuzzlePoint pivots
+  for (const w of ['pulse', 'scatter', 'rail'] as const) {
+    void loadModel(WEAPON_MODEL_FILES[w]).then((template) => {
+      if (!template || isDisposedObject(root)) return;
+      const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: false });
+
+      for (const mat of cloned.materials) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        if (mat.name === 'TeamCore') {
+          mat.color.setHex(teamPalette.hex);
+          mat.emissive.setHex(teamPalette.emissive);
+          mat.emissiveIntensity = 1.45;
+          coreMaterials.push(mat);
+        } else if (mat.name === 'HeatVent') {
+          mat.color.setHex(0x38bdf8);
+          mat.emissive.setHex(0x0ea5e9);
+          mat.emissiveIntensity = 0.35;
+          ventMaterials.push(mat);
+        } else if (mat.name === 'OpticGlass') {
+          mat.transparent = true;
+          mat.depthWrite = false;
+        }
+      }
+
+      const glbBolt = cloned.object.getObjectByName('BoltSlide');
+      const glbMag = cloned.object.getObjectByName('MagazineCore');
+      const glbMuzzle = cloned.object.getObjectByName('MuzzlePoint');
+      const glbBody = cloned.object.getObjectByName('WeaponBody');
+
+      if (glbMuzzle) {
+        glbMuzzlePos[w].copy(glbMuzzle.position);
+      }
+      if (glbBolt) {
+        glbBolt.removeFromParent();
+        glbBolts[w].add(glbBolt);
+      }
+      if (glbMag) {
+        glbMag.removeFromParent();
+        // Compensate for magazineCore pivot at (0, -0.075, -0.2)
+        glbMag.position.set(glbMag.position.x, glbMag.position.y + 0.075, glbMag.position.z + 0.2);
+        glbMags[w].add(glbMag);
+      }
+      if (glbBody) {
+        glbBody.removeFromParent();
+        glbBodies[w].add(glbBody);
+      } else {
+        // Fallback if any extra static meshes remain on cloned root
+        glbBodies[w].add(cloned.object);
+      }
+
+      glbLoaded[w] = true;
+      syncWeaponVisibility();
+    });
+  }
 
   return {
     root,
@@ -1426,6 +2225,7 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
     muzzleFlash: muzzleFlashBuilt.group,
     muzzleFlashMat: muzzleFlashBuilt.mat,
     ventMat,
+    ventMaterials,
     setWeapon,
   };
 }
@@ -1578,6 +2378,29 @@ export function buildTacticalWorldVisuals(
   root.add(plantedCharge);
   disposables.push(baseGeo, baseMat, coreGeo, coreMat, pulseRingGeo, pulseRingMat);
 
+  let disposed = false;
+  void loadModel(MODEL_FILES.objectiveCharge).then((template) => {
+    if (!template || disposed) return;
+    const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+    disposables.push(...cloned.materials);
+    const pulseMaterials: THREE.MeshStandardMaterial[] = [];
+    for (const mat of cloned.materials) {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+      if (mat.name === 'OpticGlass') {
+        mat.transparent = true;
+        mat.depthWrite = false;
+      } else if (mat.name === 'TeamEmissive') {
+        pulseMaterials.push(mat);
+      }
+    }
+    plantedCharge.add(cloned.object);
+    base.visible = false;
+    core.visible = false;
+    plantedCharge.userData.spinNode = cloned.object.getObjectByName('SpinNode') ?? undefined;
+    plantedCharge.userData.pulseCore = cloned.object.getObjectByName('PulseCore') ?? undefined;
+    plantedCharge.userData.pulseMaterials = pulseMaterials;
+  });
+
   scene.add(root);
   return {
     root,
@@ -1586,10 +2409,53 @@ export function buildTacticalWorldVisuals(
     plantedCharge,
     siteRings,
     dispose: () => {
+      disposed = true;
       scene.remove(root);
       for (const d of disposables) d.dispose();
     },
   };
+}
+
+function mountGadgetModel(
+  group: THREE.Group,
+  kind: GadgetKind,
+  team: TeamId,
+  fallbackSolidMeshes: THREE.Object3D[]
+): void {
+  const file = GADGET_MODEL_FILES[kind];
+  if (!file) return;
+  void loadModel(file).then((template) => {
+    if (!template || isDisposedObject(group)) return;
+    const cloned = cloneGlbSubtree(template, { castShadow: true, receiveShadow: true });
+    const teamPalette = TEAM_COLORS[team];
+    const pulseMaterials: THREE.MeshStandardMaterial[] = [];
+
+    for (const mat of cloned.materials) {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+      if (mat.name === 'OpticGlass') {
+        mat.transparent = true;
+        mat.depthWrite = false;
+      } else if (mat.name === 'TeamEmissive') {
+        if (kind === 'holo_barricade') {
+          mat.color.setHex(teamPalette.hex);
+          mat.emissive.setHex(teamPalette.emissive);
+          mat.emissiveIntensity = 1.25;
+        }
+        pulseMaterials.push(mat);
+      }
+    }
+
+    group.add(cloned.object);
+    for (const m of fallbackSolidMeshes) {
+      m.visible = false;
+    }
+
+    group.userData.spinNode = cloned.object.getObjectByName('SpinNode') ?? undefined;
+    group.userData.turretHead = cloned.object.getObjectByName('TurretHead') ?? undefined;
+    group.userData.pulseCore = cloned.object.getObjectByName('PulseCore') ?? undefined;
+    group.userData.lidPivot = cloned.object.getObjectByName('LidPivot') ?? undefined;
+    group.userData.pulseMaterials = pulseMaterials;
+  });
 }
 
 export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
@@ -1625,6 +2491,8 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.04;
     group.add(ring);
+
+    mountGadgetModel(group, kind, team, [body, beacon]);
     return group;
   }
 
@@ -1644,6 +2512,8 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     panel.position.y = 0.8;
     panel.name = 'holoPanel';
     group.add(panel);
+
+    mountGadgetModel(group, kind, team, [base]);
     return group;
   }
 
@@ -1669,6 +2539,8 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     const outer = new THREE.Mesh(new THREE.SphereGeometry(4.6, 14, 12), outerMat);
     outer.position.y = 1.65;
     group.add(outer);
+
+    mountGadgetModel(group, kind, team, []);
     return group;
   }
 
@@ -1683,6 +2555,8 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     strip.name = 'pulseNode';
     group.add(strip);
     group.userData.pulseNode = strip;
+
+    mountGadgetModel(group, kind, team, [crate, strip]);
     return group;
   }
 
@@ -1726,6 +2600,7 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
   ring.name = 'auraRing';
   group.add(ring);
 
+  mountGadgetModel(group, kind, team, [plinth, core]);
   return group;
 }
 
@@ -1744,6 +2619,7 @@ export interface FiringRangeScene {
   bullseyeCenterY: number;
   bullseyeRadius: number;
   setTargetMode: (mode: 'bullseye' | 'dummy') => void;
+  setDummyOperator: (operatorId: OperatorId) => void;
   setHitDots: (dots: RangeHitDot[]) => void;
   updateConsole: (opts: {
     distanceM: 5 | 10 | 20 | 30;
@@ -1764,6 +2640,7 @@ export function buildFiringRangeScene(
   scene.add(root);
 
   const disposables: Array<{ dispose: () => void }> = [];
+  let rangeDisposed = false;
 
   // 1. Structural bay floor, threshold stripe, steel walls & ceiling
   const floorTex = createArenaFloorTextures(maxAnisotropy);
@@ -1786,6 +2663,16 @@ export function buildFiringRangeScene(
   bayFloor.receiveShadow = true;
   root.add(bayFloor);
   disposables.push(bayFloorGeo, bayFloorMat);
+
+  void applyPbrTextureSet(bayFloorMat, 'floor_tactical', {
+    maxAnisotropy,
+    repeatX: 4,
+    repeatY: 12,
+    normalScale: 0.65,
+    aoMapIntensity: 0.8,
+    disposables,
+    isDisposed: () => rangeDisposed,
+  });
 
   const steelWallMat = new THREE.MeshStandardMaterial({
     color: 0x263246,
@@ -2047,12 +2934,14 @@ export function buildFiringRangeScene(
   }
   disposables.push(hitDotGeo, hitDotNormalMat, hitDotCritMat);
 
-  // Combat Dummy Assembly (Crimson striker rig mounted on carriage plinth, facing the shooter!)
+  // Combat Dummy Assembly (Crimson operator rig with matching archetype & op_kit, facing the shooter!)
   const dummyGroup = new THREE.Group();
   dummyGroup.visible = false;
   carriageGroup.add(dummyGroup);
 
-  const dummyRig = buildCombatantRig('crimson', 'striker');
+  let dummyOperatorId: OperatorId = 'cinder';
+  let dummyArchetype: BotArchetype = OPERATORS.cinder.archetype;
+  let dummyRig = buildCombatantRig('crimson', dummyArchetype, dummyOperatorId);
   dummyRig.root.position.set(0, 0.2, 0);
   dummyRig.root.rotation.y = Math.PI;
   dummyGroup.add(dummyRig.root);
@@ -2163,7 +3052,7 @@ export function buildFiringRangeScene(
     dots: [],
   });
 
-  return {
+  const api: FiringRangeScene = {
     root,
     carriageGroup,
     bullseyeGroup,
@@ -2172,12 +3061,32 @@ export function buildFiringRangeScene(
     bullseyeCenterY,
     bullseyeRadius,
     setTargetMode,
+    setDummyOperator: (operatorId: OperatorId) => {
+      const nextArchetype = OPERATORS[operatorId]?.archetype ?? 'striker';
+      if (nextArchetype !== dummyArchetype) {
+        dummyGroup.remove(dummyRig.root);
+        disposeObject3D(dummyRig.root);
+        dummyArchetype = nextArchetype;
+        dummyOperatorId = operatorId;
+        dummyRig = buildCombatantRig('crimson', dummyArchetype, operatorId);
+        dummyRig.root.position.set(0, 0.2, 0);
+        dummyRig.root.rotation.y = Math.PI;
+        dummyGroup.add(dummyRig.root);
+        api.dummyRig = dummyRig;
+      } else if (operatorId !== dummyOperatorId) {
+        dummyOperatorId = operatorId;
+        dummyRig.setOperatorKit(operatorId);
+      }
+    },
     setHitDots,
     updateConsole,
     dispose: () => {
+      rangeDisposed = true;
       scene.remove(root);
       disposeObject3D(dummyRig.root);
       for (const d of disposables) d.dispose();
     },
   };
+
+  return api;
 }

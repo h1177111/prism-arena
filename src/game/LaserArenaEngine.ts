@@ -48,6 +48,7 @@ import {
 import { detectTouchEnvironment, triggerHaptic } from './mobile.ts';
 import {
   TEAM_COLORS,
+  applyCombatantHitFlash,
   buildArenaScene,
   buildBlasterViewModel,
   buildCombatantRig,
@@ -105,6 +106,7 @@ interface RemoteVisual {
   id: string;
   team: TeamId;
   archetype: PlayerState['archetype'];
+  operatorId: OperatorId;
   rig: CombatantRig;
   targetX: number;
   targetY: number;
@@ -331,6 +333,7 @@ export class LaserArenaEngine {
   private rangeDummyResetAt = 0;
   private rangeDummySpawnAt = 0;
   private rangeDummyFlinch = 0;
+  private rangeDummyShieldUntil = 0;
   private rangeEnergy = WEAPONS.pulse.maxEnergy;
   private rangeReloadStartAt = 0;
   private rangeReloadUntil = 0;
@@ -896,6 +899,10 @@ export class LaserArenaEngine {
       const oz = Math.max(-34, Math.min(-2, this.pz + _v1.z * 4.2));
       const color = Number.parseInt(spec.accentHex.replace('#', ''), 16) || 0x22d3ee;
       this.emitParticles(ox, 0.7, oz, 22, color);
+      if (this.rangeOperatorId === 'bulwark' || this.rangeOperatorId === 'visor') {
+        const nowPerf = performance.now();
+        this.rangeDummyShieldUntil = this.rangeDummyShieldUntil > nowPerf ? 0 : nowPerf + 6500;
+      }
       soundEngine.playTacticalCue('gadget_deploy', 0.9);
       return;
     }
@@ -1096,6 +1103,8 @@ export class LaserArenaEngine {
     this.rangeDummyMaxShield = spec.baseShield;
     this.rangeDummyHp = spec.maxHp;
     this.rangeDummyShield = spec.baseShield;
+    this.rangeDummyShieldUntil = 0;
+    this.firingRange.setDummyOperator(operatorId);
     this.pushRangeStats();
     this.pushHudFrame();
   }
@@ -1372,7 +1381,7 @@ export class LaserArenaEngine {
           this.scene.remove(vis.rig.root);
           disposeObject3D(vis.rig.root);
         }
-        const rig = buildCombatantRig(p.team, p.archetype);
+        const rig = buildCombatantRig(p.team, p.archetype, p.operatorId);
         rig.root.position.set(p.x, p.y, p.z);
         rig.root.rotation.set(0, p.yaw, 0);
         rig.root.visible = !isRangeScene && !isDead;
@@ -1381,6 +1390,7 @@ export class LaserArenaEngine {
           id: p.id,
           team: p.team,
           archetype: p.archetype,
+          operatorId: p.operatorId,
           rig,
           targetX: p.x,
           targetY: p.y,
@@ -1408,6 +1418,9 @@ export class LaserArenaEngine {
           wasDead: isDead,
         };
         this.remoteVisuals.set(p.id, vis);
+      } else if (vis.operatorId !== p.operatorId) {
+        vis.operatorId = p.operatorId;
+        vis.rig.setOperatorKit(p.operatorId);
       }
 
       vis.targetX = p.x;
@@ -2093,16 +2106,8 @@ export class LaserArenaEngine {
         const flashRem = this.rangeDummyHitFlashUntil - now;
         const flashPct = flashRem > 0 ? Math.max(0, Math.min(1, flashRem / this.rangeDummyHitFlashMs)) : 0;
         const flashHex = this.rangeDummyHitLethal ? 0xfb7185 : 0xfef08a;
-        for (const m of dummyRig.hitFlashMaterials) {
-          const isArmor = m === dummyRig.hitFlashMaterials[0];
-          if (flashPct > 0.01) {
-            m.emissive.setHex(flashHex);
-            m.emissiveIntensity = isArmor ? 0.95 * flashPct : 1.25 + 1.45 * flashPct;
-          } else {
-            m.emissive.setHex(isArmor ? 0x000000 : TEAM_COLORS.crimson.emissive);
-            m.emissiveIntensity = isArmor ? 0 : 1.25;
-          }
-        }
+        dummyRig.frontalShield.visible = !dummyDead && this.rangeDummyShieldUntil > now;
+        applyCombatantHitFlash(dummyRig, flashPct, flashHex);
       }
     } else {
       // Spin central prism spire monument, gimbal rings & pickups via cached userData refs
@@ -2140,12 +2145,27 @@ export class LaserArenaEngine {
           s.beacon.position.y = s.baseY + Math.sin(now * 0.0025) * 0.25;
         }
         if (this.tacticalWorld.plantedCharge.visible) {
-          const core = this.tacticalWorld.plantedCharge.userData.chargeCore as THREE.Object3D | undefined;
-          const ring = this.tacticalWorld.plantedCharge.userData.chargeRing as THREE.Object3D | undefined;
-          if (core) {
+          const pcData = this.tacticalWorld.plantedCharge.userData;
+          const core = pcData.chargeCore as THREE.Object3D | undefined;
+          const ring = pcData.chargeRing as THREE.Object3D | undefined;
+          const spinNode = pcData.spinNode as THREE.Object3D | undefined;
+          const pulseCore = pcData.pulseCore as THREE.Object3D | undefined;
+          const pulseMats = pcData.pulseMaterials as THREE.MeshStandardMaterial[] | undefined;
+          if (core && core.visible) {
             core.rotation.y += dt * 4.5;
             const p = 0.9 + Math.sin(now * 0.015) * 0.25;
             core.scale.setScalar(p);
+          }
+          if (spinNode) {
+            spinNode.rotation.y += dt * 4.2;
+          }
+          if (pulseCore) {
+            const p = 0.92 + Math.sin(now * 0.016) * 0.18;
+            pulseCore.scale.setScalar(p);
+          }
+          if (pulseMats) {
+            const glow = 1.35 + Math.sin(now * 0.018) * 0.85;
+            for (const m of pulseMats) m.emissiveIntensity = glow;
           }
           if (ring) {
             const r = 1 + ((now * 0.0025) % 1) * 0.9;
@@ -2165,9 +2185,45 @@ export class LaserArenaEngine {
         } else if (g.group.scale.x !== 1) {
           g.group.scale.setScalar(1);
         }
-        const pulseNode = g.group.userData.pulseNode as THREE.Object3D | undefined;
-        if (pulseNode) pulseNode.rotation.y += dt * 2.2;
-        const smokeCore = g.group.userData.smokeCore as THREE.Object3D | undefined;
+
+        const gd = g.group.userData;
+        const pulseNode = gd.pulseNode as THREE.Object3D | undefined;
+        if (pulseNode && pulseNode.visible) pulseNode.rotation.y += dt * 2.2;
+
+        const spinNode = gd.spinNode as THREE.Object3D | undefined;
+        if (spinNode) {
+          spinNode.rotation.y += dt * (g.kind === 'smoke_cloud' ? 5.5 : 3.2);
+        }
+
+        const turretHead = gd.turretHead as THREE.Object3D | undefined;
+        if (turretHead) {
+          const phase = g.spawnAt * 0.001;
+          turretHead.rotation.y = Math.sin(now * 0.0022 + phase) * 1.25;
+          turretHead.rotation.x = Math.sin(now * 0.0038 + phase) * 0.14;
+        }
+
+        const pulseFreq =
+          g.kind === 'breach_charge' || g.kind === 'thermic_charge' ? 0.016 : 0.007;
+        const pulseWave = Math.sin(now * pulseFreq);
+
+        const pulseCore = gd.pulseCore as THREE.Object3D | undefined;
+        if (pulseCore) {
+          pulseCore.scale.setScalar(1 + pulseWave * 0.14);
+        }
+
+        const lidPivot = gd.lidPivot as THREE.Object3D | undefined;
+        if (lidPivot) {
+          const targetLidRotX = ageSec > 0.22 ? 1.65 : 0;
+          lidPivot.rotation.x = THREE.MathUtils.damp(lidPivot.rotation.x, targetLidRotX, 6.5, dt);
+        }
+
+        const pulseMats = gd.pulseMaterials as THREE.MeshStandardMaterial[] | undefined;
+        if (pulseMats) {
+          const glow = 1.15 + pulseWave * 0.65;
+          for (const m of pulseMats) m.emissiveIntensity = glow;
+        }
+
+        const smokeCore = gd.smokeCore as THREE.Object3D | undefined;
         if (smokeCore) {
           smokeCore.rotation.y += dt * 0.45;
           const s = 1 + Math.sin(now * 0.002) * 0.06;
@@ -2332,16 +2388,7 @@ export class LaserArenaEngine {
         const pulseFactor =
           flashPct > 0 ? flashPct * (0.68 + 0.32 * Math.sin(flashPct * Math.PI * 3)) : 0;
         const flashHex = vis.hitFlashLethal ? 0xfb7185 : 0xfef08a;
-        for (const m of vis.rig.hitFlashMaterials) {
-          const isArmor = m === vis.rig.hitFlashMaterials[0];
-          if (pulseFactor > 0.01) {
-            m.emissive.setHex(flashHex);
-            m.emissiveIntensity = isArmor ? 0.95 * pulseFactor : 1.25 + 1.45 * pulseFactor;
-          } else {
-            m.emissive.setHex(isArmor ? 0x000000 : TEAM_COLORS[vis.team].emissive);
-            m.emissiveIntensity = isArmor ? 0 : 1.25;
-          }
-        }
+        applyCombatantHitFlash(vis.rig, pulseFactor, flashHex);
       }
     }
 
@@ -2834,7 +2881,10 @@ export class LaserArenaEngine {
       this.blaster.boltSlide.position.z = vm.boltOffsetZ;
       this.blaster.magazineCore.position.y = -0.075 + vm.magOffsetY;
       this.blaster.magazineCore.rotation.x = vm.magRotX;
-      this.blaster.ventMat.emissiveIntensity = 0.35 + vm.ventGlow * 2.2;
+      const ventIntensity = 0.35 + vm.ventGlow * 2.2;
+      for (const vmMat of this.blaster.ventMaterials) {
+        vmMat.emissiveIntensity = ventIntensity;
+      }
       for (const m of this.blaster.coreMaterials) {
         m.emissiveIntensity = vm.coreIntensity;
       }
