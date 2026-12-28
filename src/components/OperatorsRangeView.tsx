@@ -426,6 +426,20 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
 
   return (
     <div data-testid="firing-range-hud" className="fixed inset-0 z-20 pointer-events-none select-none">
+      {/* Subtle R6 Siege Optic Peripheral Vignette */}
+      {hud.adsBlend > 0.08 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            opacity: hud.adsBlend * (hud.weapon === 'rail' ? 0.85 : 0.42),
+            background:
+              hud.weapon === 'rail'
+                ? 'radial-gradient(circle at center, transparent 34%, rgba(5, 8, 16, 0.52) 56%, rgba(3, 6, 12, 0.88) 78%)'
+                : 'radial-gradient(circle at center, transparent 48%, rgba(5, 8, 16, 0.34) 82%)',
+          }}
+        />
+      )}
+
       {/* Touch controls when enabled on mobile/tablet */}
       {touchEnabled && (
         <TouchControls
@@ -713,8 +727,10 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
         </div>
       </div>
 
-      {/* CENTER CROSSHAIR + DYNAMIC SHAKE & HITMARKER */}
+      {/* CENTER CROSSHAIR + R6 SIEGE ADS OPTIC RETICLE + DYNAMIC SHAKE & HITMARKER */}
       <div
+        data-testid="crosshair"
+        data-ads={hud.isAds ? 'true' : 'false'}
         className="fixed left-1/2 top-1/2 z-15 pointer-events-none"
         style={{
           transform: `translate3d(calc(-50% + ${hud.shakeX.toFixed(2)}px), calc(-50% + ${hud.shakeY.toFixed(2)}px), 0) rotate(${hud.shakeRot.toFixed(2)}deg)`,
@@ -722,25 +738,79 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
       >
         <svg viewBox="0 0 56 56" width="56" height="56" className="overflow-visible">
           {(() => {
-            const gapKick = hud.hitPulseAlpha * 2.2 * hud.hitmarkerIntensity;
+            const ads = Math.max(0, Math.min(1, hud.adsBlend));
+            const hipAlpha = Math.max(0, 1 - ads * 1.35);
+            const adsAlpha = Math.max(0, Math.min(1, (ads - 0.12) / 0.88));
+            const gapKick = hud.hitPulseAlpha * 2.2 * hud.hitmarkerIntensity - ads * 3.5;
             const tickStroke = crosshairPulse ? hitColor : '#f8fafc';
-            const tickOpacity = crosshairPulse ? 0.95 : 0.85;
+            const opticColor = crosshairPulse
+              ? hitColor
+              : hud.weapon === 'rail'
+                ? '#38bdf8'
+                : hud.weapon === 'scatter'
+                  ? '#34d399'
+                  : '#fbbf24';
+
             return (
-              <g stroke={tickStroke} strokeWidth="1.8" opacity={tickOpacity} strokeLinecap="round">
-                <line x1="28" y1={14 - gapKick} x2="28" y2={21 - gapKick * 0.4} />
-                <line x1="28" y1={35 + gapKick * 0.4} x2="28" y2={42 + gapKick} />
-                <line x1={14 - gapKick} y1="28" x2={21 - gapKick * 0.4} y2="28" />
-                <line x1={35 + gapKick * 0.4} y1="28" x2={42 + gapKick} y2="28" />
-              </g>
+              <>
+                {hipAlpha > 0.02 && (
+                  <g
+                    stroke={tickStroke}
+                    strokeWidth="1.8"
+                    opacity={(crosshairPulse ? 0.95 : 0.85) * hipAlpha}
+                    strokeLinecap="round"
+                  >
+                    <line x1="28" y1={14 - gapKick} x2="28" y2={21 - gapKick * 0.4} />
+                    <line x1="28" y1={35 + gapKick * 0.4} x2="28" y2={42 + gapKick} />
+                    <line x1={14 - gapKick} y1="28" x2={21 - gapKick * 0.4} y2="28" />
+                    <line x1={35 + gapKick * 0.4} y1="28" x2={42 + gapKick} y2="28" />
+                  </g>
+                )}
+
+                {adsAlpha > 0.02 && (
+                  <g opacity={adsAlpha} fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    {hud.weapon === 'pulse' && (
+                      <>
+                        <circle cx="28" cy="28" r="14.5" stroke={opticColor} strokeWidth="1.25" opacity="0.88" />
+                        <line x1="28" y1="11.5" x2="28" y2="15.5" stroke={opticColor} strokeWidth="1.4" />
+                        <line x1="28" y1="40.5" x2="28" y2="44.5" stroke={opticColor} strokeWidth="1.4" />
+                        <line x1="11.5" y1="28" x2="15.5" y2="28" stroke={opticColor} strokeWidth="1.4" />
+                        <line x1="40.5" y1="28" x2="44.5" y2="28" stroke={opticColor} strokeWidth="1.4" />
+                      </>
+                    )}
+                    {hud.weapon === 'scatter' && (
+                      <>
+                        <path d="M 16 19 A 14 14 0 0 0 16 37" stroke={opticColor} strokeWidth="1.6" opacity="0.9" />
+                        <path d="M 40 19 A 14 14 0 0 1 40 37" stroke={opticColor} strokeWidth="1.6" opacity="0.9" />
+                        <line x1="28" y1="15" x2="28" y2="19" stroke={opticColor} strokeWidth="1.4" opacity="0.75" />
+                      </>
+                    )}
+                    {hud.weapon === 'rail' && (
+                      <>
+                        <circle cx="28" cy="28" r="24" stroke="#0f172a" strokeWidth="2.4" opacity="0.75" />
+                        <circle cx="28" cy="28" r="22.8" stroke={opticColor} strokeWidth="0.9" opacity="0.45" />
+                        <path d="M 24.4 31.2 L 28 27.6 L 31.6 31.2" stroke={opticColor} strokeWidth="1.65" />
+                        <line x1="28" y1="33" x2="28" y2="49" stroke={opticColor} strokeWidth="1.05" opacity="0.78" />
+                        <line x1="25.5" y1="37" x2="30.5" y2="37" stroke={opticColor} strokeWidth="1.0" opacity="0.72" />
+                        <line x1="26.2" y1="42" x2="29.8" y2="42" stroke={opticColor} strokeWidth="0.95" opacity="0.65" />
+                        <line x1="8" y1="28" x2="20" y2="28" stroke={opticColor} strokeWidth="0.9" opacity="0.6" />
+                        <line x1="36" y1="28" x2="48" y2="28" stroke={opticColor} strokeWidth="0.9" opacity="0.6" />
+                      </>
+                    )}
+                  </g>
+                )}
+
+                {!(hud.weapon === 'rail' && adsAlpha > 0.65) && (
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={(ads > 0.45 ? 1.35 : 1.6) + hud.hitPulseAlpha * 1.1}
+                    fill={crosshairPulse ? hitColor : ads > 0.35 ? opticColor : '#fbbf24'}
+                  />
+                )}
+              </>
             );
           })()}
-
-          <circle
-            cx="28"
-            cy="28"
-            r={1.6 + hud.hitPulseAlpha * 1.1}
-            fill={crosshairPulse ? hitColor : '#fbbf24'}
-          />
 
           {hud.hitmarkerSeq > 0 && hud.hitmarkerAlpha > 0.02 && (
             <g
@@ -816,8 +886,19 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
             [Z] PRONE
           </button>
           {hud.leanTarget !== 0 && (
-            <span className="px-2 py-0.5 border border-cyan-400/70 bg-cyan-950 text-cyan-200">
+            <span
+              data-testid="hud-peek-badge"
+              className="px-2 py-0.5 border border-cyan-400/70 bg-cyan-950 text-cyan-200"
+            >
               {hud.leanTarget < 0 ? 'PEEK L' : 'PEEK R'}
+            </span>
+          )}
+          {hud.isAds && (
+            <span
+              data-testid="hud-ads-badge"
+              className="px-2 py-0.5 border border-amber-400/80 bg-slate-900 text-amber-200"
+            >
+              {hud.weapon === 'rail' ? 'ACOG 2.5×' : hud.weapon === 'scatter' ? 'REFLEX' : 'HOLO ADS'}
             </span>
           )}
         </div>

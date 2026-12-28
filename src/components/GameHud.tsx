@@ -133,6 +133,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
   const brokenSet = new Set(
     (snapshot?.destructibles ?? []).filter((d) => d.broken).map((d) => d.id)
   );
+  const reinforcedSet = new Set(
+    (snapshot?.destructibles ?? []).filter((d) => d.reinforced && !d.broken).map((d) => d.id)
+  );
 
   const aliveCobalt =
     snapshot?.players.filter((p) => p.team === 'cobalt' && !p.eliminated && p.deadUntil <= nowEpoch)
@@ -206,6 +209,20 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         />
       )}
 
+      {/* Subtle R6 Siege Optic Peripheral Vignette (strongest on Rail 2.5x ACOG) */}
+      {hud.adsBlend > 0.08 && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            opacity: hud.adsBlend * (hud.weapon === 'rail' ? 0.85 : 0.42),
+            background:
+              hud.weapon === 'rail'
+                ? 'radial-gradient(circle at center, transparent 34%, rgba(5, 8, 16, 0.52) 56%, rgba(3, 6, 12, 0.88) 78%)'
+                : 'radial-gradient(circle at center, transparent 48%, rgba(5, 8, 16, 0.34) 82%)',
+          }}
+        />
+      )}
+
       {/* Virtual Dual-Stick & Action Buttons (Mobile / Touch Mode) */}
       {touchEnabled && (
         <TouchControls
@@ -256,6 +273,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                 const y = toMapCoord(box.minZ);
                 const w = Math.max(1.8, toMapCoord(box.maxX) - x);
                 const h = Math.max(1.8, toMapCoord(box.maxZ) - y);
+                const isReinforced = box.kind === 'soft_wall' && reinforcedSet.has(box.id);
                 return (
                   <rect
                     key={box.id}
@@ -263,8 +281,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                     y={y}
                     width={w}
                     height={h}
-                    fill={box.kind === 'soft_wall' ? '#f59e0b' : '#38bdf8'}
-                    opacity={0.9}
+                    fill={
+                      isReinforced
+                        ? '#60a5fa'
+                        : box.kind === 'soft_wall'
+                          ? '#f59e0b'
+                          : '#38bdf8'
+                    }
+                    opacity={isReinforced ? 0.98 : 0.9}
                   />
                 );
               })}
@@ -369,6 +393,24 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                 />
               ))}
 
+            {/* Tactical Yellow & Red Pings */}
+            {tac?.pings
+              ?.filter((pg) => pg.team === hud.team)
+              .map((pg) => {
+                const px = toMapCoord(pg.x);
+                const py = toMapCoord(pg.z);
+                const color = pg.kind === 'red' ? '#f43f5e' : '#facc15';
+                return (
+                  <polygon
+                    key={pg.id}
+                    points={`${px},${py - 4} ${px + 3.5},${py} ${px},${py + 4} ${px - 3.5},${py}`}
+                    fill={color}
+                    stroke="#0b101b"
+                    strokeWidth="0.8"
+                  />
+                );
+              })}
+
             {/* Players (in Tactical, enemies appear when revealed, close, or while spectating) */}
             {snapshot?.players
               .filter((p) => {
@@ -378,15 +420,33 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                 return Math.hypot(p.x - hud.localX, p.z - hud.localZ) < 8;
               })
               .map((p) => (
-                <circle
-                  key={p.id}
-                  cx={toMapCoord(p.x)}
-                  cy={toMapCoord(p.z)}
-                  r={p.revealedUntil > nowEpoch && p.team !== hud.team ? 3.5 : 2.7}
-                  fill={p.team === 'cobalt' ? '#22d3ee' : '#fb7185'}
-                  stroke={p.revealedUntil > nowEpoch && p.team !== hud.team ? '#fbbf24' : 'none'}
-                  strokeWidth="1"
-                />
+                <g key={p.id}>
+                  {p.downed && (
+                    <circle
+                      cx={toMapCoord(p.x)}
+                      cy={toMapCoord(p.z)}
+                      r={5.2}
+                      fill="none"
+                      stroke="#fbbf24"
+                      strokeWidth="1.2"
+                      strokeDasharray="2,1.5"
+                    />
+                  )}
+                  <circle
+                    cx={toMapCoord(p.x)}
+                    cy={toMapCoord(p.z)}
+                    r={p.revealedUntil > nowEpoch && p.team !== hud.team ? 3.5 : 2.7}
+                    fill={p.team === 'cobalt' ? '#22d3ee' : '#fb7185'}
+                    stroke={
+                      p.downed
+                        ? '#f43f5e'
+                        : p.revealedUntil > nowEpoch && p.team !== hud.team
+                          ? '#fbbf24'
+                          : 'none'
+                    }
+                    strokeWidth="1"
+                  />
+                </g>
               ))}
 
             {/* Local Player Arrow */}
@@ -410,6 +470,34 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         <div className="flex items-center justify-between text-[9px] sm:text-[11px] font-mono-num text-slate-300 hud-text-shadow px-0.5">
           <span>TAGS {hud.kills}</span>
           <span>PTS {hud.score}</span>
+        </div>
+
+        {/* R6 Siege Compass & Live Room Callout */}
+        <div
+          data-testid="siege-compass"
+          className="hidden sm:flex items-center justify-between gap-2 px-2 py-1 sci-panel sci-chamfer-sm min-w-[174px] max-w-[232px]"
+        >
+          <span className="text-[10px] font-mono-num font-bold text-amber-300 shrink-0 tabular-nums">
+            {hud.compassCardinal} {String(hud.compassDeg).padStart(3, '0')}°
+          </span>
+          <span
+            className={`text-[9px] font-mono-num font-bold px-1 py-0.5 rounded-sm shrink-0 ${
+              hud.floorLabel === 'EXT'
+                ? 'bg-slate-700/80 text-slate-200'
+                : hud.floorLabel === '2F'
+                  ? 'bg-cyan-950/90 text-cyan-300'
+                  : 'bg-amber-950/90 text-amber-300'
+            }`}
+          >
+            {hud.floorLabel}
+          </span>
+          <span
+            data-testid="room-callout"
+            className="text-[10px] font-display font-semibold tracking-wide text-slate-100 truncate"
+            title={`${hud.floorLabel} · ${hud.roomCallout}`}
+          >
+            {hud.roomCallout}
+          </span>
         </div>
       </div>
 
@@ -598,6 +686,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                 {ev.killerName}
               </span>
               <span className="text-slate-400 shrink-0">tagged</span>
+              {ev.headshot && (
+                <span className="px-1 py-px rounded-sm bg-rose-500/25 border border-rose-400/70 text-[9px] font-mono-num font-bold text-amber-200 shrink-0">
+                  HS
+                </span>
+              )}
               <span className={`truncate ${ev.victimTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}`}>
                 {ev.victimName}
               </span>
@@ -606,8 +699,66 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         </div>
       </div>
 
-      {/* CENTER CROSSHAIR + DYNAMIC SHAKE & HITMARKER PULSE */}
+      {/* SIEGE RECON DRONE / COMPOUND CCTV CAMERA FEED OVERLAY */}
+      {hud.obsCamMode !== 'none' && (
+        <div
+          data-testid="obs-cam-overlay"
+          className="fixed inset-0 z-14 pointer-events-none"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(0deg, rgba(15, 23, 42, 0.22) 0px, rgba(15, 23, 42, 0.22) 1px, transparent 1px, transparent 3px), radial-gradient(circle at center, transparent 58%, rgba(4, 8, 18, 0.62) 100%)',
+          }}
+        >
+          {/* Corner Camera Reticle Brackets */}
+          <div className="absolute top-16 left-6 w-8 h-8 border-t-2 border-l-2 border-cyan-400/75" />
+          <div className="absolute top-16 right-6 w-8 h-8 border-t-2 border-r-2 border-cyan-400/75" />
+          <div className="absolute bottom-20 left-6 w-8 h-8 border-b-2 border-l-2 border-cyan-400/75" />
+          <div className="absolute bottom-20 right-6 w-8 h-8 border-b-2 border-r-2 border-cyan-400/75" />
+
+          {/* Center Camera Optics Crosshair */}
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+            <svg viewBox="0 0 64 64" width="64" height="64" fill="none" stroke="#38bdf8" strokeWidth="1.4" opacity="0.82">
+              <circle cx="32" cy="32" r="14" strokeDasharray="4 4" />
+              <line x1="32" y1="8" x2="32" y2="18" />
+              <line x1="32" y1="46" x2="32" y2="56" />
+              <line x1="8" y1="32" x2="18" y2="32" />
+              <line x1="46" y1="32" x2="56" y2="32" />
+              <circle cx="32" cy="32" r="1.5" fill="#fbbf24" stroke="none" />
+            </svg>
+          </div>
+
+          {/* Camera Feed Header Badge */}
+          <div className="absolute top-[92px] left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3.5 py-1 sci-panel sci-chamfer-sm border border-cyan-400/70">
+            <span className="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+            <span className="text-[11px] font-mono-num font-bold tracking-wider text-cyan-200 uppercase">
+              {hud.obsCamMode === 'drone'
+                ? `RECON DRONE · ${hud.obsCamLabel ?? 'LIVE'}`
+                : `CCTV ${String(hud.obsCamIndex + 1).padStart(2, '0')}/${String(hud.obsCamCount).padStart(2, '0')} · ${hud.obsCamLabel ?? 'FEED'}`}
+            </span>
+          </div>
+
+          {/* Camera Controls Bar */}
+          <div className="absolute bottom-24 left-1/2 -translate-x-1/2 flex items-center gap-3 px-4 py-1.5 sci-panel sci-chamfer-sm border border-cyan-500/60 text-[11px] font-mono-num text-slate-200 whitespace-nowrap">
+            <span>
+              {hud.obsCamMode === 'drone' ? '[WASD] DRIVE DRONE' : '[A/D] CYCLE CAM'}
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className={hud.obsScanCooldownSec > 0 ? 'text-slate-400' : 'text-amber-300 font-bold'}>
+              {hud.obsScanCooldownSec > 0
+                ? `SCAN ${hud.obsScanCooldownSec}s`
+                : '[SPACE / LMB] SCAN HOSTILES'}
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className="text-cyan-300">[5 / T] EXIT FEED</span>
+          </div>
+        </div>
+      )}
+
+      {/* CENTER CROSSHAIR + R6 SIEGE ADS OPTIC RETICLE + DYNAMIC SHAKE & HITMARKER PULSE */}
+      {hud.obsCamMode === 'none' && !hud.downed && (
       <div
+        data-testid="crosshair"
+        data-ads={hud.isAds ? 'true' : 'false'}
         className="fixed left-1/2 top-1/2 z-15 pointer-events-none"
         style={{
           transform: `translate3d(calc(-50% + ${hud.shakeX.toFixed(2)}px), calc(-50% + ${hud.shakeY.toFixed(2)}px), 0) rotate(${hud.shakeRot.toFixed(2)}deg)`,
@@ -615,25 +766,85 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
       >
         <svg viewBox="0 0 56 56" width="56" height="56" className="overflow-visible">
           {(() => {
-            const gapKick = hud.hitPulseAlpha * 2.2 * hud.hitmarkerIntensity;
+            const ads = Math.max(0, Math.min(1, hud.adsBlend));
+            const hipAlpha = Math.max(0, 1 - ads * 1.35);
+            const adsAlpha = Math.max(0, Math.min(1, (ads - 0.12) / 0.88));
+            const gapKick = hud.hitPulseAlpha * 2.2 * hud.hitmarkerIntensity - ads * 3.5;
             const tickStroke = crosshairPulse ? hitColor : '#f8fafc';
-            const tickOpacity = crosshairPulse ? 0.95 : 0.85;
+            const opticColor = crosshairPulse
+              ? hitColor
+              : hud.weapon === 'rail'
+                ? '#38bdf8'
+                : hud.weapon === 'scatter'
+                  ? '#34d399'
+                  : '#fbbf24';
+
             return (
-              <g stroke={tickStroke} strokeWidth="1.8" opacity={tickOpacity} strokeLinecap="round">
-                <line x1="28" y1={14 - gapKick} x2="28" y2={21 - gapKick * 0.4} />
-                <line x1="28" y1={35 + gapKick * 0.4} x2="28" y2={42 + gapKick} />
-                <line x1={14 - gapKick} y1="28" x2={21 - gapKick * 0.4} y2="28" />
-                <line x1={35 + gapKick * 0.4} y1="28" x2={42 + gapKick} y2="28" />
-              </g>
+              <>
+                {/* Hipfire 4-Tick Dynamic Reticle (smoothly tightens & fades out during ADS) */}
+                {hipAlpha > 0.02 && (
+                  <g
+                    stroke={tickStroke}
+                    strokeWidth="1.8"
+                    opacity={(crosshairPulse ? 0.95 : 0.85) * hipAlpha}
+                    strokeLinecap="round"
+                  >
+                    <line x1="28" y1={14 - gapKick} x2="28" y2={21 - gapKick * 0.4} />
+                    <line x1="28" y1={35 + gapKick * 0.4} x2="28" y2={42 + gapKick} />
+                    <line x1={14 - gapKick} y1="28" x2={21 - gapKick * 0.4} y2="28" />
+                    <line x1={35 + gapKick * 0.4} y1="28" x2={42 + gapKick} y2="28" />
+                  </g>
+                )}
+
+                {/* R6 Siege Illuminated Optic Reticle (Holo-A / Reflex / 2.5x ACOG) */}
+                {adsAlpha > 0.02 && (
+                  <g opacity={adsAlpha} fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    {hud.weapon === 'pulse' && (
+                      <>
+                        {/* Holo-A ring + 4 micro cardinal posts */}
+                        <circle cx="28" cy="28" r="14.5" stroke={opticColor} strokeWidth="1.25" opacity="0.88" />
+                        <line x1="28" y1="11.5" x2="28" y2="15.5" stroke={opticColor} strokeWidth="1.4" />
+                        <line x1="28" y1="40.5" x2="28" y2="44.5" stroke={opticColor} strokeWidth="1.4" />
+                        <line x1="11.5" y1="28" x2="15.5" y2="28" stroke={opticColor} strokeWidth="1.4" />
+                        <line x1="40.5" y1="28" x2="44.5" y2="28" stroke={opticColor} strokeWidth="1.4" />
+                      </>
+                    )}
+                    {hud.weapon === 'scatter' && (
+                      <>
+                        {/* Tactical Reflex wide curved brackets */}
+                        <path d="M 16 19 A 14 14 0 0 0 16 37" stroke={opticColor} strokeWidth="1.6" opacity="0.9" />
+                        <path d="M 40 19 A 14 14 0 0 1 40 37" stroke={opticColor} strokeWidth="1.6" opacity="0.9" />
+                        <line x1="28" y1="15" x2="28" y2="19" stroke={opticColor} strokeWidth="1.4" opacity="0.75" />
+                      </>
+                    )}
+                    {hud.weapon === 'rail' && (
+                      <>
+                        {/* 2.5x ACOG precision chevron + mil-dot stadia */}
+                        <circle cx="28" cy="28" r="24" stroke="#0f172a" strokeWidth="2.4" opacity="0.75" />
+                        <circle cx="28" cy="28" r="22.8" stroke={opticColor} strokeWidth="0.9" opacity="0.45" />
+                        <path d="M 24.4 31.2 L 28 27.6 L 31.6 31.2" stroke={opticColor} strokeWidth="1.65" />
+                        <line x1="28" y1="33" x2="28" y2="49" stroke={opticColor} strokeWidth="1.05" opacity="0.78" />
+                        <line x1="25.5" y1="37" x2="30.5" y2="37" stroke={opticColor} strokeWidth="1.0" opacity="0.72" />
+                        <line x1="26.2" y1="42" x2="29.8" y2="42" stroke={opticColor} strokeWidth="0.95" opacity="0.65" />
+                        <line x1="8" y1="28" x2="20" y2="28" stroke={opticColor} strokeWidth="0.9" opacity="0.6" />
+                        <line x1="36" y1="28" x2="48" y2="28" stroke={opticColor} strokeWidth="0.9" opacity="0.6" />
+                      </>
+                    )}
+                  </g>
+                )}
+
+                {/* Precision Center Sight Dot (suppressed on ACOG chevron tip so chevron apex stays razor clear) */}
+                {!(hud.weapon === 'rail' && adsAlpha > 0.65) && (
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={(ads > 0.45 ? 1.35 : 1.6) + hud.hitPulseAlpha * 1.1}
+                    fill={crosshairPulse ? hitColor : ads > 0.35 ? opticColor : '#fbbf24'}
+                  />
+                )}
+              </>
             );
           })()}
-
-          <circle
-            cx="28"
-            cy="28"
-            r={1.6 + hud.hitPulseAlpha * 1.1}
-            fill={crosshairPulse ? hitColor : '#fbbf24'}
-          />
 
           {hud.hitmarkerSeq > 0 && hud.hitmarkerAlpha > 0.02 && (
             <g
@@ -684,18 +895,37 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           </div>
         )}
       </div>
+      )}
+
+      {/* TRAVERSAL VAULT / MANTLE CONTEXT PROMPT */}
+      {hud.traversalPrompt && !tac?.channelState && hud.obsCamMode === 'none' && !hud.downed && (
+        <div
+          data-testid="traversal-prompt"
+          className="fixed bottom-[148px] sm:bottom-40 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded border border-cyan-400/75 bg-[#0b101b]/92 text-[11px] font-mono-num font-bold tracking-wide text-cyan-200"
+        >
+          {hud.traversalPrompt}
+        </div>
+      )}
 
       {/* OBJECTIVE CHANNELING PROGRESS & INTERACT PROMPT */}
-      {(tac?.channelState || hud.nearPrompt) && (
+      {(tac?.channelState || hud.nearPrompt) && hud.obsCamMode === 'none' && (
         <div className="fixed bottom-[106px] sm:bottom-28 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
           {tac?.channelState && (
             <div
               data-testid="channel-progress"
-              className="w-56 rounded border border-amber-400/80 bg-[#0b101b]/95 px-3 py-1.5"
+              className="w-60 rounded border border-amber-400/80 bg-[#0b101b]/95 px-3 py-1.5"
             >
               <div className="flex items-center justify-between text-[10px] font-mono-num uppercase text-amber-200 mb-1">
                 <span>
-                  {tac.channelState.action === 'plant' ? 'Planting Charge' : 'Defusing Charge'}
+                  {tac.channelState.action === 'plant'
+                    ? 'Planting Charge'
+                    : tac.channelState.action === 'defuse'
+                      ? 'Defusing Charge'
+                      : tac.channelState.action === 'reinforce'
+                        ? 'Reinforcing Steel Wall'
+                        : tac.channelState.action === 'barricade'
+                          ? 'Deploying Barricade'
+                          : `Reviving ${tac.channelState.siteId}`}
                 </span>
                 <span>{Math.round(tac.channelState.progress * 100)}%</span>
               </div>
@@ -715,6 +945,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               {hud.nearPrompt}
             </div>
           )}
+        </div>
+      )}
+
+      {/* DBNO INJURED BANNER */}
+      {hud.downed && hud.alive && (
+        <div
+          data-testid="dbno-banner"
+          className="fixed top-1/3 left-1/2 -translate-x-1/2 z-20 px-5 py-2.5 rounded-md border border-rose-500/85 bg-[#190a10]/95 text-center anim-modal-card"
+        >
+          <div className="text-[11px] font-mono-num uppercase tracking-widest text-rose-300 font-bold">
+            INJURED (DBNO) · BLEEDOUT {Math.max(1, hud.downedRemainingSec)}s
+          </div>
+          <div className="text-xs sm:text-sm font-display font-semibold text-amber-200 mt-0.5">
+            Crawl to cover · Teammates can hold [F] to revive
+          </div>
         </div>
       )}
 
@@ -780,6 +1025,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               }`}
             >
               {hud.leanTarget < 0 ? 'PEEK LEFT' : 'PEEK RIGHT'}
+            </span>
+          )}
+          {hud.isAds && (
+            <span
+              data-testid="hud-ads-badge"
+              className="px-1.5 py-0.5 sci-chamfer-sm bg-slate-900 border border-amber-400/80 text-amber-200"
+            >
+              {hud.weapon === 'rail' ? 'ACOG 2.5×' : hud.weapon === 'scatter' ? 'REFLEX' : 'HOLO ADS'}
             </span>
           )}
           {hud.rappelling && (
@@ -1022,6 +1275,24 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                     : `${hud.gadgetCharges}/${hud.maxGadgetCharges}`}
               </span>
             </button>
+
+            <div
+              data-testid="hud-siege-utility"
+              className="hidden sm:flex items-center justify-between gap-2 w-72 px-2.5 py-1 sci-panel sci-chamfer-sm text-[10px] font-mono-num text-slate-300"
+            >
+              {isTactical && !isAttacker ? (
+                <span className={hud.reinforcements > 0 ? 'text-sky-300 font-bold' : 'text-slate-500'}>
+                  REINF {hud.reinforcements}/2
+                </span>
+              ) : (
+                <span className="text-slate-400">[SPACE] VAULT</span>
+              )}
+              <span>[V] BASH</span>
+              <span className={hud.obsCamMode !== 'none' ? 'text-cyan-300 font-bold' : ''}>
+                [5] {isAttacker ? 'DRONE' : 'CAMS'}
+              </span>
+              <span>[B] PING</span>
+            </div>
           </div>
         )}
 

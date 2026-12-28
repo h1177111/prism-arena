@@ -5,6 +5,15 @@ import { ARENA_HALF_SIZE, type ArenaBox } from '../shared/arena.ts';
 import { getMapDefinition, type MapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import type { BotArchetype, GadgetKind, MapId, PickupKind, TeamId, WeaponId } from '../shared/types.ts';
+import { getMapSecurityCameras } from '../shared/siegeCameras.ts';
+import {
+  MAP_THEMES,
+  buildSiegeMapDressing,
+  createAsphaltCourtyardTexture,
+  createSiegeBarricadeTexture,
+  createSiegeDrywallTexture,
+  isExteriorWindowBox,
+} from './siegeAtmosphere.ts';
 
 export const TEAM_COLORS: Record<TeamId, { hex: number; css: string; emissive: number }> = {
   cobalt: { hex: 0x0ea5e9, css: '#22d3ee', emissive: 0x06b6d4 },
@@ -423,12 +432,66 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function createSiegeReinforcementTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Heavy corrugated dark gunmetal steel Siege reinforcement plates
+  ctx.fillStyle = '#252c36';
+  ctx.fillRect(0, 0, size, size);
+
+  // Vertical corrugated ribs
+  for (let x = 0; x < size; x += 24) {
+    ctx.fillStyle = '#333d4b';
+    ctx.fillRect(x, 0, 10, size);
+    ctx.fillStyle = '#181e26';
+    ctx.fillRect(x + 10, 0, 6, size);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(x + 1, 0, 2, size);
+  }
+
+  // Horizontal steel locking cross-beams & hydraulic anchor bolts
+  for (const y of [44, 128, 212]) {
+    ctx.fillStyle = '#1e2530';
+    ctx.fillRect(0, y - 10, size, 20);
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(0, y - 10, size, 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, y + 8, size, 2);
+    // Steel bolt rivets
+    for (let rx = 18; rx < size; rx += 48) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(rx, y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(rx, y, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Subtle metallic warning stencil stripe along top edge
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.55)';
+  ctx.fillRect(0, 6, size, 5);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  return tex;
+}
+
 export interface ArenaBuildResult {
   root: THREE.Group;
   prismCore: THREE.Group;
   trussInst: THREE.InstancedMesh;
   wallMeshes: THREE.Object3D[];
-  destructibleMeshes: Map<string, { group: THREE.Group; box: ArenaBox }>;
+  destructibleMeshes: Map<string, { group: THREE.Group; box: ArenaBox; reinforcedMesh?: THREE.Mesh }>;
   dispose: () => void;
 }
 
@@ -445,25 +508,34 @@ export function buildArenaScene(
   const disposables: Array<{ dispose: () => void }> = [];
   const pbrTasks: Array<Promise<void>> = [];
   const wallMeshes: THREE.Object3D[] = [];
-  const destructibleMeshes = new Map<string, { group: THREE.Group; box: ArenaBox }>();
+  const destructibleMeshes = new Map<string, { group: THREE.Group; box: ArenaBox; reinforcedMesh?: THREE.Mesh }>();
   const coverSlots: Array<{ group: THREE.Group; box: ArenaBox }> = [];
   const glassSlots: Array<{ box: ArenaBox; fallbackFrames: THREE.Object3D[] }> = [];
   let disposed = false;
 
-  const floorTex = createArenaFloorTextures(maxAnisotropy);
-  const panelTex = createCarbonPanelTexture(maxAnisotropy);
-  const softWallTex = createSoftWallTexture(maxAnisotropy);
-  disposables.push(floorTex.map, floorTex.bumpMap, panelTex.map, panelTex.bumpMap, softWallTex);
+  const theme = MAP_THEMES[mapDef.id];
+  const isCompound = theme.isSiegeCompound;
 
-  // Main Arena Ground
+  const floorTex = isCompound
+    ? createAsphaltCourtyardTexture(maxAnisotropy)
+    : createArenaFloorTextures(maxAnisotropy);
+  const panelTex = createCarbonPanelTexture(maxAnisotropy);
+  const siegeDrywallTex = isCompound ? createSiegeDrywallTexture(maxAnisotropy) : null;
+  const softWallTex = siegeDrywallTex ? siegeDrywallTex.map : createSoftWallTexture(maxAnisotropy);
+  const barricadeTex = isCompound ? createSiegeBarricadeTexture(maxAnisotropy) : null;
+  disposables.push(floorTex.map, floorTex.bumpMap, panelTex.map, panelTex.bumpMap, softWallTex);
+  if (siegeDrywallTex) disposables.push(siegeDrywallTex.bumpMap);
+  if (barricadeTex) disposables.push(barricadeTex.map, barricadeTex.bumpMap);
+
+  // Main Arena / Exterior Courtyard Ground
   const floorGeo = new THREE.PlaneGeometry(ARENA_HALF_SIZE * 2, ARENA_HALF_SIZE * 2);
   const floorMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: isCompound ? theme.exteriorGroundTint : 0xffffff,
     map: floorTex.map,
     bumpMap: floorTex.bumpMap,
-    bumpScale: 0.03,
-    roughness: 0.78,
-    metalness: 0.12,
+    bumpScale: isCompound ? 0.04 : 0.03,
+    roughness: isCompound ? 0.9 : 0.78,
+    metalness: isCompound ? 0.04 : 0.12,
   });
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -471,27 +543,29 @@ export function buildArenaScene(
   root.add(floor);
   disposables.push(floorGeo, floorMat);
 
-  pbrTasks.push(
-    applyPbrTextureSet(floorMat, 'floor_tactical', {
-      maxAnisotropy,
-      repeatX: 21,
-      repeatY: 21,
-      normalScale: 0.7,
-      aoMapIntensity: 0.85,
-      disposables,
-      isDisposed: () => disposed,
-    })
-  );
+  if (!isCompound) {
+    pbrTasks.push(
+      applyPbrTextureSet(floorMat, 'floor_tactical', {
+        maxAnisotropy,
+        repeatX: 21,
+        repeatY: 21,
+        normalScale: 0.7,
+        aoMapIntensity: 0.85,
+        disposables,
+        isDisposed: () => disposed,
+      })
+    );
+  }
 
   // Interior Building Flooring Contrast Pad (for compound maps, cleanly lifted with polygonOffset)
-  if (mapDef.id !== 'labyrinth') {
+  if (isCompound) {
     const padW = mapDef.id === 'foundry' ? 42.2 : mapDef.id === 'estate' ? 34.2 : 38.2;
     const padD = mapDef.id === 'foundry' ? 36.2 : mapDef.id === 'estate' ? 30.2 : 34.2;
     const intFloorGeo = new THREE.PlaneGeometry(padW, padD);
     const intFloorMat = new THREE.MeshStandardMaterial({
-      color: 0xb8c5d6,
-      roughness: 0.56,
-      metalness: 0.16,
+      color: theme.interiorFloorTint,
+      roughness: 0.64,
+      metalness: 0.08,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -508,124 +582,147 @@ export function buildArenaScene(
         maxAnisotropy,
         repeatX: Math.max(4, Math.round(padW / 3.6)),
         repeatY: Math.max(4, Math.round(padD / 3.6)),
-        normalScale: 0.65,
-        aoMapIntensity: 0.85,
+        normalScale: 0.48,
+        aoMapIntensity: 0.8,
         disposables,
         isDisposed: () => disposed,
       })
     );
   }
 
-  // Team Wing Staging Accent Strips (depthWrite: false + strong polygonOffset prevents ground flicker)
-  const stripeGeo = new THREE.PlaneGeometry(8, 22);
-  const cobaltFloorMat = new THREE.MeshStandardMaterial({
-    color: 0x0c4a6e,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.3,
-    roughness: 0.35,
-    metalness: 0.4,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-  });
-  const crimsonFloorMat = new THREE.MeshStandardMaterial({
-    color: 0x881337,
-    emissive: 0xe11d48,
-    emissiveIntensity: 0.3,
-    roughness: 0.35,
-    metalness: 0.4,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-  });
-  const cobaltZone = new THREE.Mesh(stripeGeo, cobaltFloorMat);
-  cobaltZone.rotation.x = -Math.PI / 2;
-  cobaltZone.position.set(-34, 0.036, 0);
-  root.add(cobaltZone);
+  // Neon Team Staging Strips (only on Prism Labyrinth laser-tag arena — never on realistic Siege compounds)
+  if (!isCompound) {
+    const stripeGeo = new THREE.PlaneGeometry(8, 22);
+    const cobaltFloorMat = new THREE.MeshStandardMaterial({
+      color: 0x0c4a6e,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.3,
+      roughness: 0.35,
+      metalness: 0.4,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const crimsonFloorMat = new THREE.MeshStandardMaterial({
+      color: 0x881337,
+      emissive: 0xe11d48,
+      emissiveIntensity: 0.3,
+      roughness: 0.35,
+      metalness: 0.4,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const cobaltZone = new THREE.Mesh(stripeGeo, cobaltFloorMat);
+    cobaltZone.rotation.x = -Math.PI / 2;
+    cobaltZone.position.set(-34, 0.036, 0);
+    root.add(cobaltZone);
 
-  const crimsonZone = new THREE.Mesh(stripeGeo, crimsonFloorMat);
-  crimsonZone.rotation.x = -Math.PI / 2;
-  crimsonZone.position.set(34, 0.036, 0);
-  root.add(crimsonZone);
-  disposables.push(stripeGeo, cobaltFloorMat, crimsonFloorMat);
+    const crimsonZone = new THREE.Mesh(stripeGeo, crimsonFloorMat);
+    crimsonZone.rotation.x = -Math.PI / 2;
+    crimsonZone.position.set(34, 0.036, 0);
+    root.add(crimsonZone);
+    disposables.push(stripeGeo, cobaltFloorMat, crimsonFloorMat);
+  }
 
-  // Shared Architectural Materials (upgraded asynchronously with seamless PBR texture sets)
+  // Shared Architectural Materials (themed per Siege map & upgraded asynchronously with PBR sets)
   const wallMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: theme.exteriorWallTint,
     map: panelTex.map,
     bumpMap: panelTex.bumpMap,
     bumpScale: 0.04,
-    roughness: 0.66,
-    metalness: 0.22,
+    roughness: isCompound ? 0.78 : 0.66,
+    metalness: isCompound ? 0.08 : 0.22,
   });
   const interiorWallMat = new THREE.MeshStandardMaterial({
-    color: 0xe6edf6,
+    color: theme.interiorWallTint,
     map: panelTex.map,
     bumpMap: panelTex.bumpMap,
-    bumpScale: 0.035,
-    roughness: 0.62,
-    metalness: 0.18,
+    bumpScale: 0.03,
+    roughness: isCompound ? 0.76 : 0.62,
+    metalness: isCompound ? 0.06 : 0.18,
   });
   const softWallMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: softWallTex,
-    roughness: 0.82,
-    metalness: 0.08,
+    bumpMap: siegeDrywallTex ? siegeDrywallTex.bumpMap : undefined,
+    bumpScale: siegeDrywallTex ? 0.05 : 0,
+    roughness: 0.86,
+    metalness: 0.05,
   });
+  const reinforcedWallTex = createSiegeReinforcementTexture(maxAnisotropy);
+  const reinforcedWallMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: reinforcedWallTex,
+    roughness: 0.36,
+    metalness: 0.78,
+  });
+  disposables.push(reinforcedWallTex, reinforcedWallMat);
+  // Iconic Siege destructible wooden Yellow-X barricade material for compound exterior windows
+  const barricadeMat = barricadeTex
+    ? new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: barricadeTex.map,
+        bumpMap: barricadeTex.bumpMap,
+        bumpScale: 0.05,
+        roughness: 0.84,
+        metalness: 0.04,
+      })
+    : null;
   // Glossy specular glass without MeshPhysicalMaterial transmission (avoids extra full-scene GPU pass!)
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x7dd3fc,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.16,
+    color: isCompound ? 0x94b8cc : 0x7dd3fc,
+    emissive: isCompound ? 0x0f172a : 0x0284c7,
+    emissiveIntensity: isCompound ? 0.05 : 0.16,
     roughness: 0.08,
     metalness: 0.28,
     envMapIntensity: 1.4,
     transparent: true,
-    opacity: 0.34,
+    opacity: isCompound ? 0.36 : 0.34,
     depthWrite: false,
   });
   const deckMat = new THREE.MeshStandardMaterial({
-    color: 0xd0dce9,
-    roughness: 0.45,
-    metalness: 0.45,
+    color: theme.deckTint,
+    roughness: isCompound ? 0.66 : 0.45,
+    metalness: isCompound ? 0.36 : 0.45,
   });
   const slabMat = new THREE.MeshStandardMaterial({
-    color: 0xc2cfe0,
-    roughness: 0.52,
-    metalness: 0.32,
+    color: theme.slabTint,
+    roughness: isCompound ? 0.72 : 0.52,
+    metalness: isCompound ? 0.12 : 0.32,
   });
   const trimNeutralMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 0.72,
-    roughness: 0.22,
-    metalness: 0.12,
+    color: isCompound ? theme.trimTint : 0xf59e0b,
+    emissive: isCompound ? 0x000000 : 0xf59e0b,
+    emissiveIntensity: isCompound ? 0 : 0.72,
+    roughness: isCompound ? 0.55 : 0.22,
+    metalness: isCompound ? 0.45 : 0.12,
   });
   const trimCobaltMat = new THREE.MeshStandardMaterial({
-    color: 0x22d3ee,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 0.85,
-    roughness: 0.2,
-    metalness: 0.1,
+    color: isCompound ? 0x3b4d63 : 0x22d3ee,
+    emissive: isCompound ? 0x000000 : 0x06b6d4,
+    emissiveIntensity: isCompound ? 0 : 0.85,
+    roughness: isCompound ? 0.52 : 0.2,
+    metalness: isCompound ? 0.45 : 0.1,
   });
   const trimCrimsonMat = new THREE.MeshStandardMaterial({
-    color: 0xfb7185,
-    emissive: 0xe11d48,
-    emissiveIntensity: 0.85,
-    roughness: 0.2,
-    metalness: 0.1,
+    color: isCompound ? 0x5c3a3a : 0xfb7185,
+    emissive: isCompound ? 0x000000 : 0xe11d48,
+    emissiveIntensity: isCompound ? 0 : 0.85,
+    roughness: isCompound ? 0.52 : 0.2,
+    metalness: isCompound ? 0.45 : 0.1,
   });
   const plinthMat = new THREE.MeshStandardMaterial({
-    color: 0x8ea0b8,
+    color: isCompound ? 0x4b535e : 0x8ea0b8,
     roughness: 0.78,
-    metalness: 0.35,
+    metalness: isCompound ? 0.22 : 0.35,
   });
   const cableMat = new THREE.MeshStandardMaterial({
     color: 0xfbbf24,
     emissive: 0xd97706,
-    emissiveIntensity: 0.45,
+    emissiveIntensity: 0.35,
     roughness: 0.35,
     metalness: 0.55,
   });
@@ -643,6 +740,7 @@ export function buildArenaScene(
     plinthMat,
     cableMat
   );
+  if (barricadeMat) disposables.push(barricadeMat);
 
   // Upgrade architectural materials with seamless 1024px/2048px PBR sets (BaseColor, Normal, ORM)
   pbrTasks.push(
@@ -650,7 +748,7 @@ export function buildArenaScene(
       maxAnisotropy,
       repeatX: 1,
       repeatY: 1,
-      normalScale: 0.8,
+      normalScale: 0.78,
       aoMapIntensity: 0.85,
       disposables,
       isDisposed: () => disposed,
@@ -659,17 +757,8 @@ export function buildArenaScene(
       maxAnisotropy,
       repeatX: 1,
       repeatY: 1,
-      normalScale: 0.7,
+      normalScale: 0.65,
       aoMapIntensity: 0.85,
-      disposables,
-      isDisposed: () => disposed,
-    }),
-    applyPbrTextureSet(softWallMat, 'soft_wall_breach', {
-      maxAnisotropy,
-      repeatX: 1,
-      repeatY: 1,
-      normalScale: 0.85,
-      aoMapIntensity: 0.9,
       disposables,
       isDisposed: () => disposed,
     }),
@@ -686,7 +775,7 @@ export function buildArenaScene(
       maxAnisotropy,
       repeatX: 1,
       repeatY: 1,
-      normalScale: 0.55,
+      normalScale: 0.5,
       aoMapIntensity: 0.75,
       disposables,
       isDisposed: () => disposed,
@@ -701,6 +790,19 @@ export function buildArenaScene(
       isDisposed: () => disposed,
     })
   );
+  if (!isCompound) {
+    pbrTasks.push(
+      applyPbrTextureSet(softWallMat, 'soft_wall_breach', {
+        maxAnisotropy,
+        repeatX: 1,
+        repeatY: 1,
+        normalScale: 0.85,
+        aoMapIntensity: 0.9,
+        disposables,
+        isDisposed: () => disposed,
+      })
+    );
+  }
 
   const staticBuckets = {
     wallNoShadow: [] as THREE.BufferGeometry[],
@@ -742,10 +844,11 @@ export function buildArenaScene(
       const group = new THREE.Group();
       group.position.set(cx, cy, cz);
 
+      const useBarricade = barricadeMat !== null && isExteriorWindowBox(mapDef.id, box);
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
-      const body = new THREE.Mesh(bodyGeo, glassMat);
-      body.castShadow = false;
-      body.receiveShadow = false;
+      const body = new THREE.Mesh(bodyGeo, useBarricade ? barricadeMat! : glassMat);
+      body.castShadow = useBarricade;
+      body.receiveShadow = useBarricade;
       group.add(body);
       wallMeshes.push(body);
       disposables.push(bodyGeo);
@@ -790,7 +893,17 @@ export function buildArenaScene(
       group.add(botRail);
       disposables.push(railGeo);
 
-      destructibleMeshes.set(box.id, { group, box });
+      // Corrugated dark steel Siege wall reinforcement armor (toggled on when Defender reinforces)
+      const reinfGeo = new THREE.BoxGeometry(w + 0.04, h + 0.02, d + 0.04);
+      scaleBoxUVs(reinfGeo, w + 0.04, h + 0.02, d + 0.04, 2.2);
+      const reinforcedMesh = new THREE.Mesh(reinfGeo, reinforcedWallMat);
+      reinforcedMesh.visible = false;
+      reinforcedMesh.castShadow = true;
+      reinforcedMesh.receiveShadow = true;
+      group.add(reinforcedMesh);
+      disposables.push(reinfGeo);
+
+      destructibleMeshes.set(box.id, { group, box, reinforcedMesh });
       root.add(group);
       continue;
     }
@@ -1033,13 +1146,16 @@ export function buildArenaScene(
   trussInst.computeBoundingSphere();
   trussInst.matrixAutoUpdate = false;
   trussInst.updateMatrix();
+  // Only show floating stadium roof trusses on Prism Labyrinth; Siege compounds have real enclosed roofs!
+  trussInst.visible = !isCompound;
   root.add(trussInst);
   disposables.push(beamGeo, beamMat);
 
-  // Central Prism Core Monument (floats at 5.2 in Labyrinth, 10.6 above roof in compound maps)
+  // Central Prism Core Monument (only visible in Labyrinth arena; hidden on grounded Siege compounds)
   const hasCenterDais = mapDef.boxes.some((b) => b.id === 'center-dais');
   const prismCore = new THREE.Group();
   prismCore.position.set(0, hasCenterDais ? 5.2 : 10.6, 0);
+  prismCore.visible = !isCompound;
 
   const outerOctGeo = new THREE.OctahedronGeometry(hasCenterDais ? 1.55 : 1.15, 0);
   const outerOctMat = new THREE.MeshStandardMaterial({
@@ -1076,6 +1192,39 @@ export function buildArenaScene(
   root.add(prismCore);
   disposables.push(outerOctGeo, outerOctMat, ringGeo, ringMat);
 
+  // Build enclosed Siege roof, skylight, color-coded rooms, handrails, door frames, interior & exterior props
+  buildSiegeMapDressing(root, mapDef, maxAnisotropy, disposables, wallMeshes);
+
+  // Mount Siege Compound CCTV security camera domes with red indicator lens
+  const mapCams = getMapSecurityCameras(mapDef.id);
+  if (mapCams.length > 0) {
+    const camBaseGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.08, 12);
+    const camDomeGeo = new THREE.SphereGeometry(0.11, 12, 8);
+    const camLedGeo = new THREE.SphereGeometry(0.028, 8, 6);
+    const camShellMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.35,
+      metalness: 0.72,
+    });
+    const camLedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    disposables.push(camBaseGeo, camDomeGeo, camLedGeo, camShellMat, camLedMat);
+
+    for (const cam of mapCams) {
+      const camGroup = new THREE.Group();
+      camGroup.position.set(cam.x, cam.y + 0.14, cam.z);
+      const base = new THREE.Mesh(camBaseGeo, camShellMat);
+      base.position.y = 0.05;
+      camGroup.add(base);
+      const dome = new THREE.Mesh(camDomeGeo, camShellMat);
+      dome.position.y = -0.02;
+      camGroup.add(dome);
+      const led = new THREE.Mesh(camLedGeo, camLedMat);
+      led.position.set(-Math.sin(cam.baseYaw) * 0.095, -0.04, -Math.cos(cam.baseYaw) * 0.095);
+      camGroup.add(led);
+      root.add(camGroup);
+    }
+  }
+
   void Promise.all([
     ...pbrTasks,
     mountArenaLandmarks(
@@ -1085,6 +1234,7 @@ export function buildArenaScene(
       glassSlots,
       mapDef.id,
       hasCenterDais,
+      isCompound,
       () => disposed
     ),
   ]).then(() => {
@@ -1116,10 +1266,10 @@ interface PropPlacement {
 
 const MAP_PROP_PLACEMENTS: Record<MapId, PropPlacement[]> = {
   annex: [
-    // Rooftop HVAC units (above 2F roof at y = 7.2)
-    { kind: 'hvacRoof', x: -14, y: 7.2, z: -13, rotY: 0 },
-    { kind: 'hvacRoof', x: 14, y: 7.2, z: -13, rotY: Math.PI },
-    { kind: 'hvacRoof', x: -13, y: 7.2, z: 3.5, rotY: Math.PI / 2 },
+    // Rooftop HVAC units sitting cleanly on top of enclosed 2F roof slab (y = 7.58)
+    { kind: 'hvacRoof', x: -14, y: 7.58, z: -13, rotY: 0 },
+    { kind: 'hvacRoof', x: 14, y: 7.58, z: -13, rotY: Math.PI },
+    { kind: 'hvacRoof', x: -13, y: 7.58, z: 3.5, rotY: Math.PI / 2 },
     // 1F & 2F interior dressing tucked flush against solid walls off all nav lanes
     { kind: 'serverRack', x: -6.4, y: 0, z: -16.4, rotY: 0 },
     { kind: 'serverRack', x: -5.2, y: 0, z: -16.4, rotY: 0 },
@@ -1132,8 +1282,8 @@ const MAP_PROP_PLACEMENTS: Record<MapId, PropPlacement[]> = {
     { kind: 'crateTactical', x: -22.5, y: 0, z: 15.5, rotY: 0.2 },
   ],
   foundry: [
-    { kind: 'hvacRoof', x: -15, y: 7.0, z: -15, rotY: 0 },
-    { kind: 'hvacRoof', x: 15, y: 7.0, z: -15, rotY: Math.PI },
+    { kind: 'hvacRoof', x: -15, y: 7.42, z: -15, rotY: 0 },
+    { kind: 'hvacRoof', x: 15, y: 7.42, z: -15, rotY: Math.PI },
     { kind: 'serverRack', x: -19.8, y: 3.8, z: -16.8, rotY: 0 },
     { kind: 'serverRack', x: 19.8, y: 3.8, z: -16.8, rotY: 0 },
     { kind: 'consoleDesk', x: -9.5, y: 3.8, z: -16.8, rotY: 0 },
@@ -1142,8 +1292,8 @@ const MAP_PROP_PLACEMENTS: Record<MapId, PropPlacement[]> = {
     { kind: 'crateTactical', x: 19.8, y: 0, z: -16.8, rotY: -0.25 },
   ],
   estate: [
-    { kind: 'hvacRoof', x: -12, y: 7.0, z: -11, rotY: 0 },
-    { kind: 'hvacRoof', x: 12, y: 7.0, z: -11, rotY: Math.PI },
+    { kind: 'hvacRoof', x: -12, y: 7.42, z: -11, rotY: 0 },
+    { kind: 'hvacRoof', x: 12, y: 7.42, z: -11, rotY: Math.PI },
     { kind: 'consoleDesk', x: -15.6, y: 0, z: -13.8, rotY: Math.PI / 2 },
     { kind: 'serverRack', x: -8.0, y: 0, z: -14.0, rotY: 0 },
     { kind: 'consoleDesk', x: 15.6, y: 3.8, z: -13.8, rotY: -Math.PI / 2 },
@@ -1168,6 +1318,7 @@ async function mountArenaLandmarks(
   glassSlots: Array<{ box: ArenaBox; fallbackFrames: THREE.Object3D[] }>,
   mapId: MapId,
   hasCenterDais: boolean,
+  isCompound: boolean,
   isDisposed: () => boolean,
   onLandmarksReady?: () => void
 ): Promise<void> {
@@ -1216,7 +1367,7 @@ async function mountArenaLandmarks(
   if (cover) {
     for (const slot of coverSlots) {
       const { box, group } = slot;
-      const teamKey = box.team ?? 'neutral';
+      const teamKey = `${isCompound ? 'siege' : 'arena'}:${box.team ?? 'neutral'}`;
       let cachedMap = coverMaterialCache.get(teamKey);
       const isNewCache = !cachedMap;
       if (!cachedMap) {
@@ -1230,13 +1381,18 @@ async function mountArenaLandmarks(
         materialCache: cachedMap,
       });
       if (isNewCache && cloned.materials.length > 0) {
-        const tint =
-          box.team === 'cobalt'
+        const tint = isCompound
+          ? box.team === 'cobalt'
+            ? 0x475569
+            : box.team === 'crimson'
+              ? 0x57534e
+              : 0x64748b
+          : box.team === 'cobalt'
             ? TEAM_COLORS.cobalt.hex
             : box.team === 'crimson'
               ? TEAM_COLORS.crimson.hex
               : 0xf59e0b;
-        tintCoverMaterials(cloned.materials, tint);
+        tintCoverMaterials(cloned.materials, tint, isCompound ? 0.06 : 1.1);
       }
 
       const w = Math.max(0.05, box.maxX - box.minX);
@@ -1317,12 +1473,16 @@ async function mountArenaLandmarks(
   onLandmarksReady?.();
 }
 
-function tintCoverMaterials(materials: THREE.Material[], color: number): void {
+function tintCoverMaterials(
+  materials: THREE.Material[],
+  color: number,
+  emissiveIntensity = 1.1
+): void {
   for (const mat of materials) {
     if (mat instanceof THREE.MeshStandardMaterial && mat.name === 'Mat_ModuleTrim') {
       mat.color.setHex(color);
       mat.emissive.setHex(color);
-      mat.emissiveIntensity = 1.1;
+      mat.emissiveIntensity = emissiveIntensity;
     }
   }
 }
@@ -2365,13 +2525,14 @@ export function buildTacticalWorldVisuals(
   const disposables: Array<{ dispose: () => void }> = [];
   const siteRings: Array<{ id: string; baseY: number; ring: THREE.Mesh; beacon: THREE.Mesh }> = [];
 
+  const isCompound = MAP_THEMES[mapDef.id].isSiegeCompound;
   for (const site of mapDef.objectiveSites) {
-    const ringGeo = new THREE.RingGeometry(site.radius - 0.18, site.radius, 40);
+    const ringGeo = new THREE.RingGeometry(site.radius - 0.14, site.radius, 40);
     const ringMat = new THREE.MeshBasicMaterial({
       color: site.code === 'A' ? 0xf59e0b : 0x38bdf8,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.45,
+      opacity: isCompound ? 0.28 : 0.45,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -4,
@@ -2392,6 +2553,8 @@ export function buildTacticalWorldVisuals(
     const beacon = new THREE.Mesh(beaconGeo, beaconMat);
     const baseY = site.y + 2.6;
     beacon.position.set(site.x, baseY, site.z);
+    // Siege compounds use stenciled floor placards + physical twin bomb chassis instead of sci-fi floating octahedrons
+    beacon.visible = !isCompound;
     root.add(beacon);
 
     siteRings.push({ id: site.id, baseY, ring, beacon });

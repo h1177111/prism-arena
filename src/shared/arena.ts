@@ -35,12 +35,14 @@ export const PLAYER_PRONE_HEIGHT = 0.58;
 export const GRAVITY = 24;
 export const JUMP_VELOCITY = 8.8;
 
-// Deliberate tactical Siege movement pacing
-export const BASE_MOVE_SPEED = 5.2;
-export const SPRINT_MULTIPLIER = 1.26;
-export const CROUCH_SPEED_MULTIPLIER = 0.62;
-export const PRONE_SPEED_MULTIPLIER = 0.38;
-export const RAPPEL_CLIMB_SPEED = 3.4;
+// Deliberate, weighted R6 Siege tactical movement pacing
+export const BASE_MOVE_SPEED = 4.35;
+export const SPRINT_MULTIPLIER = 1.24;
+export const ADS_SPEED_MULTIPLIER = 0.62;
+export const SLOW_WALK_MULTIPLIER = 0.58;
+export const CROUCH_SPEED_MULTIPLIER = 0.60;
+export const PRONE_SPEED_MULTIPLIER = 0.36;
+export const RAPPEL_CLIMB_SPEED = 3.1;
 export const PREP_BARRIER_ABS_X = 17;
 
 export function getEyeHeightForStance(crouching: boolean, prone = false): number {

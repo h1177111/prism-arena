@@ -17,6 +17,7 @@ export interface ViewmodelMotionInput {
   reloadPhase?: number; // 0..1 normalized multi-stage reload timeline (0 = inactive)
   gadgetKick?: number; // 0..1 tactical throw/deploy impulse
   rappelFactor?: number; // 0..1 active rappel climb sway
+  adsFactor?: number; // 0 = hipfire, 1 = full Aim Down Sights optic alignment
   weapon?: WeaponId;
 }
 
@@ -61,6 +62,7 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
     reloadPhase = 0,
     gadgetKick = 0,
     rappelFactor = 0,
+    adsFactor = 0,
     weapon = 'pulse',
   } = input;
 
@@ -69,6 +71,11 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
   const rappel = clamp01(rappelFactor);
   const gadget = clamp01(gadgetKick);
   const swapT = clamp01(swapProgress);
+  // Effective ADS weight smoothly suppressed during sprint, reload, rappel, or weapon draw
+  const rawAds = clamp01(adsFactor) * (1 - sprint) * (1 - clamp01(reloadProgress)) * (1 - rappel) * swapT;
+  const ads = rawAds * rawAds * (3 - 2 * rawAds); // smoothstep S-curve for tactile R6 cheek-weld
+  const adsCalm = 1 - ads * 0.78;
+
   // Crisp ease-out-back overshoot on weapon draw so swapping feels tactile & snappy
   const swapInv = 1 - swapT;
   const swapEase = 1 - swapInv * swapInv * swapInv;
@@ -77,22 +84,26 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
   const swapRoll = (1 - swapEase) * 0.44;
   const swapPitch = (1 - swapEase) * -0.42;
 
-  // Weapon-specific handling profile
-  const recoilPitchScale = weapon === 'scatter' ? 2.05 : weapon === 'rail' ? 1.65 : 1.45;
-  const recoilBackScale = weapon === 'scatter' ? 1.35 : weapon === 'rail' ? 1.15 : 1.0;
+  // Weapon-specific handling profile (tighter vertical kick & sharper straight-back impulse when ADS)
+  const baseRecoilPitch = weapon === 'scatter' ? 2.05 : weapon === 'rail' ? 1.65 : 1.45;
+  const recoilPitchScale = baseRecoilPitch * (1 - ads * 0.45);
+  const baseRecoilBack = weapon === 'scatter' ? 1.35 : weapon === 'rail' ? 1.15 : 1.0;
+  const recoilBackScale = baseRecoilBack * (1 + ads * 0.25);
   const recoilRollJitter =
-    recoil > 0.001 ? Math.sin(walkDist * 9 + timeSec * 42) * recoil * (weapon === 'scatter' ? 0.45 : 0.22) : 0;
+    recoil > 0.001
+      ? Math.sin(walkDist * 9 + timeSec * 42) * recoil * (weapon === 'scatter' ? 0.45 : 0.22) * (1 - ads * 0.65)
+      : 0;
 
   // Organic idle breathing (zero when timeSec === 0 for deterministic baseline)
-  const breathAmp = (prone ? 0.45 : crouching ? 0.7 : 1.0) * (1 - sprint * 0.6);
+  const breathAmp = (prone ? 0.45 : crouching ? 0.7 : 1.0) * (1 - sprint * 0.6) * adsCalm;
   const breathX = timeSec > 0 ? Math.sin(timeSec * 1.45) * 0.0028 * breathAmp : 0;
   const breathY = timeSec > 0 ? Math.sin(timeSec * 2.9) * 0.0036 * breathAmp : 0;
   const breathRotX = timeSec > 0 ? Math.cos(timeSec * 1.45) * 0.008 * breathAmp : 0;
 
-  // Figure-8 locomotion bob (amplified during sprint, damped during crouch/prone)
+  // Figure-8 locomotion bob (amplified during sprint, damped during crouch/prone/ADS)
   const speedWeight = moveSpeedFactor !== undefined ? clamp01(moveSpeedFactor) : 1;
   const stanceBobAmp = prone ? 0.52 : crouching ? 0.74 : 1;
-  const bobAmp = stanceBobAmp * (0.4 + speedWeight * 0.6) * (1 + sprint * 0.55);
+  const bobAmp = stanceBobAmp * (0.4 + speedWeight * 0.6) * (1 + sprint * 0.55) * adsCalm;
   const fig8X = Math.cos(walkDist * 1.2) * 0.014 * bobAmp;
   const fig8Y = Math.abs(Math.sin(walkDist * 2.4)) * -0.015 * bobAmp;
   const fig8Roll = Math.sin(walkDist * 1.2) * 0.038 * bobAmp * (0.5 + sprint * 1.2);
@@ -157,16 +168,36 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
   // Recoil bolt travel (crisp mechanical slide kickback on every shot)
   const boltOffsetZ = Math.min(0.11, recoil * 0.62 + boltReloadZ);
 
-  const swayX = fig8X + lookSwayX + breathX;
-  const swayY = fig8Y + lookSwayY + breathY - landingDip * 0.38;
+  const swayX = fig8X + lookSwayX * adsCalm + breathX;
+  const swayY = fig8Y + lookSwayY * adsCalm + breathY - landingDip * (0.38 * adsCalm);
 
-  const stanceRoll = prone ? 0.065 : crouching ? 0.028 : 0;
-  const stanceDrop = prone ? -0.02 : crouching ? -0.009 : 0;
+  const stanceRoll = (prone ? 0.065 : crouching ? 0.028 : 0) * (1 - ads * 0.85);
+  const stanceDrop = (prone ? -0.02 : crouching ? -0.009 : 0) * (1 - ads * 0.85);
+
+  // Hipfire -> ADS optic sightline alignment (pivots around the 3D optic ring at y = +opticY)
+  const opticY = weapon === 'rail' ? 0.13 : 0.122;
+  const adsTargetZ = weapon === 'rail' ? -0.26 : -0.32;
+  const leanRoll = -clampedLean * (0.15 + ads * 0.06);
+  // Compensate for optic height above root pivot so leaning while ADS rotates AROUND the sight ring
+  const adsPivotX = opticY * Math.sin(leanRoll) * ads;
+  const adsPivotY = -opticY * Math.cos(leanRoll);
+  const baseX = 0.28 * (1 - ads) + adsPivotX;
+  const baseY = -0.24 + (adsPivotY - -0.24) * ads;
+  const baseZ = -0.45 + (adsTargetZ - -0.45) * ads;
 
   return {
-    x: 0.28 + swayX + reloadX + sprintX + rappelX + clampedLean * 0.026,
-    y: -0.24 + swayY + reloadY + swapDip + sprintY + rappelY + gadgetDip + stanceDrop + Math.abs(clampedLean) * 0.012,
-    z: -0.45 + recoil * recoilBackScale + reloadZ + sprintZ,
+    x: baseX + swayX + reloadX + sprintX + rappelX + clampedLean * (0.026 * (1 - ads)),
+    y:
+      baseY +
+      swayY +
+      reloadY +
+      swapDip +
+      sprintY +
+      rappelY +
+      gadgetDip +
+      stanceDrop +
+      Math.abs(clampedLean) * (0.012 * (1 - ads)),
+    z: baseZ + recoil * recoilBackScale + reloadZ + sprintZ,
     rotX:
       recoil * recoilPitchScale +
       reloadRotX +
@@ -174,9 +205,9 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
       rappelRotX +
       gadgetRotX +
       breathRotX -
-      landingDip * 0.72 +
+      landingDip * (0.72 * adsCalm) +
       swapPitch,
-    rotY: lookSwayX * 1.15 + reloadRotY + sprintRotY - clampedLean * 0.032,
+    rotY: lookSwayX * (1.15 * adsCalm) + reloadRotY + sprintRotY - clampedLean * (0.032 * (1 - ads)),
     rotZ:
       swapRoll +
       reloadRotZ +
@@ -185,8 +216,8 @@ export function computeViewmodelTransform(input: ViewmodelMotionInput): Viewmode
       gadgetRotZ +
       fig8Roll +
       recoilRollJitter -
-      lookSwayX * 0.92 -
-      clampedLean * 0.15 +
+      lookSwayX * (0.92 * adsCalm) +
+      leanRoll +
       stanceRoll,
     coreIntensity: Math.max(
       0.42,

@@ -291,4 +291,41 @@ test('computeCombatantPose articulates knees, arms, hit flinch, weapon recoil, a
   assert.ok(rappelling.kneeLRotX > 0.4, 'Rappelling should brace knees against wall');
 });
 
+test('computeViewmodelTransform centers weapon onto optic during ADS, dampens bob, and preserves lean cant', () => {
+  const base = {
+    walkDist: 0,
+    recoil: 0,
+    reloadProgress: 0,
+    swapProgress: 1,
+    lookSwayX: 0,
+    lookSwayY: 0,
+    landingDip: 0,
+    timeSec: 0,
+  };
+  const hip = computeViewmodelTransform({ ...base, weapon: 'pulse', adsFactor: 0 });
+  const ads = computeViewmodelTransform({ ...base, weapon: 'pulse', adsFactor: 1 });
 
+  assert.ok(Math.abs(ads.x) < 0.02, `ADS should center optic along X=0 (got ${ads.x})`);
+  assert.ok(ads.y > hip.y + 0.05, 'ADS should raise optic toward eye sightline');
+  assert.ok(ads.z > hip.z + 0.05, 'ADS should bring optic closer to eye');
+
+  // Walking bob should be heavily damped while ADS
+  const walkHip = computeViewmodelTransform({ ...base, walkDist: 1.3, moveSpeedFactor: 1, adsFactor: 0 });
+  const walkAds = computeViewmodelTransform({ ...base, walkDist: 1.3, moveSpeedFactor: 1, adsFactor: 1 });
+  assert.ok(
+    Math.abs(walkAds.y - ads.y) < Math.abs(walkHip.y - hip.y) * 0.4,
+    'ADS should dampen vertical walk bob'
+  );
+
+  // Q/E lean while ADS should cant rifle around the optic center so sight ring stays at (0, 0)
+  const adsLeanLeft = computeViewmodelTransform({ ...base, weapon: 'pulse', adsFactor: 1, lean: -1 });
+  assert.ok(adsLeanLeft.rotZ > ads.rotZ + 0.15, 'ADS left lean should cant optic');
+  const opticWorldX = adsLeanLeft.x - 0.122 * Math.sin(adsLeanLeft.rotZ);
+  const opticWorldY = adsLeanLeft.y + 0.122 * Math.cos(adsLeanLeft.rotZ);
+  assert.ok(Math.abs(opticWorldX) < 0.005, `ADS lean optic X should stay centered (got ${opticWorldX})`);
+  assert.ok(Math.abs(opticWorldY) < 0.005, `ADS lean optic Y should stay centered (got ${opticWorldY})`);
+
+  // Reloading should drop weapon out of ADS
+  const adsReload = computeViewmodelTransform({ ...base, adsFactor: 1, reloadProgress: 1 });
+  assert.ok(adsReload.x > 0.2, 'Reload should pull weapon back out of ADS sightline');
+});

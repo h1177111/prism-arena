@@ -252,7 +252,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       <div className="text-[10px] sm:text-xs font-mono-num text-slate-400 tracking-wide hud-text-shadow">
         {touchEnabled
           ? 'Left Move · Drag Aim · Fire / Jump / Vent · PK-L / PK-R Peek · DUCK / PRN Stance · Tech / Breach / Act'
-          : 'WASD Move · Mouse / ← → Aim · Q/E Peek · C Crouch · Z Prone · Click Fire · X Gadget · G Breach · F Rappel / Objective · 1–3 Weapons'}
+          : 'WASD Move · Alt Walk · LMB Fire · RMB ADS · Q/E Peek · C Crouch · Z Prone · X Gadget · G Breach · F Rappel / Objective · 1–3 Weapons'}
       </div>
     </div>
   );

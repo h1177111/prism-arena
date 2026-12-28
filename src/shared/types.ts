@@ -40,7 +40,15 @@ export type TacticalEventKind =
   | 'shield_block'
   | 'glass_break'
   | 'wall_breach'
-  | 'rappel';
+  | 'rappel'
+  | 'wall_reinforce'
+  | 'wall_reinforced_block'
+  | 'barricade_deploy'
+  | 'melee'
+  | 'downed'
+  | 'revive'
+  | 'ping'
+  | 'cam_scan';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -61,44 +69,44 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
   pulse: {
     id: 'pulse',
     name: 'Pulse Carbine',
-    role: 'Rapid Auto',
+    role: 'Tactical Carbine',
     keyHint: '1',
-    fireIntervalMs: 175,
-    damage: 16,
+    fireIntervalMs: 205,
+    damage: 14,
     pellets: 1,
-    spreadRad: 0.013,
+    spreadRad: 0.018,
     range: 72,
-    maxEnergy: 24,
+    maxEnergy: 26,
     energyCost: 1,
-    reloadMs: 1050,
+    reloadMs: 1250,
   },
   scatter: {
     id: 'scatter',
     name: 'Scatter Prism',
-    role: '5-Beam Spread',
+    role: '5-Pellet Breacher',
     keyHint: '2',
-    fireIntervalMs: 600,
-    damage: 11,
+    fireIntervalMs: 720,
+    damage: 9,
     pellets: 5,
-    spreadRad: 0.075,
-    range: 30,
-    maxEnergy: 10,
+    spreadRad: 0.072,
+    range: 28,
+    maxEnergy: 8,
     energyCost: 1,
-    reloadMs: 1200,
+    reloadMs: 1400,
   },
   rail: {
     id: 'rail',
     name: 'Rail Lance',
-    role: 'Precision High-Beam',
+    role: 'Precision DMR',
     keyHint: '3',
-    fireIntervalMs: 960,
-    damage: 52,
+    fireIntervalMs: 1120,
+    damage: 44,
     pellets: 1,
-    spreadRad: 0.001,
+    spreadRad: 0.0025,
     range: 105,
     maxEnergy: 6,
     energyCost: 1,
-    reloadMs: 1350,
+    reloadMs: 1500,
   },
 };
 
@@ -151,6 +159,9 @@ export interface PlayerState {
   slowedUntil: number;
   vestArmor: boolean;
   resilienceUntil: number;
+  reinforcements: number;
+  downed: boolean;
+  downedUntil: number;
 }
 
 export interface PickupState {
@@ -169,6 +180,7 @@ export interface DestructibleState {
   hp: number;
   maxHp: number;
   broken: boolean;
+  reinforced?: boolean;
 }
 
 export interface DeployedGadgetState {
@@ -198,8 +210,20 @@ export interface SonarPingSnapshot {
   expiresAt: number;
 }
 
+export interface TacticalPingSnapshot {
+  id: string;
+  team: TeamId;
+  playerId: string;
+  kind: 'yellow' | 'red';
+  x: number;
+  y: number;
+  z: number;
+  label?: string;
+  expiresAt: number;
+}
+
 export interface TacticalChannelSnapshot {
-  action: 'plant' | 'defuse';
+  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive';
   playerId: string;
   siteId: string;
   progress: number;
@@ -229,6 +253,7 @@ export interface TacticalStateSnapshot {
   channelState: TacticalChannelSnapshot | null;
   lastRoundOutcome: RoundOutcomeSnapshot | null;
   sonarPulses: SonarPingSnapshot[];
+  pings: TacticalPingSnapshot[];
 }
 
 export interface MapVoteTally {
@@ -276,6 +301,7 @@ export interface EliminationEvent {
   victimName: string;
   victimTeam: TeamId;
   weapon: WeaponId;
+  headshot?: boolean;
   timestamp: number;
 }
 
@@ -346,6 +372,7 @@ export type ClientMessage =
       origin: [number, number, number];
       dir: [number, number, number];
       weapon: WeaponId;
+      ads?: boolean;
     }
   | {
       type: 'reload';
@@ -363,6 +390,26 @@ export type ClientMessage =
   | {
       type: 'interact';
       active: boolean;
+    }
+  | {
+      type: 'melee';
+      origin: [number, number, number];
+      dir: [number, number, number];
+    }
+  | {
+      type: 'ping';
+      x: number;
+      y: number;
+      z: number;
+      kind?: 'yellow' | 'red';
+      label?: string;
+    }
+  | {
+      type: 'cam_scan';
+      targetIds: string[];
+      x?: number;
+      y?: number;
+      z?: number;
     }
   | {
       type: 'restart';
@@ -398,6 +445,8 @@ export type ServerMessage =
       lethal: boolean;
       remainingShield?: number;
       shieldBroken?: boolean;
+      headshot?: boolean;
+      downed?: boolean;
     }
   | {
       type: 'elimination';

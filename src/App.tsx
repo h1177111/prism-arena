@@ -34,10 +34,10 @@ const INITIAL_HUD: EngineHudFrame = {
   mapId: DEFAULT_MAP_ID,
   hp: 100,
   maxHp: 100,
-  shield: 50,
-  maxShield: 50,
-  energy: 24,
-  maxEnergy: 24,
+  shield: 75,
+  maxShield: 75,
+  energy: 26,
+  maxEnergy: 26,
   reloading: false,
   overcharged: false,
   weapon: 'pulse',
@@ -83,6 +83,21 @@ const INITIAL_HUD: EngineHudFrame = {
   revealed: false,
   vestArmor: false,
   nearPrompt: null,
+  adsBlend: 0,
+  isAds: false,
+  floorLabel: 'EXT',
+  roomCallout: 'WEST COURTYARD',
+  compassCardinal: 'E',
+  compassDeg: 90,
+  traversalPrompt: null,
+  reinforcements: 0,
+  downed: false,
+  downedRemainingSec: 0,
+  obsCamMode: 'none',
+  obsCamLabel: null,
+  obsCamIndex: 0,
+  obsCamCount: 4,
+  obsScanCooldownSec: 0,
 };
 
 const INITIAL_RANGE_STATS: RangeHudStats = {
@@ -223,7 +238,8 @@ export default function App() {
           msg.lethal,
           msg.damage,
           msg.remainingShield,
-          msg.shieldBroken
+          msg.shieldBroken,
+          msg.headshot
         );
       } else if (msg.type === 'elimination') {
         engineRef.current?.handleEliminationEvent(msg.event);
@@ -327,8 +343,8 @@ export default function App() {
     const engine = new LaserArenaEngine(container, {
       onHudUpdate: (frame) => setHud(frame),
       onRangeUpdate: (stats) => setRangeStats(stats),
-      onShootCommand: (origin, dir, weapon) => {
-        sendMessage({ type: 'shoot', origin, dir, weapon });
+      onShootCommand: (origin, dir, weapon, ads) => {
+        sendMessage({ type: 'shoot', origin, dir, weapon, ads });
       },
       onStateSync: (state) => {
         sendMessage({ type: 'state', ...state });
@@ -344,6 +360,15 @@ export default function App() {
       },
       onInteractChange: (active) => {
         sendMessage({ type: 'interact', active });
+      },
+      onMeleeCommand: (origin, dir) => {
+        sendMessage({ type: 'melee', origin, dir });
+      },
+      onPingCommand: (x, y, z, kind, label) => {
+        sendMessage({ type: 'ping', x, y, z, kind, label });
+      },
+      onCamScanCommand: (targetIds) => {
+        sendMessage({ type: 'cam_scan', targetIds });
       },
       onContextLoss: (lost) => setContextLost(lost),
     });

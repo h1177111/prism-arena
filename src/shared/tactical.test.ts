@@ -492,4 +492,42 @@ test('Siege lobby flows Map Vote -> Blueprint Spawn Select -> Live and syncs ext
   assert.equal(clampedMe.lean, 1);
 });
 
+test('Siege pacing provides higher survivability and bots proactively deploy team gadgets during prep', () => {
+  for (const op of OPERATOR_LIST) {
+    assert.ok(
+      op.maxHp + op.baseShield >= 165,
+      `Operator ${op.codename} EHP should be >= 165 for tactical Siege TTK`
+    );
+  }
 
+  const { sim } = createSim();
+  const baseNow = Date.now();
+  sim.joinPlayer(null, 'SquadLead', 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
+
+  // Simulate 10 seconds of Prep Phase so defender bots rotate to sites and deploy team utility
+  let t = baseNow;
+  for (let i = 0; i < 200; i++) {
+    t += 50;
+    sim.step(t);
+  }
+
+  const snap = sim.buildSnapshot(t);
+  assert.ok(
+    snap.gadgets.length >= 2,
+    `Defender bots should proactively deploy team gadgets during prep (found ${snap.gadgets.length})`
+  );
+
+  // If Plate deployed a vest crate during prep, check that teammates can pick up vest armor
+  const hasVestCrate = snap.gadgets.some((g) => g.kind === 'vest_crate');
+  if (hasVestCrate) {
+    for (let i = 0; i < 80; i++) {
+      t += 50;
+      sim.step(t);
+    }
+    const afterVest = sim.buildSnapshot(t);
+    const vestedDefenders = afterVest.players.filter(
+      (p) => p.team === afterVest.tactical?.defendingTeam && p.vestArmor
+    );
+    assert.ok(vestedDefenders.length >= 1, 'Defender bots should pick up Plate vest armor');
+  }
+});

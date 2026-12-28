@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  ADS_SPEED_MULTIPLIER,
   BASE_MOVE_SPEED,
   CROUCH_SPEED_MULTIPLIER,
   GRAVITY,
@@ -9,6 +10,7 @@ import {
   PLAYER_EYE_HEIGHT,
   PRONE_SPEED_MULTIPLIER,
   RAPPEL_CLIMB_SPEED,
+  SLOW_WALK_MULTIPLIER,
   SPRINT_MULTIPLIER,
   clampToPrepStagingPosition,
   computeDamageBreakdown,
@@ -18,11 +20,22 @@ import {
   getEyeHeightForStance,
   getHitboxHeightForStance,
   groundHeightAt,
+  hasLineOfSight,
   rayIntersectsPlayerHitbox,
+  raycastArenaWallsWithHit,
   resolveHorizontalCollision,
 } from '../shared/arena.ts';
 import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
+import { findVisibleCameraTargets, getMapSecurityCameras } from '../shared/siegeCameras.ts';
+import {
+  CLASSIC_JUMP_VELOCITY,
+  TACTICAL_JUMP_VELOCITY,
+  detectTraversalCandidate,
+  sampleTraversalPose,
+  type ActiveTraversal,
+  type TraversalCandidate,
+} from '../shared/traversal.ts';
 import {
   WEAPONS,
   type BeamEvent,
@@ -38,8 +51,14 @@ import {
   type TeamId,
   type WeaponId,
 } from '../shared/types.ts';
-import { soundEngine } from './audio.ts';
+import { computeSpatialAudio, soundEngine, type WorldSoundOrigin } from './audio.ts';
 import { computeCombatantPose, computeViewmodelTransform } from './animations.ts';
+import {
+  MAP_THEMES,
+  RANGE_ATMOSPHERE,
+  formatCompassHeading,
+  resolveRoomCallout,
+} from './siegeAtmosphere.ts';
 import {
   computeHitFeedback,
   sampleCameraShake,
@@ -118,6 +137,7 @@ interface RemoteVisual {
   currYaw: number;
   prevY: number;
   stridePhase: number;
+  lastStepIndex: number;
   smoothSpeed: number;
   smoothStrafe: number;
   smoothCrouch: number;
@@ -216,6 +236,21 @@ export interface EngineHudFrame {
   revealed: boolean;
   vestArmor: boolean;
   nearPrompt: string | null;
+  adsBlend: number;
+  isAds: boolean;
+  floorLabel: 'EXT' | '1F' | '2F';
+  roomCallout: string;
+  compassCardinal: string;
+  compassDeg: number;
+  traversalPrompt: string | null;
+  reinforcements: number;
+  downed: boolean;
+  downedRemainingSec: number;
+  obsCamMode: 'none' | 'drone' | 'cctv';
+  obsCamLabel: string | null;
+  obsCamIndex: number;
+  obsCamCount: number;
+  obsScanCooldownSec: number;
 }
 
 export interface EngineCallbacks {
@@ -224,7 +259,8 @@ export interface EngineCallbacks {
   onShootCommand: (
     origin: [number, number, number],
     dir: [number, number, number],
-    weapon: WeaponId
+    weapon: WeaponId,
+    ads?: boolean
   ) => void;
   onStateSync: (state: {
     x: number;
@@ -245,6 +281,9 @@ export interface EngineCallbacks {
   onGadgetCommand: (origin: [number, number, number], dir: [number, number, number]) => void;
   onBreachChargeCommand: (origin: [number, number, number], dir: [number, number, number]) => void;
   onInteractChange: (active: boolean) => void;
+  onMeleeCommand?: (origin: [number, number, number], dir: [number, number, number]) => void;
+  onPingCommand?: (x: number, y: number, z: number, kind?: 'yellow' | 'red', label?: string) => void;
+  onCamScanCommand?: (targetIds: string[]) => void;
   onContextLoss?: (lost: boolean) => void;
 }
 
@@ -258,6 +297,9 @@ export class LaserArenaEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private hemiLight: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
+  private centerLight: THREE.PointLight;
   private isSoftwareGl: boolean;
   private frameId = 0;
   private disposed = false;
@@ -265,6 +307,7 @@ export class LaserArenaEngine {
   private currentMapId: MapId = DEFAULT_MAP_ID;
   private previewMapId: MapId | null = null;
   private brokenIds = new Set<string>();
+  private reinforcedIds = new Set<string>();
   private arenaBuild: ReturnType<typeof buildArenaScene>;
   private tacticalWorld: TacticalWorldVisuals;
   private firingRange: FiringRangeScene;
@@ -274,6 +317,26 @@ export class LaserArenaEngine {
   private snapshotPlayerMap = new Map<string, PlayerState>();
   private pickupMeshes = new Map<string, THREE.Group>();
   private gadgetMeshes = new Map<string, { group: THREE.Group; kind: string; team: TeamId; spawnAt: number }>();
+  private pingMeshes = new Map<string, { group: THREE.Group; mat: THREE.MeshBasicMaterial; kind: 'yellow' | 'red' }>();
+  private activeTraversal: ActiveTraversal | null = null;
+  private traversalCandidate: TraversalCandidate | null = null;
+  private traversalCamPitch = 0;
+  private traversalCamRoll = 0;
+  private traversalCamDip = 0;
+  private traversalWeaponTuck = 0;
+  private meleeAnim = 0;
+  private lastMeleeAt = 0;
+  private obsCamMode: 'none' | 'drone' | 'cctv' = 'none';
+  private obsCamIndex = 0;
+  private obsCamYawOffset = 0;
+  private obsCamPitchOffset = 0;
+  private droneX = 0;
+  private droneY = 0;
+  private droneZ = 0;
+  private droneYaw = 0;
+  private dronePitch = 0;
+  private droneInitialized = false;
+  private lastCamScanAt = 0;
   private beamPool: PooledBeam[] = [];
   private shockwaves: ShockwaveFx[] = [];
   private particleMesh: THREE.InstancedMesh;
@@ -346,10 +409,13 @@ export class LaserArenaEngine {
   private localLastFireAt = 0;
   private lastLaserSoundAt = 0;
   private weaponRecoil = 0;
+  private recoilPitchOffset = 0;
+  private recoilYawOffset = 0;
   private weaponSwapProgress = 1;
   private reloadAnim = 0;
   private blasterMuzzleFlash = 0;
   private sprintBlend = 0;
+  private adsBlend = 0;
   private rappelBlend = 0;
   private gadgetKick = 0;
   private moveSpeedBlend = 0;
@@ -384,6 +450,7 @@ export class LaserArenaEngine {
   // Inputs
   private keys = new Set<string>();
   private mouseDown = false;
+  private adsHeld = false;
   private isDraggingLook = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -463,30 +530,32 @@ export class LaserArenaEngine {
     this.camera = new THREE.PerspectiveCamera(this.previewMapId ? 58 : 76, width / height, 0.1, 160);
     this.scene.add(this.camera);
 
-    // Three-point + warm/cool stadium lighting rig (single central accent PointLight cuts per-pixel PBR cost)
-    const hemi = new THREE.HemisphereLight(0xc7e0ff, 0x1e293b, 1.26);
-    this.scene.add(hemi);
+    // Three-point + per-map Siege atmosphere lighting rig
+    this.hemiLight = new THREE.HemisphereLight(0xc7e0ff, 0x1e293b, 1.26);
+    this.scene.add(this.hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffe7c7, 1.62);
-    keyLight.position.set(24, 38, 18);
+    this.keyLight = new THREE.DirectionalLight(0xffe7c7, 1.62);
+    this.keyLight.position.set(24, 38, 18);
     if (enableShadows) {
-      keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
-      keyLight.shadow.camera.left = -45;
-      keyLight.shadow.camera.right = 45;
-      keyLight.shadow.camera.top = 45;
-      keyLight.shadow.camera.bottom = -45;
-      keyLight.shadow.camera.near = 5;
-      keyLight.shadow.camera.far = 90;
-      keyLight.shadow.bias = -0.0005;
-      keyLight.shadow.normalBias = 0.02;
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.camera.left = -45;
+      this.keyLight.shadow.camera.right = 45;
+      this.keyLight.shadow.camera.top = 45;
+      this.keyLight.shadow.camera.bottom = -45;
+      this.keyLight.shadow.camera.near = 5;
+      this.keyLight.shadow.camera.far = 95;
+      this.keyLight.shadow.bias = -0.0005;
+      this.keyLight.shadow.normalBias = 0.025;
     }
-    this.scene.add(keyLight);
+    this.scene.add(this.keyLight);
 
-    // Central unshadowed accent PointLight (keeps PBR specular warmth without 3x per-pixel light loops)
-    const centerLight = new THREE.PointLight(0xf59e0b, 34, 36, 1.45);
-    centerLight.position.set(0, 6.5, 0);
-    this.scene.add(centerLight);
+    // Central unshadowed interior fill PointLight
+    this.centerLight = new THREE.PointLight(0xf8fafc, 36, 40, 1.35);
+    this.centerLight.position.set(0, 6.2, 0);
+    this.scene.add(this.centerLight);
+
+    this.applyMapAtmosphere(this.currentMapId, false);
 
     // Build Arena for default map + dedicated Firing Range Bay
     const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
@@ -637,7 +706,7 @@ export class LaserArenaEngine {
     this.rangeReloadStartAt = now;
     this.rangeReloadUntil = now + spec.reloadMs;
     this.reloadAnim = 1;
-    soundEngine.playReload();
+    soundEngine.playReload(this.currentWeapon);
     this.pushHudFrame();
   }
 
@@ -645,6 +714,7 @@ export class LaserArenaEngine {
     const canvas = this.renderer.domElement;
     canvas.addEventListener('webglcontextlost', this.onContextLost);
     canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+    canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('mousedown', this.onCanvasMouseDown);
     window.addEventListener('mouseup', this.onWindowMouseUp);
     window.addEventListener('mousemove', this.onMouseMove);
@@ -659,6 +729,7 @@ export class LaserArenaEngine {
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('webglcontextlost', this.onContextLost);
     canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    canvas.removeEventListener('contextmenu', this.onContextMenu);
     canvas.removeEventListener('mousedown', this.onCanvasMouseDown);
     window.removeEventListener('mouseup', this.onWindowMouseUp);
     window.removeEventListener('mousemove', this.onMouseMove);
@@ -668,6 +739,12 @@ export class LaserArenaEngine {
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
   }
+
+  private onContextMenu = (e: MouseEvent): void => {
+    if (this.phase === 'playing' || this.phase === 'range') {
+      e.preventDefault();
+    }
+  };
 
   private onPointerLockChange = (): void => {
     // Suppress Chromium's synthetic movementX/Y jump on pointer-lock transitions
@@ -687,7 +764,26 @@ export class LaserArenaEngine {
   private onCanvasMouseDown = (e: MouseEvent): void => {
     if (this.phase !== 'playing' && this.phase !== 'range') return;
     if (detectTouchEnvironment()) return;
+    if (e.button === 1) {
+      e.preventDefault();
+      this.triggerPing();
+      return;
+    }
+    if (e.button === 2) {
+      e.preventDefault();
+      if (this.obsCamMode !== 'none') return;
+      if (!this.adsHeld) {
+        this.adsHeld = true;
+        soundEngine.playAds(true);
+        this.pushHudFrame();
+      }
+      return;
+    }
     if (e.button === 0) {
+      if (this.obsCamMode !== 'none') {
+        this.triggerObsScan();
+        return;
+      }
       this.mouseDown = true;
       this.isDraggingLook = true;
       this.lastPointerX = e.clientX;
@@ -709,9 +805,19 @@ export class LaserArenaEngine {
     }
   };
 
-  private onWindowMouseUp = (): void => {
-    this.mouseDown = false;
-    this.isDraggingLook = false;
+  private onWindowMouseUp = (e: MouseEvent): void => {
+    if (e.button === 2) {
+      if (this.adsHeld) {
+        this.adsHeld = false;
+        soundEngine.playAds(false);
+        this.pushHudFrame();
+      }
+      return;
+    }
+    if (e.button === 0) {
+      this.mouseDown = false;
+      this.isDraggingLook = false;
+    }
   };
 
   private onMouseMove = (e: MouseEvent): void => {
@@ -731,11 +837,26 @@ export class LaserArenaEngine {
     const dx = Math.max(-140, Math.min(140, rawDx));
     const dy = Math.max(-140, Math.min(140, rawDy));
 
-    const sensitivity = 0.0024;
+    if (this.obsCamMode === 'drone') {
+      const sens = 0.0028;
+      this.droneYaw -= dx * sens;
+      this.dronePitch = Math.max(-0.55, Math.min(0.65, this.dronePitch - dy * sens));
+      return;
+    }
+    if (this.obsCamMode === 'cctv') {
+      const sens = 0.0024;
+      this.obsCamYawOffset = Math.max(-1.25, Math.min(1.25, this.obsCamYawOffset - dx * sens));
+      this.obsCamPitchOffset = Math.max(-0.48, Math.min(0.45, this.obsCamPitchOffset - dy * sens));
+      return;
+    }
+
+    // Dampen look sensitivity cleanly when Aiming Down Sights (R6 Siege precision optic tracking)
+    const adsSensScale = 1 - this.adsBlend * (this.currentWeapon === 'rail' ? 0.52 : 0.42);
+    const sensitivity = 0.0024 * adsSensScale;
     this.yaw -= dx * sensitivity;
     this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch - dy * sensitivity));
-    this.lookSwayX = Math.max(-0.045, Math.min(0.045, this.lookSwayX - dx * 0.00028));
-    this.lookSwayY = Math.max(-0.035, Math.min(0.035, this.lookSwayY + dy * 0.00024));
+    this.lookSwayX = Math.max(-0.045, Math.min(0.045, this.lookSwayX - dx * 0.00028 * adsSensScale));
+    this.lookSwayY = Math.max(-0.035, Math.min(0.035, this.lookSwayY + dy * 0.00024 * adsSensScale));
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -745,9 +866,29 @@ export class LaserArenaEngine {
 
     this.keys.add(e.code);
 
+    if ((e.code === 'Digit5' || e.code === 'KeyT') && !e.repeat) {
+      e.preventDefault();
+      this.toggleObsCamera();
+      return;
+    }
+
+    if (this.obsCamMode !== 'none') {
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        this.triggerObsScan();
+      } else if (this.obsCamMode === 'cctv' && (e.code === 'KeyA' || e.code === 'KeyQ' || e.code === 'ArrowLeft') && !e.repeat) {
+        this.cycleObsCamera(-1);
+      } else if (this.obsCamMode === 'cctv' && (e.code === 'KeyD' || e.code === 'KeyE' || e.code === 'ArrowRight') && !e.repeat) {
+        this.cycleObsCamera(1);
+      } else if (e.code === 'KeyB' && !e.repeat) {
+        this.triggerPing();
+      }
+      return;
+    }
+
     if (e.code === 'Space') {
       e.preventDefault();
-      this.jumpBufferUntil = performance.now() + 120;
+      this.jumpBufferUntil = performance.now() + 140;
     } else if (e.code === 'Digit1') {
       this.selectWeapon('pulse');
     } else if (e.code === 'Digit2') {
@@ -756,7 +897,7 @@ export class LaserArenaEngine {
       this.selectWeapon('rail');
     } else if (e.code === 'KeyR') {
       if (this.phase === 'playing') {
-        soundEngine.playReload();
+        soundEngine.playReload(this.currentWeapon);
         this.callbacks.onReloadCommand();
       } else {
         this.startRangeReload();
@@ -773,6 +914,10 @@ export class LaserArenaEngine {
       this.triggerGadget();
     } else if (e.code === 'KeyG' && !e.repeat) {
       this.triggerBreachCharge();
+    } else if (e.code === 'KeyV' && !e.repeat) {
+      this.triggerMelee();
+    } else if (e.code === 'KeyB' && !e.repeat) {
+      this.triggerPing();
     } else if (e.code === 'KeyF' && !e.repeat) {
       this.setInteractHeld(true);
     }
@@ -780,13 +925,156 @@ export class LaserArenaEngine {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
-    if (e.code === 'Space' && this.vy > 0) {
+    if (e.code === 'Space' && this.vy > 0 && !this.activeTraversal) {
       // Variable jump cut
       this.vy *= 0.48;
     } else if (e.code === 'KeyF') {
       this.setInteractHeld(false);
     }
   };
+
+  public triggerMelee(): void {
+    if (this.phase !== 'playing' || this.obsCamMode !== 'none' || this.activeTraversal) return;
+    const now = performance.now();
+    if (now - this.lastMeleeAt < 620) return;
+    const me = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+    if (me && (me.eliminated || me.downed || me.deadUntil > Date.now())) return;
+
+    this.lastMeleeAt = now;
+    this.meleeAnim = 1;
+    this.trauma = Math.min(1, this.trauma + 0.16);
+    soundEngine.playMelee();
+
+    this.camera.getWorldPosition(_v1);
+    this.camera.getWorldDirection(_v2);
+    this.callbacks.onMeleeCommand?.([_v1.x, _v1.y, _v1.z], [_v2.x, _v2.y, _v2.z]);
+  }
+
+  public triggerPing(): void {
+    if (this.phase !== 'playing') return;
+    const mapDef = getMapDefinition(this.currentMapId);
+    this.camera.getWorldPosition(_v1);
+    this.camera.getWorldDirection(_v2);
+    const hit = raycastArenaWallsWithHit(
+      _v1.x,
+      _v1.y,
+      _v1.z,
+      _v2.x,
+      _v2.y,
+      _v2.z,
+      62,
+      mapDef.boxes,
+      this.brokenIds
+    );
+    const dist = Math.max(1.2, Math.min(58, hit.dist - 0.18));
+    const px = _v1.x + _v2.x * dist;
+    const py = Math.max(0.2, _v1.y + _v2.y * dist);
+    const pz = _v1.z + _v2.z * dist;
+    soundEngine.playPing(false);
+    this.callbacks.onPingCommand?.(px, py, pz, 'yellow');
+  }
+
+  public toggleObsCamera(): void {
+    if (this.phase !== 'playing' || !this.latestSnapshot) return;
+    if (this.obsCamMode !== 'none') {
+      this.obsCamMode = 'none';
+      this.camera.fov = 74;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(this.px, this.py + this.smoothEyeHeight, this.pz);
+      _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+      if (this.blaster) {
+        this.blaster.root.visible = true;
+      }
+      soundEngine.playAds(false);
+      this.pushHudFrame();
+      return;
+    }
+    const me = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+    if (!me || me.eliminated || me.downed || me.deadUntil > Date.now()) return;
+    if (this.activeTraversal || this.rappelling) return;
+
+    this.adsHeld = false;
+    this.mouseDown = false;
+    const isDefender =
+      this.latestSnapshot.mode === 'tactical' &&
+      this.latestSnapshot.tactical &&
+      me.team === this.latestSnapshot.tactical.defendingTeam;
+
+    if (isDefender) {
+      this.obsCamMode = 'cctv';
+      this.obsCamYawOffset = 0;
+      this.obsCamPitchOffset = 0;
+    } else {
+      this.obsCamMode = 'drone';
+      if (!this.droneInitialized) {
+        this.droneX = this.px - Math.sin(this.yaw) * 1.1;
+        this.droneZ = this.pz - Math.cos(this.yaw) * 1.1;
+        this.droneY = this.py;
+        this.droneYaw = this.yaw;
+        this.dronePitch = 0;
+        this.droneInitialized = true;
+      }
+    }
+    soundEngine.playPing(false);
+    this.pushHudFrame();
+  }
+
+  public cycleObsCamera(delta: number): void {
+    if (this.obsCamMode !== 'cctv') return;
+    const cams = getMapSecurityCameras(this.currentMapId);
+    if (cams.length === 0) return;
+    this.obsCamIndex = (this.obsCamIndex + delta + cams.length) % cams.length;
+    this.obsCamYawOffset = 0;
+    this.obsCamPitchOffset = 0;
+    soundEngine.playPing(false);
+    this.pushHudFrame();
+  }
+
+  public triggerObsScan(): void {
+    if (this.obsCamMode === 'none' || !this.latestSnapshot) return;
+    const now = performance.now();
+    if (now - this.lastCamScanAt < 2500) return;
+    const me = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+    if (!me) return;
+
+    this.lastCamScanAt = now;
+    const mapDef = getMapDefinition(this.currentMapId);
+    let cx = this.droneX;
+    let cy = this.droneY + 0.34;
+    let cz = this.droneZ;
+    let cyaw = this.droneYaw;
+    let cpitch = this.dronePitch;
+
+    if (this.obsCamMode === 'cctv') {
+      const cams = getMapSecurityCameras(this.currentMapId);
+      const spec = cams[this.obsCamIndex % cams.length];
+      if (!spec) return;
+      cx = spec.x;
+      cy = spec.y;
+      cz = spec.z;
+      cyaw = spec.baseYaw + this.obsCamYawOffset;
+      cpitch = spec.basePitch + this.obsCamPitchOffset;
+    }
+
+    const spotted = findVisibleCameraTargets(
+      cx,
+      cy,
+      cz,
+      cyaw,
+      cpitch,
+      me.team,
+      this.latestSnapshot.players,
+      mapDef.boxes,
+      this.brokenIds,
+      Date.now()
+    );
+    soundEngine.playPing(spotted.length > 0);
+    if (spotted.length > 0) {
+      this.callbacks.onCamScanCommand?.(spotted.map((p) => p.id));
+    }
+    this.pushHudFrame();
+  }
 
   private onWindowBlur = (): void => {
     this.clearInputs();
@@ -801,6 +1089,7 @@ export class LaserArenaEngine {
   public clearInputs(): void {
     this.keys.clear();
     this.mouseDown = false;
+    this.adsHeld = false;
     this.isDraggingLook = false;
     this.touchMoveRight = 0;
     this.touchMoveForward = 0;
@@ -855,7 +1144,7 @@ export class LaserArenaEngine {
   public triggerReload(): void {
     if (this.phase !== 'playing' && this.phase !== 'range') return;
     if (this.phase === 'playing') {
-      soundEngine.playReload();
+      soundEngine.playReload(this.currentWeapon);
       this.callbacks.onReloadCommand();
     } else {
       this.startRangeReload();
@@ -870,6 +1159,7 @@ export class LaserArenaEngine {
     } else {
       this.crouching = !this.crouching;
     }
+    soundEngine.playStanceShift(false);
     this.pushHudFrame();
   }
 
@@ -879,12 +1169,17 @@ export class LaserArenaEngine {
     if (this.prone) {
       this.crouching = false;
     }
+    soundEngine.playStanceShift(this.prone);
     this.pushHudFrame();
   }
 
   public toggleLean(dir: -1 | 1): void {
     if ((this.phase !== 'playing' && this.phase !== 'range') || this.rappelling) return;
+    const prev = this.targetLean;
     this.targetLean = this.targetLean === dir ? 0 : dir;
+    if (this.targetLean !== prev) {
+      soundEngine.playLean();
+    }
     this.pushHudFrame();
   }
 
@@ -893,7 +1188,11 @@ export class LaserArenaEngine {
       this.targetLean = 0;
       return;
     }
+    const prev = this.targetLean;
     this.targetLean = dir === 0 ? 0 : this.targetLean === dir ? 0 : dir;
+    if (this.targetLean !== prev) {
+      soundEngine.playLean();
+    }
     this.pushHudFrame();
   }
 
@@ -1023,6 +1322,9 @@ export class LaserArenaEngine {
       this.reloadAnim = 0;
       this.localLastFireAt = 0;
       this.rangeEnergy = WEAPONS[weapon].maxEnergy;
+      if (this.phase === 'range' || this.phase === 'playing') {
+        soundEngine.playWeaponSwap(weapon);
+      }
     }
     this.currentWeapon = weapon;
     this.weaponRecoil = 0.035;
@@ -1038,15 +1340,34 @@ export class LaserArenaEngine {
     }
   }
 
+  private makeWorldSound(x: number, y: number, z: number, maxDistance: number): WorldSoundOrigin {
+    const boxes = this.phase === 'range' ? [] : getMapDefinition(this.currentMapId).boxes;
+    const occluded =
+      boxes.length > 0 &&
+      !hasLineOfSight(
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z,
+        x,
+        y,
+        z,
+        boxes,
+        this.brokenIds
+      );
+    return { x, y, z, occluded, maxDistance };
+  }
+
   public setPhase(phase: GamePhase): void {
     const prev = this.phase;
     this.phase = phase;
+    soundEngine.setAmbienceActive(phase === 'playing' || phase === 'range');
     const isRangeScene = phase === 'operators' || phase === 'range';
 
     this.arenaBuild.root.visible = !isRangeScene;
     this.tacticalWorld.root.visible =
       !this.previewMapId && !isRangeScene && this.latestSnapshot?.mode === 'tactical';
     this.firingRange.root.visible = isRangeScene;
+    this.applyMapAtmosphere(this.currentMapId, isRangeScene);
     this.markShadowsDirty();
 
     for (const vis of this.remoteVisuals.values()) {
@@ -1244,6 +1565,7 @@ export class LaserArenaEngine {
       this.tacticalWorld = buildTacticalWorldVisuals(this.scene, mapDef);
       this.arenaBuild.root.visible = !isRangeScene;
       this.tacticalWorld.root.visible = !isRangeScene && snapshot.mode === 'tactical';
+      this.applyMapAtmosphere(this.currentMapId, isRangeScene);
       this.markShadowsDirty();
     }
 
@@ -1316,8 +1638,14 @@ export class LaserArenaEngine {
       }
     }
 
-    // Reconcile destructible glass panes and soft breachable walls
+    // Reconcile destructible glass panes, re-barricaded windows, soft breachable walls & steel reinforcements
     const allowBreakFx = prevMatchId === snapshot.matchId && !isNewRoundStart;
+    if (isNewRoundStart || prevMatchId !== snapshot.matchId) {
+      this.obsCamMode = 'none';
+      this.droneInitialized = false;
+      this.activeTraversal = null;
+      this.reinforcedIds.clear();
+    }
     let destructiblesChanged = false;
     for (const d of snapshot.destructibles ?? []) {
       const entry = this.arenaBuild.destructibleMeshes.get(d.id);
@@ -1325,17 +1653,19 @@ export class LaserArenaEngine {
         const newlyBroken = !this.brokenIds.has(d.id);
         if (newlyBroken) destructiblesChanged = true;
         this.brokenIds.add(d.id);
+        this.reinforcedIds.delete(d.id);
         if (entry) {
           entry.group.visible = false;
+          if (entry.reinforcedMesh) entry.reinforcedMesh.visible = false;
           if (newlyBroken && allowBreakFx) {
             const cx = (entry.box.minX + entry.box.maxX) / 2;
             const cy = (entry.box.minY + entry.box.maxY) / 2;
             const cz = (entry.box.minZ + entry.box.maxZ) / 2;
-            const dist = Math.hypot(cx - this.px, cz - this.pz);
+            const dist = Math.hypot(cx - this.px, cy - (this.py + 1.4), cz - this.pz);
             if (d.kind === 'glass') {
               this.emitParticles(cx, cy, cz, 22, 0x7dd3fc);
-              if (dist < 32) {
-                soundEngine.playGlassBreak(Math.max(0.18, 1 - dist / 32));
+              if (dist < 38) {
+                soundEngine.playGlassBreak(1.0, this.makeWorldSound(cx, cy, cz, 38));
               }
             } else {
               this.emitParticles(cx, cy, cz, 28, 0xf97316);
@@ -1347,11 +1677,59 @@ export class LaserArenaEngine {
         this.brokenIds.delete(d.id);
         if (entry) {
           entry.group.visible = true;
+          const isReinf = Boolean(d.reinforced);
+          const wasReinf = this.reinforcedIds.has(d.id);
+          if (isReinf !== wasReinf) {
+            destructiblesChanged = true;
+            if (isReinf) this.reinforcedIds.add(d.id);
+            else this.reinforcedIds.delete(d.id);
+          }
+          if (entry.reinforcedMesh) {
+            entry.reinforcedMesh.visible = isReinf;
+          }
         }
       }
     }
     if (destructiblesChanged) {
       this.markShadowsDirty();
+    }
+
+    // Reconcile 3D floating Tactical Pings (Yellow Ping / Red Cam Scan)
+    const activePingIds = new Set<string>();
+    const myTeam = snapshot.players.find((p) => p.id === this.localPlayerId)?.team ?? this.blasterTeam;
+    for (const ping of snapshot.tactical?.pings ?? []) {
+      if (myTeam && ping.team !== myTeam) continue;
+      activePingIds.add(ping.id);
+      let entry = this.pingMeshes.get(ping.id);
+      if (!entry) {
+        const group = new THREE.Group();
+        const colorHex = ping.kind === 'red' ? 0xf43f5e : 0xfacc15;
+        const mat = new THREE.MeshBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity: 0.92,
+          depthTest: false,
+        });
+        const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), mat);
+        diamond.position.y = 0.28;
+        diamond.renderOrder = 25;
+        group.add(diamond);
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.55, 6), mat);
+        stem.position.y = -0.12;
+        stem.renderOrder = 25;
+        group.add(stem);
+        this.scene.add(group);
+        entry = { group, mat, kind: ping.kind };
+        this.pingMeshes.set(ping.id, entry);
+      }
+      entry.group.position.set(ping.x, ping.y, ping.z);
+    }
+    for (const [pid, entry] of this.pingMeshes.entries()) {
+      if (!activePingIds.has(pid)) {
+        this.scene.remove(entry.group);
+        disposeObject3D(entry.group);
+        this.pingMeshes.delete(pid);
+      }
     }
 
     // Reconcile tactical world visuals (sites, prep barrier, planted charge)
@@ -1443,6 +1821,7 @@ export class LaserArenaEngine {
           currYaw: p.yaw,
           prevY: p.y,
           stridePhase: Math.random() * Math.PI * 2,
+          lastStepIndex: 0,
           smoothSpeed: 0,
           smoothStrafe: 0,
           smoothCrouch: p.crouching ? 1 : 0,
@@ -1576,17 +1955,24 @@ export class LaserArenaEngine {
     const count = beam.hitPlayerId ? 14 : 6;
     this.emitParticles(end.x, end.y, end.z, count, color);
 
-    // Spatial audio (debounced per trigger so multi-pellet scatter never stacks 6 overlapping cues)
+    // 3D HRTF spatial audio with concrete wall occlusion (debounced per trigger for multi-pellet scatter)
     if (isLocalShooter) {
       if (nowPerf - this.lastLaserSoundAt >= 28) {
         this.lastLaserSoundAt = nowPerf;
         soundEngine.playLaser(beam.weapon, 1.0);
       }
     } else {
-      const dToCam = _v3.set(this.px, this.py + PLAYER_EYE_HEIGHT, this.pz).distanceTo(start);
-      if (dToCam < 35) {
-        const vol = Math.max(0.12, 1 - dToCam / 35) * 0.5;
-        soundEngine.playLaser(beam.weapon, vol);
+      const dist = Math.hypot(
+        start.x - this.camera.position.x,
+        start.y - this.camera.position.y,
+        start.z - this.camera.position.z
+      );
+      if (dist < 46) {
+        soundEngine.playLaser(
+          beam.weapon,
+          0.88,
+          this.makeWorldSound(start.x, start.y, start.z, 46)
+        );
       }
     }
   }
@@ -1597,7 +1983,8 @@ export class LaserArenaEngine {
     lethal: boolean,
     damage = 18,
     remainingShield = 0,
-    shieldBroken = false
+    shieldBroken = false,
+    headshot = false
   ): void {
     if (this.phase === 'range' || this.phase === 'operators') return;
     const now = performance.now();
@@ -1615,11 +2002,11 @@ export class LaserArenaEngine {
 
       this.hitmarkerSeq += 1;
       this.hitmarkerAlpha = 1;
-      this.hitmarkerLethal = lethal;
-      this.hitmarkerKind = feedback.kind;
-      this.hitmarkerIntensity = feedback.intensity;
+      this.hitmarkerLethal = lethal || headshot;
+      this.hitmarkerKind = headshot ? 'lethal' : feedback.kind;
+      this.hitmarkerIntensity = headshot ? 1.25 : feedback.intensity;
       this.hitPulseAlpha = 1;
-      this.trauma = Math.min(1, this.trauma + feedback.traumaImpulse);
+      this.trauma = Math.min(1, this.trauma + feedback.traumaImpulse + (headshot ? 0.14 : 0));
       this.shakePhase += 1.73;
       this.hitFovKick = Math.min(2.8, this.hitFovKick + feedback.fovKick);
       const immediateShake = sampleCameraShake(this.trauma, now * 0.001, this.shakePhase);
@@ -1627,7 +2014,11 @@ export class LaserArenaEngine {
       this.hudShakeY = immediateShake.hudY;
       this.hudShakeRot = immediateShake.hudRotDeg;
 
-      soundEngine.playHitmarker(lethal);
+      if (headshot) {
+        soundEngine.playHeadshot();
+      } else {
+        soundEngine.playHitmarker(lethal, feedback.kind);
+      }
       triggerHaptic(lethal ? [18, 24, 30] : 12);
       if (lethal) {
         this.hitstopUntil = now + 45;
@@ -1658,7 +2049,11 @@ export class LaserArenaEngine {
       this.hudShakeX = immediateShake.hudX;
       this.hudShakeY = immediateShake.hudY;
       this.hudShakeRot = immediateShake.hudRotDeg;
-      soundEngine.playDamaged();
+      const attacker = this.snapshotPlayerMap.get(attackerId);
+      const dmgPan = attacker
+        ? computeSpatialAudio(this.px, this.pz, this.yaw, attacker.x, attacker.z, 45).pan
+        : 0;
+      soundEngine.playDamaged(remainingShield > 0 && !shieldBroken, lethal, dmgPan);
       triggerHaptic(lethal ? [40, 20, 40] : 24);
       if (this.phase === 'playing') {
         this.lastHudPushAt = now;
@@ -1717,10 +2112,13 @@ export class LaserArenaEngine {
     this.emitParticles(ev.x, ev.y + 0.45, ev.z, 36, 0xf97316);
     this.emitParticles(ev.x, ev.y + 0.65, ev.z, 20, 0xfef08a);
 
-    const dist = Math.hypot(ev.x - this.px, ev.z - this.pz);
-    if (dist < 40) {
-      const vol = Math.max(0.18, 1 - dist / 40);
-      soundEngine.playExplosion(vol);
+    const dist = Math.hypot(
+      ev.x - this.camera.position.x,
+      ev.y + 0.5 - this.camera.position.y,
+      ev.z - this.camera.position.z
+    );
+    if (dist < 54) {
+      soundEngine.playExplosion(1.0, this.makeWorldSound(ev.x, ev.y + 0.5, ev.z, 54));
     }
     if (dist < 26) {
       const shakePower = Math.max(0.15, (1 - dist / 26) * 0.88);
@@ -1752,9 +2150,14 @@ export class LaserArenaEngine {
     ) {
       soundEngine.playTacticalCue(ev.kind, 1.0);
     } else if (ev.x !== undefined && ev.z !== undefined) {
-      const dist = Math.hypot(ev.x - this.px, ev.z - this.pz);
-      if (dist < 28) {
-        soundEngine.playTacticalCue(ev.kind, Math.max(0.2, 1 - dist / 28) * 0.65);
+      const ey = (ev.y ?? 1.0) + 0.35;
+      const dist = Math.hypot(
+        ev.x - this.camera.position.x,
+        ey - this.camera.position.y,
+        ev.z - this.camera.position.z
+      );
+      if (dist < 36) {
+        soundEngine.playTacticalCue(ev.kind, 0.85, this.makeWorldSound(ev.x, ey, ev.z, 36));
       }
     }
 
@@ -1811,6 +2214,22 @@ export class LaserArenaEngine {
     }
   }
 
+  private applyCameraRecoilKick(): void {
+    const stanceScale = this.prone ? 0.62 : this.crouching ? 0.78 : 1.0;
+    const adsScale = 1 - this.adsBlend * 0.22;
+    const pitchKick =
+      (this.currentWeapon === 'scatter' ? 0.034 : this.currentWeapon === 'rail' ? 0.026 : 0.013) *
+      stanceScale *
+      adsScale;
+    const yawKick =
+      (Math.random() - 0.5) *
+      (this.currentWeapon === 'scatter' ? 0.016 : this.currentWeapon === 'rail' ? 0.008 : 0.007) *
+      stanceScale *
+      adsScale;
+    this.recoilPitchOffset = Math.min(0.11, this.recoilPitchOffset + pitchKick);
+    this.recoilYawOffset = Math.max(-0.045, Math.min(0.045, this.recoilYawOffset + yawKick));
+  }
+
   private tryFireWeapon(): void {
     if (this.phase === 'range') {
       const spec = WEAPONS[this.currentWeapon];
@@ -1825,8 +2244,9 @@ export class LaserArenaEngine {
       this.localLastFireAt = perfNow;
       this.weaponRecoil =
         this.currentWeapon === 'rail' ? 0.145 : this.currentWeapon === 'scatter' ? 0.115 : 0.058;
-      this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.18 : 0.065));
+      this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.16 : 0.055));
       this.fireLocalRangeShot();
+      this.applyCameraRecoilKick();
       if (this.rangeEnergy < spec.energyCost) {
         this.startRangeReload();
       }
@@ -1850,15 +2270,21 @@ export class LaserArenaEngine {
 
     this.localLastFireAt = perfNow;
     this.weaponRecoil = this.currentWeapon === 'rail' ? 0.14 : this.currentWeapon === 'scatter' ? 0.11 : 0.055;
-    this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.18 : 0.06));
+    this.trauma = Math.min(1, this.trauma + (this.currentWeapon === 'rail' ? 0.16 : 0.055));
 
-    // Compute exact peeked camera ray origin & forward direction
-    _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    // Compute exact peeked camera ray origin & forward direction (aligned with kicked optic)
+    _euler.set(this.pitch + this.recoilPitchOffset, this.yaw + this.recoilYawOffset, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
     const eyeH = getEyeHeightForStance(this.crouching, this.prone);
     const origin = this.getPeekedEyeOrigin(eyeH);
 
-    this.callbacks.onShootCommand(origin, [_v1.x, _v1.y, _v1.z], this.currentWeapon);
+    this.callbacks.onShootCommand(
+      origin,
+      [_v1.x, _v1.y, _v1.z],
+      this.currentWeapon,
+      this.adsBlend > 0.45
+    );
+    this.applyCameraRecoilKick();
   }
 
   private fireLocalRangeShot(): void {
@@ -1867,10 +2293,11 @@ export class LaserArenaEngine {
     const eyeH = getEyeHeightForStance(this.crouching, this.prone);
     const [ox, oy, oz] = this.getPeekedEyeOrigin(eyeH);
 
-    _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+    _euler.set(this.pitch + this.recoilPitchOffset, this.yaw + this.recoilYawOffset, 0, 'YXZ');
     const baseDir = _v4.set(0, 0, -1).applyEuler(_euler).normalize();
     const carriageZ = this.firingRange.carriageGroup.position.z;
     const pellets = Math.max(1, spec.pellets);
+    const spreadMult = this.adsBlend > 0.45 ? 0.42 : 1.0;
 
     this.rangeShotsFired += 1;
     let anyHit = false;
@@ -1880,8 +2307,8 @@ export class LaserArenaEngine {
     let bestShieldBroken = false;
 
     for (let i = 0; i < pellets; i++) {
-      const rx = pellets > 1 ? (Math.random() - 0.5) * spec.spreadRad * 2 : 0;
-      const ry = pellets > 1 ? (Math.random() - 0.5) * spec.spreadRad * 2 : 0;
+      const rx = pellets > 1 ? (Math.random() - 0.5) * spec.spreadRad * spreadMult * 2 : 0;
+      const ry = pellets > 1 ? (Math.random() - 0.5) * spec.spreadRad * spreadMult * 2 : 0;
       const dx = baseDir.x + rx;
       const dy = baseDir.y + ry;
       const dz = baseDir.z;
@@ -2002,7 +2429,7 @@ export class LaserArenaEngine {
       this.hudShakeX = immediateShake.hudX;
       this.hudShakeY = immediateShake.hudY;
       this.hudShakeRot = immediateShake.hudRotDeg;
-      soundEngine.playHitmarker(bestLethal);
+      soundEngine.playHitmarker(bestLethal, feedback.kind);
 
       if (this.rangeTargetMode === 'dummy') {
         this.rangeDummyHitFlashUntil = now + feedback.enemyFlashMs;
@@ -2379,6 +2806,28 @@ export class LaserArenaEngine {
           Boolean(snapPlayer && snapPlayer.revealedUntil <= nowEpoch) &&
           distToMe > 5.0;
 
+        // 3D HRTF remote operator footsteps (wall-occluded, distance-attenuated, silent when crouched/prone/cloaked)
+        const stepIdx = Math.floor(vis.stridePhase / Math.PI);
+        if (
+          this.phase === 'playing' &&
+          vis.smoothSpeed > 1.75 &&
+          !hiddenByCloak &&
+          !snapPlayer?.crouching &&
+          !snapPlayer?.prone &&
+          !snapPlayer?.rappelling &&
+          distToMe < 23
+        ) {
+          if (stepIdx !== vis.lastStepIndex) {
+            vis.lastStepIndex = stepIdx;
+            soundEngine.playFootstep(
+              vis.smoothSpeed > 6.2,
+              this.makeWorldSound(vis.currX, vis.currY + 0.12, vis.currZ, 24)
+            );
+          }
+        } else {
+          vis.lastStepIndex = stepIdx;
+        }
+
         vis.rig.root.visible = !hiddenByCloak;
         vis.rig.root.position.set(vis.currX, vis.currY, vis.currZ);
         vis.rig.root.rotation.set(0, vis.currYaw, 0);
@@ -2556,14 +3005,30 @@ export class LaserArenaEngine {
     this.lookSwayY = THREE.MathUtils.damp(this.lookSwayY, 0, 14, dt);
     this.landingDip = THREE.MathUtils.damp(this.landingDip, 0, 12, dt);
 
+    // Sync Web Audio 3D HRTF listener with live Three.js camera position & orientation
+    this.camera.getWorldDirection(_v1);
+    _v2.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    soundEngine.updateListener(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      _v1.x,
+      _v1.y,
+      _v1.z,
+      _v2.x,
+      _v2.y,
+      _v2.z
+    );
+
     this.renderer.render(this.scene, this.camera);
 
-    // Higher-rate HUD sync during active hit/shake/lean feedback
+    // Higher-rate HUD sync during active hit/shake/lean/ADS feedback
     const feedbackActive =
       this.hitmarkerAlpha > 0.01 ||
       this.hitPulseAlpha > 0.01 ||
       this.trauma > 0.02 ||
       this.damageFlashAlpha > 0.02 ||
+      this.adsBlend > 0.01 ||
       Math.abs(this.leanAmount - this.targetLean) > 0.01;
     const hudInterval = feedbackActive ? 33 : 80;
     if ((this.phase === 'playing' || this.phase === 'range') && now - this.lastHudPushAt >= hudInterval) {
@@ -2584,229 +3049,397 @@ export class LaserArenaEngine {
       !isRange && this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
     const nowEpoch = Date.now();
     const isDead = !isRange && me ? me.eliminated || me.deadUntil > nowEpoch : false;
+    const isDowned = !isRange && Boolean(me?.downed) && !isDead;
     const isRoundEnd =
       !isRange &&
       this.latestSnapshot?.mode === 'tactical' &&
       this.latestSnapshot?.tactical?.roundPhase === 'round_end';
 
+    if (isDead || isDowned || isRoundEnd) {
+      this.obsCamMode = 'none';
+      this.activeTraversal = null;
+      this.traversalCandidate = null;
+    }
+
     const mapDef = getMapDefinition(this.currentMapId);
     const activeBoxes = isRange ? [] : mapDef.boxes;
 
-    if ((this.phase === 'playing' || isRange) && !isDead && !isRoundEnd && dt > 0) {
-      // Keyboard yaw turning with ArrowLeft / ArrowRight (Q/E Peek · X Gadget · F Interact · G Breach · C Crouch · Z Prone)
-      const turnSpeed = 2.15;
-      if (this.keys.has('ArrowLeft')) this.yaw += turnSpeed * dt;
-      if (this.keys.has('ArrowRight')) this.yaw -= turnSpeed * dt;
-
-      let moveFwd = this.touchMoveForward;
-      let moveRight = this.touchMoveRight;
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveFwd += 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveFwd -= 1;
-      if (this.keys.has('KeyD')) moveRight += 1;
-      if (this.keys.has('KeyA')) moveRight -= 1;
-      moveFwd = Math.max(-1, Math.min(1, moveFwd));
-      moveRight = Math.max(-1, Math.min(1, moveRight));
-
-      const slowed = Boolean(me && me.slowedUntil > nowEpoch);
-      const sprinting =
-        !this.crouching &&
-        !this.prone &&
-        !this.rappelling &&
-        !slowed &&
-        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
-
-      if ((sprinting && moveFwd > 0.25) || this.rappelling) {
-        this.targetLean = 0;
+    // Spin floating 3D tactical pings smoothly
+    const pingBob = Math.sin(now * 0.006) * 0.08;
+    for (const entry of this.pingMeshes.values()) {
+      entry.group.rotation.y = now * 0.0028;
+      if (entry.group.children[0]) {
+        entry.group.children[0].position.y = 0.28 + pingBob;
       }
+    }
 
-      const activeAnchor =
-        !isRange && this.rappelling
-          ? mapDef.rappels.find((r) => r.id === this.rappelAnchorId) ?? null
-          : null;
+    this.meleeAnim = THREE.MathUtils.damp(this.meleeAnim, 0, 12, Math.max(0.001, dt || 0.016));
+    if (this.meleeAnim < 0.005) this.meleeAnim = 0;
 
-      if (activeAnchor) {
-        // Exterior Rappel Ascend / Descend on Facade Cable
+    if ((this.phase === 'playing' || isRange) && !isDead && !isRoundEnd && dt > 0) {
+      // Handle Recon Drone driving or CCTV feed mode
+      if (this.obsCamMode !== 'none') {
+        this.vx = THREE.MathUtils.damp(this.vx, 0, 14, dt);
+        this.vz = THREE.MathUtils.damp(this.vz, 0, 14, dt);
+        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, 0, 18, dt);
+
+        if (this.obsCamMode === 'drone') {
+          let dFwd = 0;
+          let dRight = 0;
+          if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) dFwd += 1;
+          if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) dFwd -= 1;
+          if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) dRight += 1;
+          if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) dRight -= 1;
+          const fx = -Math.sin(this.droneYaw);
+          const fz = -Math.cos(this.droneYaw);
+          const rx = Math.cos(this.droneYaw);
+          const rz = -Math.sin(this.droneYaw);
+          const wx = fx * dFwd + rx * dRight;
+          const wz = fz * dFwd + rz * dRight;
+          const wLen = Math.hypot(wx, wz);
+          if (wLen > 0.01) {
+            const droneSpeed = 6.8;
+            const nx = this.droneX + (wx / wLen) * droneSpeed * dt;
+            const nz = this.droneZ + (wz / wLen) * droneSpeed * dt;
+            const res = resolveHorizontalCollision(nx, this.droneY, nz, 0.26, mapDef.boxes, this.brokenIds, 0.45);
+            this.droneX = res.x;
+            this.droneZ = res.z;
+            this.droneY = groundHeightAt(this.droneX, this.droneZ, this.droneY + 0.35, mapDef.boxes, mapDef.ramps);
+          }
+        }
+      } else if (this.activeTraversal) {
+        // Active Siege Cover Vault / Window Vault / Ledge Mantle arc
         this.crouching = false;
         this.prone = false;
         this.targetLean = 0;
-        this.grounded = false;
+        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, 0, 22, dt);
+
+        const elapsed = now - this.activeTraversal.startedAt;
+        const progress = Math.min(1, elapsed / Math.max(220, this.activeTraversal.durationMs));
+        const pose = sampleTraversalPose(this.activeTraversal, progress);
+        this.px = pose.x;
+        this.py = pose.y;
+        this.pz = pose.z;
         this.vx = 0;
         this.vz = 0;
-        const climbDir = moveFwd;
-        this.py += climbDir * RAPPEL_CLIMB_SPEED * dt;
+        this.vy = 0;
+        this.grounded = false;
+        this.traversalCamPitch = pose.camPitchOffset;
+        this.traversalCamRoll = pose.camRollOffset;
+        this.traversalCamDip = pose.camDipY;
+        this.traversalWeaponTuck = pose.weaponTuck;
 
-        if (this.py >= activeAnchor.topY - 0.06 && (climbDir > 0.3 || now < this.jumpBufferUntil)) {
-          // Vault onto 2F Balcony / Terrace Ledge
-          this.px = activeAnchor.topX;
-          this.py = activeAnchor.topY;
-          this.pz = activeAnchor.topZ;
-          this.rappelling = false;
-          this.rappelAnchorId = null;
-          this.vy = 0;
+        if (progress >= 1) {
+          this.px = this.activeTraversal.endX;
+          this.py = this.activeTraversal.endY;
+          this.pz = this.activeTraversal.endZ;
           this.grounded = true;
-          this.jumpBufferUntil = 0;
-          soundEngine.playRappel(false);
-        } else if (this.py <= activeAnchor.bottomY + 0.04 && climbDir < -0.3) {
-          this.py = activeAnchor.bottomY;
-          this.rappelling = false;
-          this.rappelAnchorId = null;
-          this.grounded = true;
-          soundEngine.playRappel(false);
-        } else if (now < this.jumpBufferUntil) {
-          // Kick off wall mid-climb
-          this.rappelling = false;
-          this.rappelAnchorId = null;
-          this.vy = JUMP_VELOCITY * 0.72;
-          this.jumpBufferUntil = 0;
-          soundEngine.playRappel(false);
-        } else {
-          this.py = Math.max(activeAnchor.bottomY, Math.min(activeAnchor.topY, this.py));
-          this.px = activeAnchor.x;
-          this.pz = activeAnchor.z;
-          this.localWalkDist += Math.abs(climbDir) * RAPPEL_CLIMB_SPEED * dt;
+          this.landingDip = Math.max(this.landingDip, 0.068);
+          this.activeTraversal = null;
+          this.traversalCamPitch = 0;
+          this.traversalCamRoll = 0;
+          this.traversalCamDip = 0;
+          this.traversalWeaponTuck = 0;
         }
       } else {
-        this.rappelling = false;
-        this.rappelAnchorId = null;
+        this.traversalCamPitch = THREE.MathUtils.damp(this.traversalCamPitch, 0, 14, dt);
+        this.traversalCamRoll = THREE.MathUtils.damp(this.traversalCamRoll, 0, 14, dt);
+        this.traversalCamDip = THREE.MathUtils.damp(this.traversalCamDip, 0, 14, dt);
+        this.traversalWeaponTuck = THREE.MathUtils.damp(this.traversalWeaponTuck, 0, 14, dt);
 
-        const activeOpId = isRange ? this.rangeOperatorId : me?.operatorId ?? this.lastOperatorId;
-        const opSpeedMult = OPERATORS[activeOpId]?.speedMultiplier ?? 1;
-        const stanceMult = this.prone
-          ? PRONE_SPEED_MULTIPLIER
-          : this.crouching
-            ? CROUCH_SPEED_MULTIPLIER
-            : 1;
-        const slowMult = slowed ? 0.55 : 1;
-        const shieldMult =
-          me && me.operatorId === 'bulwark' && me.shieldActiveUntil > nowEpoch ? 0.74 : 1;
-
-        const speed =
-          BASE_MOVE_SPEED *
-          opSpeedMult *
-          stanceMult *
-          slowMult *
-          shieldMult *
-          (sprinting && moveFwd > 0.25 ? SPRINT_MULTIPLIER : 1);
-
-        const fwdX = -Math.sin(this.yaw);
-        const fwdZ = -Math.cos(this.yaw);
-        const rightX = Math.cos(this.yaw);
-        const rightZ = -Math.sin(this.yaw);
-
-        const wishX = fwdX * moveFwd + rightX * moveRight;
-        const wishZ = fwdZ * moveFwd + rightZ * moveRight;
-        const wishLen = Math.hypot(wishX, wishZ);
-        const analogMag = Math.min(1, Math.hypot(moveFwd, moveRight));
-
-        if (wishLen > 0.01) {
-          this.vx = (wishX / wishLen) * speed * analogMag;
-          this.vz = (wishZ / wishLen) * speed * analogMag;
-        } else {
-          const damp = Math.exp(-14 * dt);
-          this.vx *= damp;
-          this.vz *= damp;
+        if (isDowned) {
+          this.prone = true;
+          this.crouching = false;
+          this.targetLean = 0;
+          this.adsHeld = false;
+          this.mouseDown = false;
         }
 
-        if (this.grounded) {
-          this.coyoteUntil = now + 100;
-        }
-        if (!slowed && now < this.jumpBufferUntil && now < this.coyoteUntil) {
-          if (this.prone) {
-            this.prone = false;
-            this.jumpBufferUntil = 0;
-          } else {
-            this.crouching = false;
-            this.vy = JUMP_VELOCITY;
-            this.grounded = false;
-            this.coyoteUntil = 0;
-            this.jumpBufferUntil = 0;
-          }
-        }
+        // Keyboard yaw turning with ArrowLeft / ArrowRight
+        const turnSpeed = 2.15;
+        if (this.keys.has('ArrowLeft')) this.yaw += turnSpeed * dt;
+        if (this.keys.has('ArrowRight')) this.yaw -= turnSpeed * dt;
 
-        const prevVy = this.vy;
-        const wasGrounded = this.grounded;
-        this.vy -= GRAVITY * dt;
-        const nextX = this.px + this.vx * dt;
-        const nextZ = this.pz + this.vz * dt;
+        let moveFwd = this.touchMoveForward;
+        let moveRight = this.touchMoveRight;
+        if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveFwd += 1;
+        if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveFwd -= 1;
+        if (this.keys.has('KeyD')) moveRight += 1;
+        if (this.keys.has('KeyA')) moveRight -= 1;
+        moveFwd = Math.max(-1, Math.min(1, moveFwd));
+        moveRight = Math.max(-1, Math.min(1, moveRight));
 
-        let clampedX = nextX;
-        let clampedZ = nextZ;
-        if (isRange) {
-          // Keep shooter cleanly inside the Firing Range firing lane behind DO NOT CROSS
-          clampedX = Math.max(-5.1, Math.min(5.1, nextX));
-          clampedZ = Math.max(-1.32, Math.min(3.4, nextZ));
-        } else {
-          const stanceH = getHitboxHeightForStance(this.crouching, this.prone);
-          const resolved = resolveHorizontalCollision(
-            nextX,
-            this.py,
-            nextZ,
-            undefined,
-            mapDef.boxes,
-            this.brokenIds,
-            stanceH
-          );
-          clampedX = resolved.x;
-          clampedZ = resolved.z;
-          if (
-            this.latestSnapshot?.mode === 'tactical' &&
-            this.latestSnapshot?.tactical?.roundPhase === 'prep' &&
-            me
-          ) {
-            const staged = clampToPrepStagingPosition(
-              clampedX,
-              clampedZ,
-              me.team,
-              this.latestSnapshot.tactical.attackingTeam,
-              mapDef
-            );
-            clampedX = staged.x;
-            clampedZ = staged.z;
-          }
+        const slowed = Boolean(me && me.slowedUntil > nowEpoch);
+        const isReloadingNow = isRange
+          ? now < this.rangeReloadUntil
+          : Boolean(me && me.reloadingUntil > nowEpoch);
+        const wantAds = !isDowned && !this.rappelling && !isReloadingNow && this.adsHeld;
+        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, wantAds ? 1 : 0, 20, dt);
+        if (this.adsBlend < 0.002 && !wantAds) this.adsBlend = 0;
+
+        const slowWalking = this.keys.has('AltLeft') || this.keys.has('AltRight');
+        const sprinting =
+          !isDowned &&
+          !wantAds &&
+          !slowWalking &&
+          !this.crouching &&
+          !this.prone &&
+          !this.rappelling &&
+          !slowed &&
+          (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
+
+        if ((sprinting && moveFwd > 0.25) || this.rappelling || isDowned) {
+          this.targetLean = 0;
         }
 
-        const movedDist = Math.hypot(clampedX - this.px, clampedZ - this.pz);
-        this.px = clampedX;
-        this.pz = clampedZ;
+        const activeAnchor =
+          !isRange && !isDowned && this.rappelling
+            ? mapDef.rappels.find((r) => r.id === this.rappelAnchorId) ?? null
+            : null;
 
-        this.py += this.vy * dt;
-        const floorY = isRange
-          ? 0
-          : groundHeightAt(this.px, this.pz, this.py, mapDef.boxes, mapDef.ramps);
-        if (this.py <= floorY) {
-          if (!wasGrounded && prevVy < -3.5) {
-            this.landingDip = Math.min(0.14, Math.abs(prevVy) * 0.011);
-          }
-          this.py = floorY;
-          this.vy = 0;
-          this.grounded = true;
-        } else {
+        if (activeAnchor) {
+          // Exterior Rappel Ascend / Descend on Facade Cable
+          this.traversalCandidate = null;
+          this.crouching = false;
+          this.prone = false;
+          this.targetLean = 0;
           this.grounded = false;
-        }
+          this.vx = 0;
+          this.vz = 0;
+          const climbDir = moveFwd;
+          this.py += climbDir * RAPPEL_CLIMB_SPEED * dt;
 
-        const isCloaked = Boolean(me && me.cloakUntil > nowEpoch);
-        if (!this.crouching && !this.prone && !isCloaked && this.grounded && movedDist > 0.005) {
-          this.localWalkDist += movedDist;
-          if (this.localWalkDist - this.lastFootstepDist > 2.35) {
-            this.lastFootstepDist = this.localWalkDist;
-            soundEngine.playFootstep();
+          if (this.py >= activeAnchor.topY - 0.06 && (climbDir > 0.3 || now < this.jumpBufferUntil)) {
+            this.px = activeAnchor.topX;
+            this.py = activeAnchor.topY;
+            this.pz = activeAnchor.topZ;
+            this.rappelling = false;
+            this.rappelAnchorId = null;
+            this.vy = 0;
+            this.grounded = true;
+            this.jumpBufferUntil = 0;
+            soundEngine.playRappel(false);
+          } else if (this.py <= activeAnchor.bottomY + 0.04 && climbDir < -0.3) {
+            this.py = activeAnchor.bottomY;
+            this.rappelling = false;
+            this.rappelAnchorId = null;
+            this.grounded = true;
+            soundEngine.playRappel(false);
+          } else if (now < this.jumpBufferUntil) {
+            this.rappelling = false;
+            this.rappelAnchorId = null;
+            this.vy = TACTICAL_JUMP_VELOCITY * 0.82;
+            this.jumpBufferUntil = 0;
+            soundEngine.playRappel(false);
+          } else {
+            this.py = Math.max(activeAnchor.bottomY, Math.min(activeAnchor.topY, this.py));
+            this.px = activeAnchor.x;
+            this.pz = activeAnchor.z;
+            this.localWalkDist += Math.abs(climbDir) * RAPPEL_CLIMB_SPEED * dt;
+          }
+        } else {
+          this.rappelling = false;
+          this.rappelAnchorId = null;
+
+          // Live context-sensitive Siege Vault / Window Vault / Ledge Mantle check
+          this.traversalCandidate =
+            !isRange && !isDowned && !slowed
+              ? detectTraversalCandidate(
+                  this.px,
+                  this.py,
+                  this.pz,
+                  this.yaw,
+                  activeBoxes,
+                  this.brokenIds,
+                  mapDef.ramps,
+                  this.grounded
+                )
+              : null;
+
+          const activeOpId = isRange ? this.rangeOperatorId : me?.operatorId ?? this.lastOperatorId;
+          const opSpeedMult = OPERATORS[activeOpId]?.speedMultiplier ?? 1;
+          const stanceMult = this.prone
+            ? PRONE_SPEED_MULTIPLIER
+            : this.crouching
+              ? CROUCH_SPEED_MULTIPLIER
+              : 1;
+          const slowMult = slowed ? 0.55 : 1;
+          const shieldMult =
+            me && me.operatorId === 'bulwark' && me.shieldActiveUntil > nowEpoch ? 0.74 : 1;
+          const adsSpeedMult = 1 - this.adsBlend * (1 - ADS_SPEED_MULTIPLIER);
+          const walkSpeedMult = slowWalking ? SLOW_WALK_MULTIPLIER : 1;
+
+          const speed = isDowned
+            ? 1.15
+            : BASE_MOVE_SPEED *
+              opSpeedMult *
+              stanceMult *
+              slowMult *
+              shieldMult *
+              adsSpeedMult *
+              walkSpeedMult *
+              (sprinting && moveFwd > 0.25 ? SPRINT_MULTIPLIER : 1);
+
+          const fwdX = -Math.sin(this.yaw);
+          const fwdZ = -Math.cos(this.yaw);
+          const rightX = Math.cos(this.yaw);
+          const rightZ = -Math.sin(this.yaw);
+
+          const wishX = fwdX * moveFwd + rightX * moveRight;
+          const wishZ = fwdZ * moveFwd + rightZ * moveRight;
+          const wishLen = Math.hypot(wishX, wishZ);
+          const analogMag = Math.min(1, Math.hypot(moveFwd, moveRight));
+
+          // Deliberate weighted R6 Siege operator acceleration & crisp stopping inertia
+          if (wishLen > 0.01) {
+            const targetVx = (wishX / wishLen) * speed * analogMag;
+            const targetVz = (wishZ / wishLen) * speed * analogMag;
+            const accel = this.grounded ? 11.5 : 5.5;
+            this.vx = THREE.MathUtils.damp(this.vx, targetVx, accel, dt);
+            this.vz = THREE.MathUtils.damp(this.vz, targetVz, accel, dt);
+          } else {
+            const decel = this.grounded ? 14.5 : 4.0;
+            this.vx = THREE.MathUtils.damp(this.vx, 0, decel, dt);
+            this.vz = THREE.MathUtils.damp(this.vz, 0, decel, dt);
+          }
+
+          if (this.grounded) {
+            this.coyoteUntil = now + 100;
+          }
+
+          // Refined Space Action: Priority 1 = Cover/Window Vault or Ledge Mantle (works from ground OR mid-air catch!)
+          if (!isDowned && !slowed && now < this.jumpBufferUntil) {
+            if (this.traversalCandidate) {
+              this.prone = false;
+              this.crouching = false;
+              this.activeTraversal = {
+                ...this.traversalCandidate,
+                startedAt: now,
+              };
+              this.traversalCandidate = null;
+              this.jumpBufferUntil = 0;
+              this.coyoteUntil = 0;
+              this.vy = 0;
+              soundEngine.playVault(this.activeTraversal.action === 'mantle');
+            } else if (now < this.coyoteUntil) {
+              if (this.prone) {
+                this.prone = false;
+                this.jumpBufferUntil = 0;
+                soundEngine.playStanceShift(false);
+              } else {
+                this.crouching = false;
+                const jumpVel =
+                  this.latestSnapshot?.mode === 'tactical' ? TACTICAL_JUMP_VELOCITY : CLASSIC_JUMP_VELOCITY;
+                this.vy = jumpVel;
+                this.grounded = false;
+                this.coyoteUntil = 0;
+                this.jumpBufferUntil = 0;
+                soundEngine.playJump();
+              }
+            }
+          }
+
+          const prevVy = this.vy;
+          const wasGrounded = this.grounded;
+          this.vy -= GRAVITY * dt;
+          const nextX = this.px + this.vx * dt;
+          const nextZ = this.pz + this.vz * dt;
+
+          let clampedX = nextX;
+          let clampedZ = nextZ;
+          if (isRange) {
+            clampedX = Math.max(-5.1, Math.min(5.1, nextX));
+            clampedZ = Math.max(-1.32, Math.min(3.4, nextZ));
+          } else {
+            const stanceH = getHitboxHeightForStance(this.crouching, this.prone);
+            const resolved = resolveHorizontalCollision(
+              nextX,
+              this.py,
+              nextZ,
+              undefined,
+              mapDef.boxes,
+              this.brokenIds,
+              stanceH
+            );
+            clampedX = resolved.x;
+            clampedZ = resolved.z;
+            if (
+              this.latestSnapshot?.mode === 'tactical' &&
+              this.latestSnapshot?.tactical?.roundPhase === 'prep' &&
+              me
+            ) {
+              const staged = clampToPrepStagingPosition(
+                clampedX,
+                clampedZ,
+                me.team,
+                this.latestSnapshot.tactical.attackingTeam,
+                mapDef
+              );
+              clampedX = staged.x;
+              clampedZ = staged.z;
+            }
+          }
+
+          const movedDist = Math.hypot(clampedX - this.px, clampedZ - this.pz);
+          this.px = clampedX;
+          this.pz = clampedZ;
+
+          this.py += this.vy * dt;
+          const floorY = isRange
+            ? 0
+            : groundHeightAt(this.px, this.pz, this.py, mapDef.boxes, mapDef.ramps);
+          if (this.py <= floorY) {
+            if (!wasGrounded && prevVy < -3.5) {
+              this.landingDip = Math.min(0.14, Math.abs(prevVy) * 0.011);
+              soundEngine.playLand(Math.min(1.25, Math.abs(prevVy) / 9.5));
+            }
+            this.py = floorY;
+            this.vy = 0;
+            this.grounded = true;
+          } else {
+            this.grounded = false;
+          }
+
+          const isCloaked = Boolean(me && me.cloakUntil > nowEpoch);
+          if (
+            !this.crouching &&
+            !this.prone &&
+            !slowWalking &&
+            !isCloaked &&
+            this.grounded &&
+            movedDist > 0.005
+          ) {
+            this.localWalkDist += movedDist;
+            if (this.localWalkDist - this.lastFootstepDist > 2.25) {
+              this.lastFootstepDist = this.localWalkDist;
+              soundEngine.playFootstep(sprinting && moveFwd > 0.25);
+            }
           }
         }
-      }
 
-      // Smooth strafe camera tilt
-      this.strafeRoll = THREE.MathUtils.damp(this.strafeRoll, moveRight * -0.022, 12, dt);
+        // Smooth strafe camera tilt (subtler during ADS)
+        this.strafeRoll = THREE.MathUtils.damp(
+          this.strafeRoll,
+          moveRight * -0.02 * (1 - this.adsBlend * 0.6),
+          12,
+          dt
+        );
 
-      // Continuous fire if holding mouse button or touch Fire button
-      if (this.mouseDown || this.touchFiring) {
-        this.tryFireWeapon();
-      }
+        // Continuous fire if holding mouse button or touch Fire button (disabled when downed)
+        if (!isDowned && (this.mouseDown || this.touchFiring)) {
+          this.tryFireWeapon();
+        }
 
-      // FOV widening on sprint + impact punch
-      const targetFov = (sprinting && moveFwd > 0.25 ? 81 : 76) + this.hitFovKick;
-      if (Math.abs(this.camera.fov - targetFov) > 0.08) {
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
-        this.camera.updateProjectionMatrix();
+        // R6 Siege dynamic FOV: smooth ADS optic zoom (52° Holo / 58° Reflex / 42° ACOG) + sprint widen
+        const baseFov = sprinting && moveFwd > 0.25 ? 79 : 74;
+        const adsTargetFov =
+          this.currentWeapon === 'rail' ? 42 : this.currentWeapon === 'scatter' ? 58 : 52;
+        const targetFov =
+          baseFov + (adsTargetFov - baseFov) * this.adsBlend + this.hitFovKick;
+        if (Math.abs(this.camera.fov - targetFov) > 0.08) {
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
+          this.camera.updateProjectionMatrix();
+        }
       }
 
       // 20Hz state sync to WebSocket server (only when in combat match)
@@ -2831,7 +3464,12 @@ export class LaserArenaEngine {
     }
 
     const stepDt = Math.max(0.001, dt || 0.016);
-    const activeTargetLean = isDead || isRoundEnd || this.rappelling ? 0 : this.targetLean;
+    if (isDead || isRoundEnd) {
+      this.adsBlend = THREE.MathUtils.damp(this.adsBlend, 0, 14, stepDt);
+    }
+    this.recoilPitchOffset = THREE.MathUtils.damp(this.recoilPitchOffset, 0, 10.5, stepDt);
+    this.recoilYawOffset = THREE.MathUtils.damp(this.recoilYawOffset, 0, 11.5, stepDt);
+    const activeTargetLean = isDead || isDowned || isRoundEnd || this.rappelling || this.activeTraversal ? 0 : this.targetLean;
     this.leanAmount = THREE.MathUtils.damp(this.leanAmount, activeTargetLean, 16, stepDt);
     if (Math.abs(this.leanAmount) < 0.001 && activeTargetLean === 0) {
       this.leanAmount = 0;
@@ -2845,42 +3483,73 @@ export class LaserArenaEngine {
       stepDt
     );
 
-    const leanOff = computeLeanCameraOffset(
-      this.px,
-      this.py,
-      this.pz,
-      this.yaw,
-      isDead ? 0 : this.leanAmount,
-      this.smoothEyeHeight,
-      activeBoxes,
-      this.brokenIds
-    );
-
-    // Apply camera position + peek lean + harmonic trauma shake + gait headbob + landing dip
+    // Camera positioning: either Recon Drone / CCTV feed, or First-Person Operator eyes
     const shake = sampleCameraShake(this.trauma, now * 0.001, this.shakePhase);
     this.hudShakeX = shake.hudX;
     this.hudShakeY = shake.hudY;
     this.hudShakeRot = shake.hudRotDeg;
-    const bob =
-      this.grounded && !this.crouching && !this.prone
-        ? Math.sin(this.localWalkDist * 2.4) * 0.045
-        : 0;
 
-    this.camera.position.set(
-      this.px + leanOff.x,
-      this.py + (isDead ? 0.45 : this.smoothEyeHeight + leanOff.y + bob - this.landingDip),
-      this.pz + leanOff.z
-    );
-    _euler.set(
-      this.pitch + shake.pitchOffset - this.landingDip * 0.18,
-      this.yaw + shake.yawOffset,
-      (isDead ? 0.35 : this.strafeRoll + this.leanAmount * -LEAN_MAX_ROLL_RAD) + shake.rollOffset,
-      'YXZ'
-    );
-    this.camera.quaternion.setFromEuler(_euler);
+    if (this.obsCamMode === 'drone') {
+      if (Math.abs(this.camera.fov - 86) > 0.2) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 86, 14, stepDt);
+        this.camera.updateProjectionMatrix();
+      }
+      this.camera.position.set(this.droneX, this.droneY + 0.32, this.droneZ);
+      _euler.set(this.dronePitch, this.droneYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+    } else if (this.obsCamMode === 'cctv') {
+      const cams = getMapSecurityCameras(this.currentMapId);
+      const spec = cams[this.obsCamIndex % Math.max(1, cams.length)];
+      if (spec) {
+        if (Math.abs(this.camera.fov - 90) > 0.2) {
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 90, 14, stepDt);
+          this.camera.updateProjectionMatrix();
+        }
+        this.camera.position.set(spec.x, spec.y, spec.z);
+        _euler.set(
+          spec.basePitch + this.obsCamPitchOffset,
+          spec.baseYaw + this.obsCamYawOffset,
+          0,
+          'YXZ'
+        );
+        this.camera.quaternion.setFromEuler(_euler);
+      }
+    } else {
+      const leanOff = computeLeanCameraOffset(
+        this.px,
+        this.py,
+        this.pz,
+        this.yaw,
+        isDead ? 0 : this.leanAmount,
+        this.smoothEyeHeight,
+        activeBoxes,
+        this.brokenIds
+      );
+      const bob =
+        this.grounded && !this.crouching && !this.prone && !this.activeTraversal
+          ? Math.sin(this.localWalkDist * 2.4) * 0.042 * (1 - this.adsBlend * 0.78)
+          : 0;
+
+      this.camera.position.set(
+        this.px + leanOff.x,
+        this.py + (isDead ? 0.45 : this.smoothEyeHeight + leanOff.y + bob - this.landingDip + this.traversalCamDip),
+        this.pz + leanOff.z
+      );
+      _euler.set(
+        this.pitch + this.recoilPitchOffset + shake.pitchOffset - this.landingDip * 0.18 + this.traversalCamPitch,
+        this.yaw + this.recoilYawOffset + shake.yawOffset,
+        (isDead ? 0.35 : this.strafeRoll + this.leanAmount * -LEAN_MAX_ROLL_RAD + this.traversalCamRoll) + shake.rollOffset,
+        'YXZ'
+      );
+      this.camera.quaternion.setFromEuler(_euler);
+    }
 
     if (this.blaster) {
-      this.blaster.root.visible = !isDead && (this.phase === 'playing' || this.phase === 'range');
+      this.blaster.root.visible =
+        !isDead &&
+        !isDowned &&
+        this.obsCamMode === 'none' &&
+        (this.phase === 'playing' || this.phase === 'range');
       const spec = WEAPONS[this.currentWeapon];
       const isReloading = isRange
         ? now < this.rangeReloadUntil
@@ -2903,6 +3572,7 @@ export class LaserArenaEngine {
         !this.crouching &&
         !this.prone &&
         !this.rappelling &&
+        !this.activeTraversal &&
         horizSpeed > BASE_MOVE_SPEED * 1.12 &&
         (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
       this.sprintBlend = THREE.MathUtils.damp(this.sprintBlend, isSprintingNow ? 1 : 0, 11, stepDt);
@@ -2931,11 +3601,24 @@ export class LaserArenaEngine {
         moveSpeedFactor: this.moveSpeedBlend,
         gadgetKick: this.gadgetKick,
         rappelFactor: this.rappelBlend,
+        adsFactor: this.adsBlend,
         weapon: this.currentWeapon,
       });
 
-      this.blaster.root.position.set(vm.x, vm.y, vm.z);
-      this.blaster.root.rotation.set(vm.rotX, vm.rotY, vm.rotZ);
+      // Layer Siege traversal weapon tuck & crisp CQB rifle-butt melee lunge swipe!
+      const meleeSwing = Math.sin(this.meleeAnim * Math.PI);
+      const tuckY = -this.traversalWeaponTuck * 0.22;
+      const tuckRotX = -this.traversalWeaponTuck * 0.52;
+      this.blaster.root.position.set(
+        vm.x - meleeSwing * 0.16,
+        vm.y + tuckY + meleeSwing * 0.04,
+        vm.z - meleeSwing * 0.22
+      );
+      this.blaster.root.rotation.set(
+        vm.rotX + tuckRotX + meleeSwing * 0.22,
+        vm.rotY + meleeSwing * 0.72,
+        vm.rotZ + meleeSwing * 0.46
+      );
       this.blaster.boltSlide.position.z = vm.boltOffsetZ;
       this.blaster.magazineCore.position.y = -0.075 + vm.magOffsetY;
       this.blaster.magazineCore.rotation.x = vm.magRotX;
@@ -2961,8 +3644,8 @@ export class LaserArenaEngine {
   }
 
   private computeNearPrompt(me: PlayerState | undefined, nowEpoch: number): string | null {
-    if (!me || me.eliminated || me.deadUntil > nowEpoch) return null;
-    if (!this.latestSnapshot) return null;
+    if (!me || me.eliminated || me.downed || me.deadUntil > nowEpoch) return null;
+    if (!this.latestSnapshot || this.obsCamMode !== 'none') return null;
 
     const mapDef = getMapDefinition(this.currentMapId);
 
@@ -2970,7 +3653,24 @@ export class LaserArenaEngine {
       return 'RAPPELLING · W/S Climb · Space Vault · [F] Detach';
     }
 
-    // Check friendly tactical vest crate nearby
+    // Priority 1: Revive nearby downed teammate
+    if (this.latestSnapshot.mode === 'tactical') {
+      const downedAlly = this.latestSnapshot.players.find(
+        (p) =>
+          p.id !== me.id &&
+          p.team === me.team &&
+          p.downed &&
+          !p.eliminated &&
+          p.deadUntil <= nowEpoch &&
+          Math.hypot(p.x - this.px, p.z - this.pz) <= 2.6 &&
+          Math.abs(p.y - this.py) <= 1.4
+      );
+      if (downedAlly) {
+        return `Hold [F] Revive ${downedAlly.name}`;
+      }
+    }
+
+    // Priority 2: Friendly Ballistic Vest Crate
     if (!me.vestArmor) {
       const crate = this.latestSnapshot.gadgets.find(
         (g) =>
@@ -2983,6 +3683,7 @@ export class LaserArenaEngine {
       if (crate) return '[F] Take Ballistic Vest';
     }
 
+    // Priority 3: Plant / Defuse / Defender Reinforce Steel Wall / Re-Barricade Window
     if (this.latestSnapshot.mode === 'tactical' && this.latestSnapshot.tactical) {
       const tac = this.latestSnapshot.tactical;
       if (tac.roundPhase === 'action') {
@@ -3000,6 +3701,30 @@ export class LaserArenaEngine {
           }
         }
       }
+
+      if ((tac.roundPhase === 'prep' || tac.roundPhase === 'action') && me.team === tac.defendingTeam) {
+        if (me.reinforcements > 0) {
+          for (const box of mapDef.boxes) {
+            if (box.kind !== 'soft_wall') continue;
+            if (this.brokenIds.has(box.id) || this.reinforcedIds.has(box.id)) continue;
+            if (this.py + 1.6 < box.minY || this.py > box.maxY + 0.5) continue;
+            const cx = Math.max(box.minX, Math.min(this.px, box.maxX));
+            const cz = Math.max(box.minZ, Math.min(this.pz, box.maxZ));
+            if (Math.hypot(this.px - cx, this.pz - cz) < 2.35) {
+              return `Hold [F] Reinforce Steel Wall (${me.reinforcements})`;
+            }
+          }
+        }
+        for (const box of mapDef.boxes) {
+          if (box.kind !== 'glass' || !this.brokenIds.has(box.id)) continue;
+          if (this.py + 1.8 < box.minY - 1.2 || this.py > box.maxY + 0.5) continue;
+          const cx = Math.max(box.minX, Math.min(this.px, box.maxX));
+          const cz = Math.max(box.minZ, Math.min(this.pz, box.maxZ));
+          if (Math.hypot(this.px - cx, this.pz - cz) < 2.3) {
+            return 'Hold [F] Barricade Window';
+          }
+        }
+      }
     }
 
     const rappel = findNearbyRappelAnchor(this.px, this.py, this.pz, mapDef.rappels);
@@ -3007,6 +3732,25 @@ export class LaserArenaEngine {
       return `[F] Attach Rappel (${rappel.label})`;
     }
     return null;
+  }
+
+  private applyMapAtmosphere(mapId: MapId, isRangeScene: boolean): void {
+    const cfg = isRangeScene ? RANGE_ATMOSPHERE : MAP_THEMES[mapId];
+    this.scene.background = new THREE.Color(cfg.skyHex);
+    this.scene.fog = new THREE.FogExp2(cfg.fogHex, cfg.fogDensity);
+    this.scene.environmentIntensity = cfg.environmentIntensity;
+    this.renderer.toneMappingExposure = cfg.exposure;
+
+    this.hemiLight.color.setHex(cfg.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(cfg.hemiGroundHex);
+    this.hemiLight.intensity = cfg.hemiIntensity;
+
+    this.keyLight.color.setHex(cfg.sunHex);
+    this.keyLight.intensity = cfg.sunIntensity;
+    this.keyLight.position.set(cfg.sunPos[0], cfg.sunPos[1], cfg.sunPos[2]);
+
+    this.centerLight.color.setHex(cfg.interiorLightHex);
+    this.centerLight.intensity = cfg.interiorLightIntensity;
   }
 
   private pushHudFrame(): void {
@@ -3019,6 +3763,20 @@ export class LaserArenaEngine {
     const deadUntil = me?.deadUntil ?? 0;
     const eliminated = !isRange && Boolean(me?.eliminated);
     const alive = isRange || (!eliminated && deadUntil <= nowEpoch);
+    const mapDef = getMapDefinition(this.currentMapId);
+    const callout = isRange
+      ? { floor: '1F' as const, room: 'FIRING RANGE' }
+      : resolveRoomCallout(mapDef, this.px, this.py, this.pz);
+    const compass = formatCompassHeading(this.obsCamMode === 'drone' ? this.droneYaw : this.yaw);
+    const cams = getMapSecurityCameras(this.currentMapId);
+    const activeCamSpec = cams[this.obsCamIndex % Math.max(1, cams.length)];
+    const obsCamLabel =
+      this.obsCamMode === 'drone'
+        ? `RECON DRONE · ${resolveRoomCallout(mapDef, this.droneX, this.droneY, this.droneZ).room}`
+        : this.obsCamMode === 'cctv'
+          ? activeCamSpec?.label ?? 'SECURITY CAM'
+          : null;
+    const scanRemMs = Math.max(0, 2500 - (performance.now() - this.lastCamScanAt));
 
     this.callbacks.onHudUpdate({
       mapId: this.currentMapId,
@@ -3079,11 +3837,33 @@ export class LaserArenaEngine {
       revealed: Boolean(!isRange && me && me.revealedUntil > nowEpoch),
       vestArmor: Boolean(!isRange && me?.vestArmor),
       nearPrompt: isRange ? null : this.computeNearPrompt(me, nowEpoch),
+      adsBlend: Number(this.adsBlend.toFixed(3)),
+      isAds: this.adsBlend > 0.45,
+      floorLabel: callout.floor,
+      roomCallout: callout.room,
+      compassCardinal: compass.cardinal,
+      compassDeg: compass.degrees,
+      traversalPrompt:
+        !isRange && this.obsCamMode === 'none' && !this.activeTraversal && this.traversalCandidate
+          ? this.traversalCandidate.label
+          : null,
+      reinforcements: isRange ? 0 : me?.reinforcements ?? 0,
+      downed: Boolean(!isRange && me?.downed && alive),
+      downedRemainingSec:
+        !isRange && me?.downed && me.downedUntil > nowEpoch
+          ? Math.max(0, Math.ceil((me.downedUntil - nowEpoch) / 1000))
+          : 0,
+      obsCamMode: this.obsCamMode,
+      obsCamLabel,
+      obsCamIndex: this.obsCamIndex,
+      obsCamCount: cams.length,
+      obsScanCooldownSec: Number((scanRemMs / 1000).toFixed(1)),
     });
   }
 
   public dispose(): void {
     this.disposed = true;
+    soundEngine.setAmbienceActive(false);
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
@@ -3103,6 +3883,11 @@ export class LaserArenaEngine {
       disposeObject3D(g.group);
     }
     this.gadgetMeshes.clear();
+    for (const p of this.pingMeshes.values()) {
+      this.scene.remove(p.group);
+      disposeObject3D(p.group);
+    }
+    this.pingMeshes.clear();
     for (const pk of this.pickupMeshes.values()) {
       this.scene.remove(pk);
       disposeObject3D(pk);
