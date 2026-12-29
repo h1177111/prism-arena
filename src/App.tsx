@@ -18,6 +18,7 @@ import {
 } from './game/mobile.ts';
 import { DEFAULT_MAP_ID } from './shared/maps.ts';
 import type { OperatorId } from './shared/operators.ts';
+import { DEFAULT_ATTACHMENTS, type WeaponAttachments } from './shared/gunplay.ts';
 import type {
   ClientMessage,
   EliminationEvent,
@@ -76,6 +77,11 @@ const INITIAL_HUD: EngineHudFrame = {
   lean: 0,
   leanTarget: 0,
   rappelling: false,
+  rappelInverted: false,
+  reverseFriendlyFire: false,
+  attachments: DEFAULT_ATTACHMENTS,
+  sidearmAvailable: false,
+  stanching: false,
   shieldActive: false,
   shieldDurability: 0,
   cloaked: false,
@@ -358,8 +364,12 @@ export default function App() {
   );
 
   const handleSelectLoadout = useCallback(
-    (weapon?: WeaponId, secondaryGadget?: SecondaryGadgetId) => {
-      sendMessage({ type: 'select_loadout', weapon, secondaryGadget });
+    (
+      weapon?: WeaponId,
+      secondaryGadget?: SecondaryGadgetId,
+      attachments?: Partial<WeaponAttachments>
+    ) => {
+      sendMessage({ type: 'select_loadout', weapon, secondaryGadget, attachments });
     },
     [sendMessage]
   );
@@ -414,6 +424,9 @@ export default function App() {
       },
       onStateSync: (state) => {
         sendMessage({ type: 'state', ...state });
+      },
+      onRappelActionCommand: (action, targetAnchorId, windowId) => {
+        sendMessage({ type: 'rappel_action', action, targetAnchorId, windowId });
       },
       onReloadCommand: () => {
         sendMessage({ type: 'reload' });

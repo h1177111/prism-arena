@@ -1001,7 +1001,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                           : 'Reinforcing Steel Wall'
                         : tac.channelState.action === 'barricade'
                           ? 'Deploying Barricade'
-                          : `Reviving ${tac.channelState.siteId}`}
+                          : tac.channelState.action === 'self_revive'
+                            ? 'Self-Reviving'
+                            : `Reviving ${tac.channelState.siteId}`}
                 </span>
                 <span>{Math.round(tac.channelState.progress * 100)}%</span>
               </div>
@@ -1030,12 +1032,41 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           data-testid="dbno-banner"
           className="fixed top-1/3 left-1/2 -translate-x-1/2 z-20 px-5 py-2.5 rounded-md border border-rose-500/85 bg-[#190a10]/95 text-center anim-modal-card"
         >
-          <div className="text-[11px] font-mono-num uppercase tracking-widest text-rose-300 font-bold">
-            INJURED (DBNO) · BLEEDOUT {Math.max(1, hud.downedRemainingSec)}s
+          <div className="flex items-center justify-center gap-2">
+            <svg viewBox="0 0 36 36" className="w-7 h-7 -rotate-90">
+              <circle cx="18" cy="18" r="15" fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="3" />
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                fill="none"
+                stroke="#f43f5e"
+                strokeWidth="3"
+                strokeDasharray="94.2"
+                strokeDashoffset={94.2 * (1 - Math.min(1, hud.downedRemainingSec / 30))}
+              />
+            </svg>
+            <div className="text-left">
+              <div className="text-[11px] font-mono-num uppercase tracking-widest text-rose-300 font-bold">
+                INJURED (DBNO) · BLEEDOUT {Math.max(1, hud.downedRemainingSec)}s
+                {hud.stanching ? ' · STANCHING' : ''}
+              </div>
+              <div className="text-xs sm:text-sm font-display font-semibold text-amber-200 mt-0.5">
+                {hud.vestArmor
+                  ? 'Hold [F] Self-Revive (Vest Armor) or crawl to cover'
+                  : 'Hold [F] Stanch Bleed · Teammates can hold [F] to revive'}
+              </div>
+            </div>
           </div>
-          <div className="text-xs sm:text-sm font-display font-semibold text-amber-200 mt-0.5">
-            Crawl to cover · Teammates can hold [F] to revive
-          </div>
+        </div>
+      )}
+
+      {hud.reverseFriendlyFire && hud.alive && (
+        <div
+          data-testid="rff-badge"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded border border-rose-500/80 bg-rose-950/85 text-[10px] font-mono-num uppercase tracking-widest text-rose-200"
+        >
+          REVERSE FRIENDLY FIRE ACTIVE
         </div>
       )}
 
@@ -1385,7 +1416,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         )}
 
         <div className={`flex items-center pointer-events-auto ${touchEnabled ? 'gap-1' : 'gap-1 sm:gap-1.5'}`}>
-          {(['pulse', 'scatter', 'rail'] as WeaponId[]).map((wid) => {
+          {(
+            (hud.sidearmAvailable
+              ? ['pulse', 'scatter', 'rail', 'sidearm']
+              : ['pulse', 'scatter', 'rail']) as WeaponId[]
+          ).map((wid) => {
             const w = WEAPONS[wid];
             const active = hud.weapon === wid;
             const shortName = w.name.split(' ')[0];

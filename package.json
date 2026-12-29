@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/arena.test.ts src/shared/tactical.test.ts src/shared/matchSimulation.test.ts src/shared/traversal.test.ts src/shared/siegeMechanics.test.ts src/shared/security.test.ts src/shared/matchFlow.test.ts src/shared/destruction.test.ts src/server/roomManager.test.ts src/game/hitFeedback.test.ts src/game/animations.test.ts src/game/mobile.test.ts src/game/audio.test.ts src/game/siegeAtmosphere.test.ts"
+    "test": "tsx --test src/shared/arena.test.ts src/shared/tactical.test.ts src/shared/matchSimulation.test.ts src/shared/traversal.test.ts src/shared/siegeMechanics.test.ts src/shared/security.test.ts src/shared/matchFlow.test.ts src/shared/destruction.test.ts src/shared/gunplay.test.ts src/server/roomManager.test.ts src/game/hitFeedback.test.ts src/game/animations.test.ts src/game/mobile.test.ts src/game/audio.test.ts src/game/siegeAtmosphere.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -541,24 +541,80 @@ class SoundEngine {
   public playLaser(
     weapon: WeaponId,
     volumeScale = 1,
-    worldPos?: WorldSoundOrigin
+    worldPos?: WorldSoundOrigin,
+    suppressed = false
   ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
     const isLocal = !worldPos;
-    const vol = clamp(volumeScale, 0.06, 1.35);
+    const vol = clamp(volumeScale * (suppressed ? 0.52 : 1.0), 0.05, 1.35);
     const now = ctx.currentTime;
     const pitchVar = 0.94 + Math.random() * 0.12;
 
     const bus = this.createVoiceBus(ctx, {
       worldPos,
       pan: isLocal ? 0.11 : 0,
-      reverbMix: weapon === 'rail' ? 0.48 : weapon === 'scatter' ? 0.34 : 0.26,
-      refDistance: weapon === 'rail' ? 6.5 : 4.2,
-      maxDistance: weapon === 'rail' ? 62 : 46,
+      reverbMix: suppressed ? 0.1 : weapon === 'rail' ? 0.48 : weapon === 'scatter' ? 0.34 : 0.26,
+      refDistance: suppressed ? 2.4 : weapon === 'rail' ? 6.5 : 4.2,
+      maxDistance: suppressed ? 22 : weapon === 'rail' ? 62 : 46,
       rolloff: 1.15,
     });
+
+    if (suppressed) {
+      // Muffled suppressed pneumatic thwip + crisp mechanical bolt cycle
+      this.playNoiseBurst(ctx, bus, {
+        start: now,
+        duration: 0.035,
+        gain: 0.24 * vol,
+        filterType: 'bandpass',
+        freqStart: 2200 * pitchVar,
+        freqEnd: 780,
+        q: 1.5,
+      });
+      this.playTone(ctx, bus, {
+        type: 'sine',
+        start: now,
+        duration: 0.045,
+        freqStart: 195 * pitchVar,
+        freqEnd: 68,
+        gain: 0.16 * vol,
+      });
+      return;
+    }
+
+    if (weapon === 'sidearm') {
+      // Crisp high-snap tactical sidearm crack + slide clack
+      this.playNoiseBurst(ctx, bus, {
+        start: now,
+        duration: 0.022,
+        gain: 0.28 * vol,
+        filterType: 'bandpass',
+        freqStart: 3500 * pitchVar,
+        freqEnd: 1700,
+        q: 1.0,
+        saturate: true,
+      });
+      this.playNoiseBurst(ctx, bus, {
+        start: now,
+        duration: 0.072,
+        gain: 0.24 * vol,
+        filterType: 'bandpass',
+        freqStart: 1150 * pitchVar,
+        freqEnd: 320,
+        q: 1.2,
+        pink: true,
+      });
+      this.playTone(ctx, bus, {
+        type: 'sine',
+        start: now,
+        duration: 0.045,
+        freqStart: 165 * pitchVar,
+        freqEnd: 52,
+        gain: 0.18 * vol,
+      });
+      return;
+    }
 
     if (weapon === 'pulse') {
       // Tactical Kinetic-Plasma Carbine: crisp supersonic crack + punchy bark + bolt cycle
@@ -929,12 +985,13 @@ class SoundEngine {
   /**
    * 4-stage realistic mechanical weapon reload foley (no rising synth tones!).
    */
-  public playReload(weapon: WeaponId = 'pulse'): void {
+  public playReload(weapon: WeaponId = 'pulse', isEmpty = true): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const bus = this.createVoiceBus(ctx, { pan: 0.16, reverbMix: 0.16 });
-    const weight = weapon === 'rail' ? 0.8 : weapon === 'scatter' ? 0.9 : 1.05;
+    const weight =
+      weapon === 'rail' ? 0.8 : weapon === 'scatter' ? 0.9 : weapon === 'sidearm' ? 1.22 : 1.05;
 
     // 1. (+0.00s) Thumb mag-release catch click
     this.playNoiseBurst(ctx, bus, {
@@ -987,23 +1044,67 @@ class SoundEngine {
       q: 2.0,
     });
 
-    // 4. (+0.66s & +0.74s) Crisp two-part steel charging-handle rack ("clack-CLACK")
+    // 4. (+0.66s & +0.74s) Empty-reload exclusive steel charging-handle rack ("clack-CLACK")
+    if (isEmpty) {
+      this.playNoiseBurst(ctx, bus, {
+        start: now + 0.66,
+        duration: 0.028,
+        gain: 0.18,
+        filterType: 'bandpass',
+        freqStart: 2800 * weight,
+        q: 2.6,
+      });
+      this.playNoiseBurst(ctx, bus, {
+        start: now + 0.74,
+        duration: 0.034,
+        gain: 0.24,
+        filterType: 'bandpass',
+        freqStart: 3600 * weight,
+        freqEnd: 1900,
+        q: 2.2,
+      });
+    }
+  }
+
+  /** Louder tactical cloth/gear scrape cue when crawling prone. */
+  public playProneCrawl(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.14, maxDistance: 16 });
     this.playNoiseBurst(ctx, bus, {
-      start: now + 0.66,
-      duration: 0.028,
-      gain: 0.16,
+      start: now,
+      duration: 0.14,
+      gain: 0.14,
       filterType: 'bandpass',
-      freqStart: 2800 * weight,
-      q: 2.6,
+      freqStart: 780,
+      freqEnd: 340,
+      q: 1.3,
+      pink: true,
     });
-    this.playNoiseBurst(ctx, bus, {
-      start: now + 0.74,
-      duration: 0.032,
+  }
+
+  /** Low-frequency DBNO heartbeat pulse (~1 Hz). */
+  public playHeartbeat(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.06 });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: 0.11,
+      freqStart: 62,
+      freqEnd: 38,
       gain: 0.22,
-      filterType: 'bandpass',
-      freqStart: 3600 * weight,
-      freqEnd: 1900,
-      q: 2.2,
+    });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now + 0.16,
+      duration: 0.09,
+      freqStart: 54,
+      freqEnd: 34,
+      gain: 0.15,
     });
   }
 
@@ -1096,8 +1197,20 @@ class SoundEngine {
       this.playWallChunkBreak('hatch', worldPos);
       return;
     }
-    if (kind === 'rappel') {
-      this.playRappel(true);
+    if (kind === 'rappel' || kind === 'rappel_window_entry') {
+      if (kind === 'rappel_window_entry') {
+        this.playWallChunkBreak('barricade', worldPos);
+      } else {
+        this.playRappel(true);
+      }
+      return;
+    }
+    if (kind === 'friendly_fire_penalty') {
+      this.playPing(true);
+      return;
+    }
+    if (kind === 'self_revive') {
+      this.playPing(false);
       return;
     }
     if (kind === 'detonated') {

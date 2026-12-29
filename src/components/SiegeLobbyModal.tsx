@@ -1,4 +1,14 @@
 import React, { useMemo, useState } from 'react';
+import {
+  BARREL_SPECS,
+  DEFAULT_ATTACHMENTS,
+  GRIP_SPECS,
+  SIGHT_SPECS,
+  type BarrelId,
+  type GripId,
+  type SightId,
+  type WeaponAttachments,
+} from '../shared/gunplay.ts';
 import { ARENA_HALF_SIZE, getTeamSpawnPool } from '../shared/arena.ts';
 import { MAP_LIST, getMapDefinition, type MapDefinition, type NamedSpawnPoint } from '../shared/maps.ts';
 import {
@@ -25,7 +35,11 @@ interface SiegeLobbyModalProps {
   onBanOperator?: (operatorId: OperatorId, lockNow?: boolean) => void;
   onSelectOperator: (operatorId: OperatorId) => void;
   onSelectSite?: (pairId: string) => void;
-  onSelectLoadout?: (weapon?: WeaponId, secondaryGadget?: SecondaryGadgetId) => void;
+  onSelectLoadout?: (
+    weapon?: WeaponId,
+    secondaryGadget?: SecondaryGadgetId,
+    attachments?: Partial<WeaponAttachments>
+  ) => void;
   onSelectSpawn: (spawnId: string) => void;
   onReadyDeploy: () => void;
   onBackToTitle: () => void;
@@ -672,6 +686,74 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                         {sg.replace(/_/g, ' ').replace('charge', '').trim()}
                       </button>
                     ))}
+                  </div>
+                </div>
+                <div className="col-span-2 grid grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-800">
+                  <div>
+                    <div className="text-[8px] font-mono-num uppercase text-slate-400 mb-0.5">Sight</div>
+                    <div className="flex flex-wrap gap-1">
+                      {(['iron', 'holo', 'optic_2x'] as SightId[]).map((sid) => {
+                        const activeSight = (me?.attachments ?? DEFAULT_ATTACHMENTS).sight;
+                        return (
+                          <button
+                            key={sid}
+                            type="button"
+                            onClick={() => onSelectLoadout(undefined, undefined, { sight: sid })}
+                            className={`px-1.5 py-0.5 text-[9px] font-mono-num border cursor-pointer ${
+                              activeSight === sid
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            {SIGHT_SPECS[sid].label.split(' ')[0]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[8px] font-mono-num uppercase text-slate-400 mb-0.5">Barrel</div>
+                    <div className="flex flex-wrap gap-1">
+                      {(['standard', 'compensator', 'muzzle_brake', 'suppressor'] as BarrelId[]).map((bid) => {
+                        const activeBarrel = (me?.attachments ?? DEFAULT_ATTACHMENTS).barrel;
+                        return (
+                          <button
+                            key={bid}
+                            type="button"
+                            onClick={() => onSelectLoadout(undefined, undefined, { barrel: bid })}
+                            className={`px-1.5 py-0.5 text-[9px] font-mono-num border cursor-pointer ${
+                              activeBarrel === bid
+                                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            {BARREL_SPECS[bid].label.split(' ')[0]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[8px] font-mono-num uppercase text-slate-400 mb-0.5">Grip</div>
+                    <div className="flex flex-wrap gap-1">
+                      {(['none', 'vertical', 'angled'] as GripId[]).map((gid) => {
+                        const activeGrip = (me?.attachments ?? DEFAULT_ATTACHMENTS).grip;
+                        return (
+                          <button
+                            key={gid}
+                            type="button"
+                            onClick={() => onSelectLoadout(undefined, undefined, { grip: gid })}
+                            className={`px-1.5 py-0.5 text-[9px] font-mono-num border cursor-pointer ${
+                              activeGrip === gid
+                                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-300'
+                            }`}
+                          >
+                            {GRIP_SPECS[gid].label.split(' ')[0]}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>

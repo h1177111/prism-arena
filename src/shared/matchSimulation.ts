@@ -36,6 +36,19 @@ import {
   raycastWithDestruction,
   worldPointToSurfaceUV,
 } from './destruction.ts';
+import {
+  BARREL_SPECS,
+  DEFAULT_ATTACHMENTS,
+  TACTICAL_WEAPON_PROFILES,
+  classifyHitZone,
+  computeRangeFalloff,
+  computeReloadDurationMs,
+  getMovementNoiseRadius,
+  getTacticalMaxAmmo,
+  sanitizeAttachments,
+  type HitZone,
+  type WeaponAttachments,
+} from './gunplay.ts';
 import { LagCompensationHistory, MAX_LAG_COMP_MS } from './lagCompensation.ts';
 import { getMapSecurityCameras } from './siegeCameras.ts';
 import { validateClientMessage } from './validation.ts';
@@ -102,8 +115,9 @@ export const TACTICAL_DEFUSE_MS = 7000;
 export const TACTICAL_REINFORCE_MS = 4500;
 export const TACTICAL_REINFORCEMENT_POOL = 10;
 export const TACTICAL_BARRICADE_MS = 1000;
-export const TACTICAL_REVIVE_MS = 2000;
-export const TACTICAL_DBNO_BLEED_MS = 22000;
+export const TACTICAL_REVIVE_MS = 4000;
+export const TACTICAL_SELF_REVIVE_MS = 5000;
+export const TACTICAL_DBNO_BLEED_MS = 30000;
 export const TACTICAL_PING_MS = 6000;
 export const MELEE_COOLDOWN_MS = 650;
 export const MELEE_RANGE = 2.35;
@@ -212,6 +226,7 @@ interface InternalPlayer extends PlayerState {
   airborneSince: number;
   jumpOriginY: number;
   weaponEnergy: Record<WeaponId, number>;
+  reloadTargetAmmo: number;
   disconnected: boolean;
   secondaryGadget: SecondaryGadgetId;
   selectedWeapon?: WeaponId;
@@ -220,16 +235,32 @@ interface InternalPlayer extends PlayerState {
   outsideSince: number;
   lastRunoutBroadcastAt: number;
   outsideDetected: boolean;
+  attachments: WeaponAttachments;
+  reverseFriendlyFire: boolean;
+  friendlyDamageDealt: number;
+  rappelInverted: boolean;
+  sprinting: boolean;
+  sprintEndedAt: number;
+  stanching: boolean;
   bot?: BotBrain;
   spawnIndex: number;
   pendingOperatorId?: OperatorId;
 }
 
-function makeFullWeaponEnergy(): Record<WeaponId, number> {
+function makeFullWeaponEnergy(tactical = false): Record<WeaponId, number> {
+  if (tactical) {
+    return {
+      pulse: getTacticalMaxAmmo('pulse', true),
+      scatter: getTacticalMaxAmmo('scatter', true),
+      rail: getTacticalMaxAmmo('rail', true),
+      sidearm: getTacticalMaxAmmo('sidearm', true),
+    };
+  }
   return {
     pulse: WEAPONS.pulse.maxEnergy,
     scatter: WEAPONS.scatter.maxEnergy,
     rail: WEAPONS.rail.maxEnergy,
+    sidearm: WEAPONS.sidearm.maxEnergy,
   };
 }
 
@@ -238,7 +269,7 @@ interface InternalGadget extends DeployedGadgetState {
 }
 
 interface ActiveChannel {
-  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive';
+  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive' | 'self_revive';
   playerId: string;
   siteId: string;
   targetId?: string;
@@ -893,7 +924,8 @@ export class ArenaSimulation {
       lastCamScanAt: 0,
       airborneSince: 0,
       jumpOriginY: 0,
-      weaponEnergy: makeFullWeaponEnergy(),
+      weaponEnergy: makeFullWeaponEnergy(this.mode === 'tactical'),
+      reloadTargetAmmo: 0,
       disconnected: false,
       secondaryGadget: team === this.attackingTeam ? 'breach_charge' : 'impact_charge',
       plants: 0,
@@ -901,6 +933,13 @@ export class ArenaSimulation {
       outsideSince: 0,
       lastRunoutBroadcastAt: 0,
       outsideDetected: false,
+      attachments: { ...DEFAULT_ATTACHMENTS },
+      reverseFriendlyFire: false,
+      friendlyDamageDealt: 0,
+      rappelInverted: false,
+      sprinting: false,
+      sprintEndedAt: 0,
+      stanching: false,
       spawnIndex: 0,
     };
     this.respawnPlayer(player, 0, now);
@@ -999,12 +1038,18 @@ export class ArenaSimulation {
       if (!canEdit) return;
       if (msg.weapon && WEAPONS[msg.weapon]) {
         const allowed = getOperatorPrimaryOptions(player.operatorId);
-        if (allowed.includes(msg.weapon) || this.mode === 'classic') {
+        if (allowed.includes(msg.weapon) || msg.weapon === 'sidearm' || this.mode === 'classic') {
           player.selectedWeapon = msg.weapon;
           player.weapon = msg.weapon;
-          player.energy = WEAPONS[msg.weapon].maxEnergy;
+          player.energy = this.getMaxAmmoForWeapon(msg.weapon, true);
           player.weaponEnergy[msg.weapon] = player.energy;
         }
+      }
+      if (msg.attachments) {
+        player.attachments = sanitizeAttachments({
+          ...player.attachments,
+          ...msg.attachments,
+        });
       }
       if (msg.secondaryGadget) {
         const allowedSec = getSecondaryGadgetOptions(player.team === this.attackingTeam);
@@ -1074,6 +1119,12 @@ export class ArenaSimulation {
       return;
     }
 
+    if (msg.type === 'rappel_action') {
+      if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
+      this.handleRappelAction(player, msg.action, msg.targetAnchorId, msg.windowId, now);
+      return;
+    }
+
     if (msg.type === 'state') {
       if (this.lobbyStage !== 'live' || this.phase !== 'active' || player.eliminated || player.deadUntil > now) {
         return;
@@ -1123,18 +1174,34 @@ export class ArenaSimulation {
       if (anchor) {
         player.rappelling = true;
         player.rappelAnchorId = anchor.id;
-        const maxVertStep = RAPPEL_CLIMB_SPEED * 1.5 * dt + 0.35;
+        player.rappelInverted = Boolean(msg.rappelInverted);
+        const maxVertStep = RAPPEL_CLIMB_SPEED * 1.55 * dt + 0.35;
         const clampedDeltaY = Math.max(-maxVertStep, Math.min(maxVertStep, msg.y - player.y));
         const clampedY = Math.max(anchor.bottomY, Math.min(anchor.topY + 0.25, player.y + clampedDeltaY));
         const frac = Math.max(0, Math.min(1, (clampedY - anchor.bottomY) / Math.max(0.1, anchor.topY - anchor.bottomY)));
-        player.x = anchor.x + (anchor.topX - anchor.x) * Math.max(0, (frac - 0.85) / 0.15);
-        player.z = anchor.z + (anchor.topZ - anchor.z) * Math.max(0, (frac - 0.85) / 0.15);
+        // Allow horizontal wall-sprint along the exterior wall face within +-4.2m of anchor center
+        const wallSprintRange = 4.2;
+        const wallAlongZ = Math.abs(anchor.topX - anchor.x) > Math.abs(anchor.topZ - anchor.z);
+        const baseX = anchor.x + (anchor.topX - anchor.x) * Math.max(0, (frac - 0.85) / 0.15);
+        const baseZ = anchor.z + (anchor.topZ - anchor.z) * Math.max(0, (frac - 0.85) / 0.15);
+        if (wallAlongZ) {
+          const maxHoriz = 4.8 * dt + 0.35;
+          const dz = Math.max(-maxHoriz, Math.min(maxHoriz, msg.z - player.z));
+          player.x = baseX;
+          player.z = Math.max(baseZ - wallSprintRange, Math.min(baseZ + wallSprintRange, player.z + dz));
+        } else {
+          const maxHoriz = 4.8 * dt + 0.35;
+          const dx = Math.max(-maxHoriz, Math.min(maxHoriz, msg.x - player.x));
+          player.x = Math.max(baseX - wallSprintRange, Math.min(baseX + wallSprintRange, player.x + dx));
+          player.z = baseZ;
+        }
         player.y = clampedY;
         player.airborneSince = 0;
         player.jumpOriginY = clampedY;
       } else {
         player.rappelling = false;
         player.rappelAnchorId = null;
+        player.rappelInverted = false;
 
         // Enforce horizontal movement speed cap (prevents teleporting and speed hacks)
         const dxReq = msg.x - player.x;
@@ -1233,6 +1300,45 @@ export class ArenaSimulation {
       }
       player.crouching = player.downed ? false : wantCrouch;
       player.prone = player.downed ? true : wantProne;
+      const nowSprinting = Boolean(msg.sprinting) && !player.crouching && !player.prone && !player.downed;
+      if (player.sprinting && !nowSprinting) {
+        player.sprintEndedAt = now;
+      }
+      player.sprinting = nowSprinting;
+      player.stanching = player.downed && Boolean(msg.stanching);
+
+      // Louder prone-crawl & movement acoustic awareness for nearby enemy bots in Tactical Action phase
+      if (this.mode === 'tactical' && this.roundPhase === 'action' && !player.downed) {
+        const movingNow = Math.hypot(player.vx, player.vz) > 0.25;
+        if (movingNow) {
+          const op = OPERATORS[player.operatorId];
+          const noiseRadius = getMovementNoiseRadius({
+            speedRating: op?.speedRating ?? 2,
+            sprinting: player.sprinting,
+            crouching: player.crouching,
+            prone: player.prone,
+            slowWalk: Boolean(msg.slowWalk),
+            moving: true,
+          });
+          if (noiseRadius >= 8.0 && player.cloakUntil <= now) {
+            for (const listener of this.players.values()) {
+              if (!listener.isBot || !listener.bot || listener.team === player.team) continue;
+              if (listener.eliminated || listener.deadUntil > now) continue;
+              if (
+                Math.hypot(player.x - listener.x, player.z - listener.z) <= noiseRadius &&
+                Math.abs(player.y - listener.y) <= 2.6 &&
+                !listener.bot.cachedVisibleId
+              ) {
+                listener.bot.lastKnownEnemyX = player.x;
+                listener.bot.lastKnownEnemyY = player.y;
+                listener.bot.lastKnownEnemyZ = player.z;
+                listener.bot.alertUntil = Math.max(listener.bot.alertUntil, now + 1800);
+              }
+            }
+          }
+        }
+      }
+
       player.lean =
         !player.rappelling && !player.downed && Number.isFinite(msg.lean)
           ? Math.max(-1, Math.min(1, Number(msg.lean)))
@@ -1240,13 +1346,15 @@ export class ArenaSimulation {
       if (player.downed) {
         player.rappelling = false;
         player.rappelAnchorId = null;
+        player.rappelInverted = false;
       }
 
       if (msg.weapon && WEAPONS[msg.weapon] && player.weapon !== msg.weapon) {
         player.weaponEnergy[player.weapon] = player.energy;
         player.weapon = msg.weapon;
-        player.energy = Math.min(player.weaponEnergy[msg.weapon], WEAPONS[msg.weapon].maxEnergy);
+        player.energy = Math.min(player.weaponEnergy[msg.weapon], this.getMaxAmmoForWeapon(msg.weapon, true));
         player.reloadingUntil = 0;
+        player.reloadTargetAmmo = 0;
       }
 
       this.lagHistory.record(player.id, {
@@ -1265,10 +1373,7 @@ export class ArenaSimulation {
     } else if (msg.type === 'reload') {
       if (this.lobbyStage !== 'live' || player.downed) return;
       if (player.reloadingUntil <= now && !player.eliminated && player.deadUntil <= now) {
-        const spec = WEAPONS[player.weapon];
-        if (player.energy < spec.maxEnergy) {
-          player.reloadingUntil = now + spec.reloadMs;
-        }
+        this.startPlayerReload(player, now);
       }
     } else if (msg.type === 'gadget') {
       if (this.lobbyStage !== 'live' || player.downed) return;
@@ -1432,9 +1537,7 @@ export class ArenaSimulation {
       if (player.deadUntil > now) continue;
 
       if (player.reloadingUntil > 0 && now >= player.reloadingUntil) {
-        player.reloadingUntil = 0;
-        player.energy = WEAPONS[player.weapon].maxEnergy;
-        player.weaponEnergy[player.weapon] = player.energy;
+        this.completePlayerReload(player);
       }
 
       this.checkPlayerPickups(player, now);
@@ -1498,9 +1601,7 @@ export class ArenaSimulation {
       if (player.eliminated || player.deadUntil > now) continue;
 
       if (player.reloadingUntil > 0 && now >= player.reloadingUntil) {
-        player.reloadingUntil = 0;
-        player.energy = WEAPONS[player.weapon].maxEnergy;
-        player.weaponEnergy[player.weapon] = player.energy;
+        this.completePlayerReload(player);
       }
 
       if (player.shieldActiveUntil > 0 && (now >= player.shieldActiveUntil || player.shieldDurability <= 0)) {
@@ -1680,9 +1781,170 @@ export class ArenaSimulation {
     }
   }
 
+  private getMaxAmmoForWeapon(weaponId: WeaponId, hasChambered = true): number {
+    if (this.mode === 'tactical') {
+      return getTacticalMaxAmmo(weaponId, hasChambered);
+    }
+    return WEAPONS[weaponId].maxEnergy;
+  }
+
+  private startPlayerReload(player: InternalPlayer, now: number): void {
+    const spec = WEAPONS[player.weapon];
+    const maxCap = this.getMaxAmmoForWeapon(player.weapon, true);
+    if (player.energy >= maxCap) return;
+    if (this.mode === 'tactical') {
+      const hasChambered = player.energy > 0;
+      const reloadMs = computeReloadDurationMs(player.weapon, player.energy);
+      player.reloadingUntil = now + reloadMs;
+      player.reloadTargetAmmo = getTacticalMaxAmmo(player.weapon, hasChambered);
+    } else {
+      player.reloadingUntil = now + spec.reloadMs;
+      player.reloadTargetAmmo = spec.maxEnergy;
+    }
+  }
+
+  private completePlayerReload(player: InternalPlayer): void {
+    player.reloadingUntil = 0;
+    const targetAmmo =
+      player.reloadTargetAmmo > 0
+        ? player.reloadTargetAmmo
+        : this.getMaxAmmoForWeapon(player.weapon, false);
+    player.energy = targetAmmo;
+    player.weaponEnergy[player.weapon] = targetAmmo;
+    player.reloadTargetAmmo = 0;
+  }
+
+  private handleRappelAction(
+    player: InternalPlayer,
+    action: 'toggle_invert' | 'window_entry' | 'corner_wrap',
+    targetAnchorId: string | undefined,
+    windowId: string | undefined,
+    now: number
+  ): void {
+    if (!player.rappelling || !player.rappelAnchorId) return;
+    const map = this.getMap();
+    const curAnchor = map.rappels.find((r) => r.id === player.rappelAnchorId);
+    if (!curAnchor) return;
+
+    if (action === 'toggle_invert') {
+      player.rappelInverted = !player.rappelInverted;
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'rappel',
+        team: player.team,
+        playerId: player.id,
+        x: player.x,
+        y: player.y + 1.1,
+        z: player.z,
+        label: player.rappelInverted ? 'Inverted Rappel' : 'Upright Rappel',
+      });
+      return;
+    }
+
+    if (action === 'corner_wrap') {
+      // Allow wrapping onto an adjacent exterior rappel anchor within 12m horizontally
+      let nextAnchor = targetAnchorId
+        ? map.rappels.find((r) => r.id === targetAnchorId) ?? null
+        : null;
+      if (!nextAnchor || nextAnchor.id === curAnchor.id) {
+        let bestD = 12.5;
+        for (const cand of map.rappels) {
+          if (cand.id === curAnchor.id) continue;
+          const d = Math.hypot(cand.x - player.x, cand.z - player.z);
+          if (d < bestD) {
+            bestD = d;
+            nextAnchor = cand;
+          }
+        }
+      }
+      if (!nextAnchor) return;
+      const dist = Math.hypot(nextAnchor.x - player.x, nextAnchor.z - player.z);
+      if (dist > 12.5) return;
+      player.rappelAnchorId = nextAnchor.id;
+      player.x = nextAnchor.x;
+      player.z = nextAnchor.z;
+      player.y = Math.max(nextAnchor.bottomY, Math.min(nextAnchor.topY, player.y));
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'rappel',
+        team: player.team,
+        playerId: player.id,
+        x: player.x,
+        y: player.y + 1.1,
+        z: player.z,
+        label: 'Rappel Corner Wrap',
+      });
+      return;
+    }
+
+    if (action === 'window_entry') {
+      // Find nearby exterior glass/barricade window within 3.6m and swing feet-first inside
+      let targetBox = windowId
+        ? map.boxes.find((b) => b.id === windowId && (b.kind === 'glass' || b.kind === 'barricade')) ?? null
+        : null;
+      if (!targetBox) {
+        let bestD = 3.8;
+        for (const b of map.boxes) {
+          if (b.kind !== 'glass' && b.kind !== 'barricade') continue;
+          const cx = (b.minX + b.maxX) / 2;
+          const cy = (b.minY + b.maxY) / 2;
+          const cz = (b.minZ + b.maxZ) / 2;
+          const d = Math.hypot(cx - player.x, cy - (player.y + 0.9), cz - player.z);
+          if (d < bestD) {
+            bestD = d;
+            targetBox = b;
+          }
+        }
+      }
+      if (!targetBox) return;
+      const bx = (targetBox.minX + targetBox.maxX) / 2;
+      const bz = (targetBox.minZ + targetBox.maxZ) / 2;
+      const dist = Math.hypot(bx - player.x, bz - player.z);
+      if (dist > 4.2) return;
+
+      // Smash intact window/barricade on hot-entry!
+      const st = this.destructibles.get(targetBox.id);
+      if (st && !st.broken) {
+        this.damageDestructible(targetBox.id, 999, player);
+      }
+      // Swing inside toward building center (0, 0)
+      const inDx = -Math.sign(bx) || 0;
+      const inDz = -Math.sign(bz) || 0;
+      const w = targetBox.maxX - targetBox.minX;
+      const d = targetBox.maxZ - targetBox.minZ;
+      const landX = w >= d ? bx : bx + inDx * 1.45;
+      const landZ = w >= d ? bz + inDz * 1.45 : bz;
+      const landY = groundHeightAt(landX, landZ, Math.max(player.y, targetBox.minY + 0.2), map.boxes, map.ramps, this.brokenIds);
+      player.rappelling = false;
+      player.rappelAnchorId = null;
+      player.rappelInverted = false;
+      player.x = landX;
+      player.z = landZ;
+      player.y = landY;
+      player.airborneSince = 0;
+      player.jumpOriginY = landY;
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'rappel_window_entry',
+        team: player.team,
+        playerId: player.id,
+        x: landX,
+        y: landY + 1.0,
+        z: landZ,
+        label: 'Window Hot-Entry',
+      });
+      void now;
+    }
+  }
+
   private stepDownedPlayers(now: number): void {
+    const dtMs = this.lastTickAt > 0 ? Math.min(250, Math.max(0, now - this.lastTickAt)) : 50;
     for (const p of this.players.values()) {
       if (!p.downed || p.eliminated || p.deadUntil > now) continue;
+      // Holding stanch-bleed halves bleed-out rate (30s -> 60s)
+      if (p.stanching && dtMs > 0) {
+        p.downedUntil += dtMs * 0.5;
+      }
       if (now >= p.downedUntil) {
         p.downed = false;
         p.downedUntil = 0;
@@ -1891,6 +2153,8 @@ export class ArenaSimulation {
         return TACTICAL_BARRICADE_MS;
       case 'revive':
         return TACTICAL_REVIVE_MS;
+      case 'self_revive':
+        return TACTICAL_SELF_REVIVE_MS;
     }
   }
 
@@ -2122,7 +2386,8 @@ export class ArenaSimulation {
             if (ally && ally.downed && !ally.eliminated) {
               ally.downed = false;
               ally.downedUntil = 0;
-              ally.hp = Math.min(ally.maxHp, 50);
+              ally.stanching = false;
+              ally.hp = Math.min(ally.maxHp, 25);
               ally.prone = false;
               ally.crouching = true;
               actor!.score += 75;
@@ -2139,6 +2404,27 @@ export class ArenaSimulation {
             }
             if (actor!.bot) actor!.bot.channelingObjective = false;
             this.activeChannel = null;
+          } else if (ch.action === 'self_revive') {
+            if (actor && actor.downed && !actor.eliminated && actor.vestArmor) {
+              actor.downed = false;
+              actor.downedUntil = 0;
+              actor.stanching = false;
+              actor.vestArmor = false;
+              actor.hp = Math.min(actor.maxHp, 25);
+              actor.prone = false;
+              actor.crouching = true;
+              this.sink.broadcast({
+                type: 'tactical_event',
+                kind: 'self_revive',
+                team: actor.team,
+                playerId: actor.id,
+                x: actor.x,
+                y: actor.y + 1.0,
+                z: actor.z,
+                label: `${actor.name} Self-Revived`,
+              });
+            }
+            this.activeChannel = null;
           }
         }
         return;
@@ -2146,7 +2432,23 @@ export class ArenaSimulation {
     }
 
     for (const player of this.players.values()) {
-      if (player.eliminated || player.deadUntil > now || player.downed) continue;
+      if (player.eliminated || player.deadUntil > now) continue;
+      // Conditional DBNO Self-Revive for operators wearing Ballistic Vest armor!
+      if (player.downed) {
+        if (isAction && player.vestArmor && this.interactHeld.get(player.id) === true) {
+          this.activeChannel = {
+            action: 'self_revive',
+            playerId: player.id,
+            siteId: 'SELF',
+            targetId: player.id,
+            startedAt: now,
+            anchorX: player.x,
+            anchorZ: player.z,
+          };
+          break;
+        }
+        continue;
+      }
       const holding =
         (player.isBot && player.bot?.channelingObjective) ||
         this.interactHeld.get(player.id) === true;
@@ -2288,6 +2590,10 @@ export class ArenaSimulation {
       if (Math.hypot(player.x - g.x, player.z - g.z) <= g.radius + 0.5 && Math.abs(player.y - g.y) <= 1.6) {
         g.chargesLeft -= 1;
         player.vestArmor = true;
+        if (this.mode === 'tactical') {
+          player.maxHp += 20;
+          player.hp = Math.min(player.maxHp, player.hp + 20);
+        }
         player.maxShield += 35;
         player.shield = Math.min(player.maxShield, player.shield + 35);
         player.score += 20;
@@ -3444,8 +3750,9 @@ export class ArenaSimulation {
         ? player.selectedWeapon
         : spec.defaultWeapon;
     player.weapon = chosenWeapon;
-    player.energy = WEAPONS[chosenWeapon].maxEnergy;
-    player.weaponEnergy = makeFullWeaponEnergy();
+    player.energy = this.getMaxAmmoForWeapon(chosenWeapon, true);
+    player.weaponEnergy = makeFullWeaponEnergy(this.mode === 'tactical');
+    player.reloadTargetAmmo = 0;
     player.maxGadgetCharges = spec.maxCharges;
     player.gadgetCharges = spec.maxCharges;
     player.gadgetCooldownUntil = 0;
@@ -3539,7 +3846,8 @@ export class ArenaSimulation {
             lastCamScanAt: 0,
             airborneSince: 0,
             jumpOriginY: 0,
-            weaponEnergy: makeFullWeaponEnergy(),
+            weaponEnergy: makeFullWeaponEnergy(this.mode === 'tactical'),
+            reloadTargetAmmo: 0,
             disconnected: false,
             secondaryGadget: isAttacker ? 'breach_charge' : 'impact_charge',
             plants: 0,
@@ -3547,6 +3855,13 @@ export class ArenaSimulation {
             outsideSince: 0,
             lastRunoutBroadcastAt: 0,
             outsideDetected: false,
+            attachments: { ...DEFAULT_ATTACHMENTS },
+            reverseFriendlyFire: false,
+            friendlyDamageDealt: 0,
+            rappelInverted: false,
+            sprinting: false,
+            sprintEndedAt: 0,
+            stanching: false,
             spawnIndex: spawnIdx,
             bot: {
               archetype: spec.archetype,
@@ -3646,12 +3961,18 @@ export class ArenaSimulation {
     player.lean = 0;
     player.rappelling = false;
     player.rappelAnchorId = null;
+    player.rappelInverted = false;
+    player.sprinting = false;
+    player.sprintEndedAt = 0;
+    player.stanching = false;
+    player.friendlyDamageDealt = 0;
     player.maxHp = spec.maxHp;
     player.hp = spec.maxHp;
     player.maxShield = spec.baseShield;
     player.shield = spec.baseShield;
-    player.energy = WEAPONS[player.weapon].maxEnergy;
-    player.weaponEnergy = makeFullWeaponEnergy();
+    player.energy = this.getMaxAmmoForWeapon(player.weapon, true);
+    player.weaponEnergy = makeFullWeaponEnergy(this.mode === 'tactical');
+    player.reloadTargetAmmo = 0;
     player.reloadingUntil = 0;
     player.invulnUntil = this.mode === 'classic' ? now + SPAWN_INVULN_MS : 0;
     player.deadUntil = 0;
@@ -3809,14 +4130,23 @@ export class ArenaSimulation {
     if (shooter.weapon !== spec.id) {
       shooter.weaponEnergy[shooter.weapon] = shooter.energy;
       shooter.weapon = spec.id;
-      shooter.energy = Math.min(shooter.weaponEnergy[spec.id], spec.maxEnergy);
+      shooter.energy = Math.min(shooter.weaponEnergy[spec.id], this.getMaxAmmoForWeapon(spec.id, true));
     }
+
+    // Tactical Breach: enforce sprint-to-fire delay for human players
+    if (this.mode === 'tactical' && !shooter.isBot) {
+      const s2f = TACTICAL_WEAPON_PROFILES[spec.id].sprintToFireMs;
+      if (shooter.sprinting || (shooter.sprintEndedAt > 0 && now - shooter.sprintEndedAt < s2f)) {
+        return;
+      }
+    }
+
     const overcharged = shooter.overchargeUntil > now;
     const minInterval = overcharged ? spec.fireIntervalMs * 0.72 : spec.fireIntervalMs;
     if (now - shooter.lastFireAt < minInterval * 0.94) return;
 
     if (shooter.energy < spec.energyCost) {
-      shooter.reloadingUntil = now + spec.reloadMs;
+      this.startPlayerReload(shooter, now);
       return;
     }
 
@@ -3828,7 +4158,7 @@ export class ArenaSimulation {
     shooter.energy = Math.max(0, shooter.energy - spec.energyCost);
     shooter.weaponEnergy[spec.id] = shooter.energy;
     if (shooter.energy === 0) {
-      shooter.reloadingUntil = now + spec.reloadMs;
+      this.startPlayerReload(shooter, now);
     }
 
     const [ox, oy, oz] = this.resolveSafeOrigin(shooter, origin, map);
@@ -3843,14 +4173,17 @@ export class ArenaSimulation {
     const baseDz = dir[2] / len;
 
     const allowPvpDamage = this.mode === 'classic' || this.roundPhase === 'action';
+    const barrelSpec =
+      this.mode === 'tactical' ? BARREL_SPECS[shooter.attachments.barrel] : BARREL_SPECS.standard;
 
-    // Acoustic gunfire awareness: nearby enemy bots hear unsuppressed shots and turn/prepare to engage
+    // Acoustic gunfire awareness: nearby enemy bots hear shots (halved radius when suppressed!)
     if (allowPvpDamage) {
+      const alertDist = 19 * barrelSpec.soundRadiusMult;
       for (const listener of this.players.values()) {
         if (!listener.isBot || !listener.bot || listener.team === shooter.team) continue;
         if (listener.eliminated || listener.deadUntil > now) continue;
         const heardDist = Math.hypot(shooter.x - listener.x, shooter.z - listener.z);
-        if (heardDist <= 19 && Math.abs(shooter.y - listener.y) <= 4.5 && !listener.bot.cachedVisibleId) {
+        if (heardDist <= alertDist && Math.abs(shooter.y - listener.y) <= 4.5 && !listener.bot.cachedVisibleId) {
           listener.bot.lastKnownEnemyX = shooter.x + (Math.random() - 0.5) * 1.4;
           listener.bot.lastKnownEnemyY = shooter.y;
           listener.bot.lastKnownEnemyZ = shooter.z + (Math.random() - 0.5) * 1.4;
@@ -3922,10 +4255,14 @@ export class ArenaSimulation {
       }
 
       let hitHeadshot = false;
+      let hitZone: HitZone = 'body';
+      let hitZoneMult = 1.0;
 
       if (allowPvpDamage) {
+        const allowFriendlyFire = this.mode === 'tactical' && !shooter.isBot;
         for (const candidate of this.players.values()) {
-          if (candidate.id === shooter.id || candidate.team === shooter.team) continue;
+          if (candidate.id === shooter.id) continue;
+          if (candidate.team === shooter.team && !allowFriendlyFire) continue;
           if (candidate.eliminated || candidate.deadUntil > now || candidate.invulnUntil > now) continue;
 
           const hist = lagCompMs > 0 ? this.lagHistory.sampleAt(candidate.id, now - lagCompMs) : null;
@@ -3959,7 +4296,16 @@ export class ArenaSimulation {
             hitGadget = null;
             hitDestructibleBox = null;
             const hitY = oy + dy * t;
-            hitHeadshot = !candidate.downed && hitY >= cy + hitHeight * 0.76;
+            if (this.mode === 'tactical') {
+              const zoneRes = classifyHitZone(hitY, cy, hitHeight, candidate.downed);
+              hitZone = zoneRes.zone;
+              hitZoneMult = zoneRes.multiplier;
+              hitHeadshot = zoneRes.headshot;
+            } else {
+              hitZone = 'body';
+              hitZoneMult = 1.0;
+              hitHeadshot = !candidate.downed && hitY >= cy + hitHeight * 0.76;
+            }
           }
         }
       }
@@ -4043,10 +4389,61 @@ export class ArenaSimulation {
               : Math.round(spec.damage * 0.45);
         this.damageDestructible(hitDestructibleBox.id, structDmg, shooter);
       } else if (hitTarget) {
-        const effDamage = Math.max(1, Math.round(spec.damage * penetrationDamageMult));
-        // Headshots remain lethal through 1 soft layer; attenuated through 2+ layers
-        const keepOneTapHeadshot = hitHeadshot && penetratedSoftLayers <= 1;
-        this.applyWeaponHit(hitTarget, shooter, effDamage, spec.id, ox, oz, now, keepOneTapHeadshot);
+        const rangeMult = this.mode === 'tactical' ? computeRangeFalloff(spec.id, bestDist) : 1.0;
+        const barrelMult = this.mode === 'tactical' ? barrelSpec.damageMult : 1.0;
+        const effDamage = Math.max(
+          1,
+          Math.round(spec.damage * penetrationDamageMult * rangeMult * barrelMult * hitZoneMult)
+        );
+        // Friendly Fire & Reverse Friendly Fire (RFF) in Tactical Breach Action Phase
+        if (this.mode === 'tactical' && hitTarget.team === shooter.team) {
+          if (shooter.reverseFriendlyFire) {
+            // Reflect damage back onto the offender!
+            this.applyDirectDamage(shooter, shooter, effDamage, spec.id, now, {
+              hitZone,
+              friendlyFire: true,
+            });
+            this.sink.broadcast({
+              type: 'tactical_event',
+              kind: 'friendly_fire_penalty',
+              team: shooter.team,
+              playerId: shooter.id,
+              label: `RFF Reflected on ${shooter.name}`,
+            });
+          } else {
+            shooter.friendlyDamageDealt += effDamage;
+            const preElim = hitTarget.eliminated;
+            this.applyDirectDamage(hitTarget, shooter, effDamage, spec.id, now, {
+              hitZone,
+              friendlyFire: true,
+            });
+            if ((!preElim && hitTarget.eliminated) || shooter.friendlyDamageDealt >= 50) {
+              shooter.reverseFriendlyFire = true;
+              shooter.score = Math.max(0, shooter.score - 100);
+              this.sink.broadcast({
+                type: 'tactical_event',
+                kind: 'friendly_fire_penalty',
+                team: shooter.team,
+                playerId: shooter.id,
+                label: `Reverse Friendly Fire Active: ${shooter.name}`,
+              });
+            }
+          }
+        } else {
+          // Headshots remain lethal through 1 soft layer; attenuated through 2+ layers
+          const keepOneTapHeadshot = hitHeadshot && penetratedSoftLayers <= 1;
+          this.applyWeaponHit(
+            hitTarget,
+            shooter,
+            effDamage,
+            spec.id,
+            ox,
+            oz,
+            now,
+            keepOneTapHeadshot,
+            hitZone
+          );
+        }
       }
     }
   }
@@ -4256,7 +4653,8 @@ export class ArenaSimulation {
     shooterOx: number,
     shooterOz: number,
     now: number,
-    headshot = false
+    headshot = false,
+    hitZone: HitZone = 'body'
   ): void {
     let remainingDmg = rawDamage;
 
@@ -4311,7 +4709,10 @@ export class ArenaSimulation {
         ? Math.round(remainingDmg * 1.45)
         : remainingDmg;
 
-    this.applyDirectDamage(target, shooter, finalDmg, weaponId, now, { headshot: isLethalOneTap });
+    this.applyDirectDamage(target, shooter, finalDmg, weaponId, now, {
+      headshot: isLethalOneTap,
+      hitZone,
+    });
   }
 
   private applyDirectDamage(
@@ -4320,7 +4721,7 @@ export class ArenaSimulation {
     rawDamage: number,
     weaponId: WeaponId,
     now: number,
-    options?: { headshot?: boolean; instantFinish?: boolean }
+    options?: { headshot?: boolean; instantFinish?: boolean; hitZone?: HitZone; friendlyFire?: boolean }
   ): void {
     if (target.eliminated || target.deadUntil > now) return;
 
@@ -4355,13 +4756,15 @@ export class ArenaSimulation {
     if (shouldEnterDbno) {
       target.downed = true;
       target.downedUntil = now + TACTICAL_DBNO_BLEED_MS;
-      target.hp = 25;
+      target.hp = 20;
       target.shield = 0;
       target.prone = true;
       target.crouching = false;
       target.lean = 0;
       target.rappelling = false;
       target.rappelAnchorId = null;
+      target.rappelInverted = false;
+      target.stanching = false;
       if (this.activeChannel?.playerId === target.id) {
         this.activeChannel = null;
       }
@@ -4376,6 +4779,8 @@ export class ArenaSimulation {
         remainingShield: 0,
         shieldBroken: preShield > 0,
         downed: true,
+        hitZone: options?.hitZone,
+        friendlyFire: options?.friendlyFire,
       });
 
       this.sink.broadcast({
@@ -4404,6 +4809,8 @@ export class ArenaSimulation {
       remainingShield: target.shield,
       shieldBroken: preShield > 0 && target.shield === 0,
       headshot: isHeadshot,
+      hitZone: options?.hitZone,
+      friendlyFire: options?.friendlyFire,
     });
 
     if (dmgResult.lethal) {
@@ -5689,6 +6096,7 @@ export class ArenaSimulation {
         lean: Number(p.lean.toFixed(3)),
         rappelling: p.rappelling,
         rappelAnchorId: p.rappelAnchorId,
+        rappelInverted: p.rappelInverted || undefined,
         selectedSpawnId: p.selectedSpawnId,
         hp: p.hp,
         maxHp: p.maxHp,
@@ -5727,6 +6135,13 @@ export class ArenaSimulation {
         plants: p.plants,
         defuses: p.defuses,
         outsideDetected: p.outsideDetected || undefined,
+        attachments: this.mode === 'tactical' ? p.attachments : undefined,
+        reverseFriendlyFire: p.reverseFriendlyFire || undefined,
+        stanching: p.stanching || undefined,
+        chambered:
+          this.mode === 'tactical'
+            ? p.energy > TACTICAL_WEAPON_PROFILES[p.weapon].magSize
+            : undefined,
       });
     }
 

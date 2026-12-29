@@ -178,9 +178,10 @@ test('server enforces fire rate and blocks infinite-ammo weapon-swap exploit', (
   const beamsAfter = sent.filter((m) => m.type === 'beam' && m.beam.shooterId === pid).length;
   assert.equal(beamsAfter - beamsBefore, 1, 'Fire rate limit must reject rapid shot');
 
-  // Drain remaining pulse magazine completely
+  // Drain remaining pulse magazine completely (Tactical Breach starts with 30+1 chambered rounds)
   let t = actionAt + 100;
-  for (let i = 0; i < spec.maxEnergy; i++) {
+  const remainingRounds = sim.buildSnapshot(actionAt + 110).players.find((p) => p.id === pid)!.energy;
+  for (let i = 0; i < remainingRounds; i++) {
     t += spec.fireIntervalMs + 10;
     sim.handleClientMessage(
       pid,

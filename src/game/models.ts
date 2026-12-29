@@ -43,6 +43,7 @@ const WEAPON_MODEL_FILES: Record<WeaponId, string> = {
   pulse: MODEL_FILES.weapon_pulse,
   scatter: MODEL_FILES.weapon_scatter,
   rail: MODEL_FILES.weapon_rail,
+  sidearm: MODEL_FILES.weapon_pulse,
 };
 
 const GADGET_MODEL_FILES: Record<GadgetKind, string> = {
@@ -2607,37 +2608,48 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
     pulse: new THREE.Group(),
     scatter: new THREE.Group(),
     rail: new THREE.Group(),
+    sidearm: new THREE.Group(),
   };
   const glbBolts: Record<WeaponId, THREE.Group> = {
     pulse: new THREE.Group(),
     scatter: new THREE.Group(),
     rail: new THREE.Group(),
+    sidearm: new THREE.Group(),
   };
   const glbMags: Record<WeaponId, THREE.Group> = {
     pulse: new THREE.Group(),
     scatter: new THREE.Group(),
     rail: new THREE.Group(),
+    sidearm: new THREE.Group(),
   };
   const glbLoaded: Record<WeaponId, boolean> = {
     pulse: false,
     scatter: false,
     rail: false,
+    sidearm: false,
   };
   const defaultMuzzlePos: Record<WeaponId, THREE.Vector3> = {
     pulse: new THREE.Vector3(0, 0.032, -0.6),
     scatter: new THREE.Vector3(0, 0.026, -0.65),
     rail: new THREE.Vector3(0, 0.036, -0.84),
+    sidearm: new THREE.Vector3(0, 0.024, -0.38),
   };
   const glbMuzzlePos: Record<WeaponId, THREE.Vector3> = {
     pulse: defaultMuzzlePos.pulse.clone(),
     scatter: defaultMuzzlePos.scatter.clone(),
     rail: defaultMuzzlePos.rail.clone(),
+    sidearm: defaultMuzzlePos.sidearm.clone(),
   };
 
-  for (const w of ['pulse', 'scatter', 'rail'] as const) {
+  for (const w of ['pulse', 'scatter', 'rail', 'sidearm'] as const) {
     glbBodies[w].visible = false;
     glbBolts[w].visible = false;
     glbMags[w].visible = false;
+    if (w === 'sidearm') {
+      glbBodies[w].scale.set(0.68, 0.68, 0.56);
+      glbBolts[w].scale.set(0.68, 0.68, 0.56);
+      glbMags[w].scale.set(0.68, 0.68, 0.56);
+    }
     root.add(glbBodies[w]);
     boltSlide.add(glbBolts[w]);
     magazineCore.add(glbMags[w]);
@@ -2650,11 +2662,12 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
     proceduralBody.visible = !useGlb;
     proceduralBolt.visible = !useGlb;
     proceduralMag.visible = !useGlb;
-    pulseGroup.visible = activeWeapon === 'pulse';
+    pulseGroup.visible = activeWeapon === 'pulse' || activeWeapon === 'sidearm';
     scatterGroup.visible = activeWeapon === 'scatter';
     railGroup.visible = activeWeapon === 'rail';
+    root.scale.setScalar(activeWeapon === 'sidearm' && !useGlb ? 0.68 : 1.0);
 
-    for (const w of ['pulse', 'scatter', 'rail'] as const) {
+    for (const w of ['pulse', 'scatter', 'rail', 'sidearm'] as const) {
       const show = useGlb && w === activeWeapon;
       glbBodies[w].visible = show;
       glbBolts[w].visible = show;

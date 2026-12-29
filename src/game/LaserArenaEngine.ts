@@ -25,6 +25,16 @@ import {
   raycastArenaWallsWithHit,
   resolveHorizontalCollision,
 } from '../shared/arena.ts';
+import {
+  DEFAULT_ATTACHMENTS,
+  SIGHT_SPECS,
+  TACTICAL_WEAPON_PROFILES,
+  computeEffectiveAdsMs,
+  computeLeanSpamPenaltyMs,
+  getSpeedTierMoveSpeed,
+  sampleWeaponRecoil,
+  type WeaponAttachments,
+} from '../shared/gunplay.ts';
 import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import { findVisibleCameraTargets, getMapSecurityCameras } from '../shared/siegeCameras.ts';
@@ -229,6 +239,11 @@ export interface EngineHudFrame {
   lean: number;
   leanTarget: -1 | 0 | 1;
   rappelling: boolean;
+  rappelInverted: boolean;
+  reverseFriendlyFire: boolean;
+  attachments: WeaponAttachments;
+  sidearmAvailable: boolean;
+  stanching: boolean;
   shieldActive: boolean;
   shieldDurability: number;
   cloaked: boolean;
@@ -279,7 +294,16 @@ export interface EngineCallbacks {
     lean: number;
     rappelling: boolean;
     rappelAnchorId: string | null;
+    rappelInverted?: boolean;
+    sprinting?: boolean;
+    slowWalk?: boolean;
+    stanching?: boolean;
   }) => void;
+  onRappelActionCommand?: (
+    action: 'toggle_invert' | 'window_entry' | 'corner_wrap',
+    targetAnchorId?: string,
+    windowId?: string
+  ) => void;
   onReloadCommand: () => void;
   onGadgetCommand: (origin: [number, number, number], dir: [number, number, number]) => void;
   onBreachChargeCommand: (origin: [number, number, number], dir: [number, number, number]) => void;
@@ -370,6 +394,15 @@ export class LaserArenaEngine {
   private leanAmount = 0;
   private rappelling = false;
   private rappelAnchorId: string | null = null;
+  private rappelInverted = false;
+  private rappelInvertBlend = 0;
+  private leanSwitchTimes: number[] = [];
+  private burstShotCount = 0;
+  private lastBurstShotAt = 0;
+  private wasSprintingLocal = false;
+  private sprintEndedAtLocal = 0;
+  private lastProneCrawlAudioAt = 0;
+  private lastHeartbeatAt = 0;
   private smoothEyeHeight = PLAYER_EYE_HEIGHT;
   private grounded = true;
   private coyoteUntil = 0;
@@ -902,9 +935,14 @@ export class LaserArenaEngine {
       this.selectWeapon('scatter');
     } else if (e.code === 'Digit3') {
       this.selectWeapon('rail');
+    } else if (e.code === 'Digit4') {
+      if (this.latestSnapshot?.mode === 'tactical' || this.phase === 'range') {
+        this.selectWeapon('sidearm');
+      }
     } else if (e.code === 'KeyR') {
       if (this.phase === 'playing') {
-        soundEngine.playReload(this.currentWeapon);
+        const meNow = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+        soundEngine.playReload(this.currentWeapon, (meNow?.energy ?? 0) === 0);
         this.callbacks.onReloadCommand();
       } else {
         this.startRangeReload();
@@ -914,7 +952,13 @@ export class LaserArenaEngine {
     } else if (e.code === 'KeyE' && !e.repeat) {
       this.toggleLean(1);
     } else if ((e.code === 'KeyC' || e.code === 'ControlLeft') && !e.repeat) {
-      this.toggleCrouch();
+      if (this.rappelling) {
+        this.rappelInverted = !this.rappelInverted;
+        soundEngine.playRappel(true);
+        this.callbacks.onRappelActionCommand?.('toggle_invert');
+      } else {
+        this.toggleCrouch();
+      }
     } else if (e.code === 'KeyZ' && !e.repeat) {
       this.toggleProne();
     } else if (e.code === 'KeyX' && !e.repeat) {
@@ -1195,6 +1239,11 @@ export class LaserArenaEngine {
     const prev = this.targetLean;
     this.targetLean = this.targetLean === dir ? 0 : dir;
     if (this.targetLean !== prev) {
+      const now = performance.now();
+      if (prev !== 0 && this.targetLean !== 0 && prev !== this.targetLean) {
+        this.leanSwitchTimes.push(now);
+        if (this.leanSwitchTimes.length > 8) this.leanSwitchTimes.shift();
+      }
       soundEngine.playLean();
     }
     this.pushHudFrame();
@@ -2369,19 +2418,20 @@ export class LaserArenaEngine {
   }
 
   private applyCameraRecoilKick(): void {
+    const now = performance.now();
+    if (now - this.lastBurstShotAt > 340) {
+      this.burstShotCount = 0;
+    }
+    this.lastBurstShotAt = now;
+    const me = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+    const att = me?.attachments ?? DEFAULT_ATTACHMENTS;
     const stanceScale = this.prone ? 0.62 : this.crouching ? 0.78 : 1.0;
     const adsScale = 1 - this.adsBlend * 0.22;
-    const pitchKick =
-      (this.currentWeapon === 'scatter' ? 0.034 : this.currentWeapon === 'rail' ? 0.026 : 0.013) *
-      stanceScale *
-      adsScale;
-    const yawKick =
-      (Math.random() - 0.5) *
-      (this.currentWeapon === 'scatter' ? 0.016 : this.currentWeapon === 'rail' ? 0.008 : 0.007) *
-      stanceScale *
-      adsScale;
-    this.recoilPitchOffset = Math.min(0.11, this.recoilPitchOffset + pitchKick);
-    this.recoilYawOffset = Math.max(-0.045, Math.min(0.045, this.recoilYawOffset + yawKick));
+    const sample = sampleWeaponRecoil(this.currentWeapon, this.burstShotCount++, att);
+    const pitchKick = sample.pitchRad * stanceScale * adsScale;
+    const yawKick = sample.yawRad * stanceScale * adsScale;
+    this.recoilPitchOffset = Math.min(0.12, this.recoilPitchOffset + pitchKick);
+    this.recoilYawOffset = Math.max(-0.05, Math.min(0.05, this.recoilYawOffset + yawKick));
   }
 
   private tryFireWeapon(): void {
@@ -2416,6 +2466,12 @@ export class LaserArenaEngine {
     const overcharged = me ? me.overchargeUntil > nowMs : false;
     const interval = overcharged ? spec.fireIntervalMs * 0.72 : spec.fireIntervalMs;
     const perfNow = performance.now();
+    if (this.latestSnapshot?.mode === 'tactical') {
+      const s2f = TACTICAL_WEAPON_PROFILES[this.currentWeapon].sprintToFireMs;
+      if (this.wasSprintingLocal || (this.sprintEndedAtLocal > 0 && perfNow - this.sprintEndedAtLocal < s2f)) {
+        return;
+      }
+    }
     if (perfNow - this.localLastFireAt < interval) return;
     if (me && me.energy < spec.energyCost) {
       this.callbacks.onReloadCommand();
@@ -3340,8 +3396,14 @@ export class LaserArenaEngine {
         const isReloadingNow = isRange
           ? now < this.rangeReloadUntil
           : Boolean(me && me.reloadingUntil > nowEpoch);
-        const wantAds = !isDowned && !this.rappelling && !isReloadingNow && this.adsHeld;
-        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, wantAds ? 1 : 0, 20, dt);
+        const wantAds = !isDowned && !isReloadingNow && this.adsHeld;
+        const meAttachments = me?.attachments ?? DEFAULT_ATTACHMENTS;
+        const adsMs =
+          this.latestSnapshot?.mode === 'tactical'
+            ? computeEffectiveAdsMs(this.currentWeapon, meAttachments)
+            : 180;
+        const adsRate = Math.max(8, 3600 / Math.max(120, adsMs));
+        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, wantAds ? 1 : 0, adsRate, dt);
         if (this.adsBlend < 0.002 && !wantAds) this.adsBlend = 0;
 
         const slowWalking = this.keys.has('AltLeft') || this.keys.has('AltRight');
@@ -3355,6 +3417,11 @@ export class LaserArenaEngine {
           !slowed &&
           (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
 
+        if (this.wasSprintingLocal && !sprinting) {
+          this.sprintEndedAtLocal = now;
+        }
+        this.wasSprintingLocal = sprinting;
+
         if ((sprinting && moveFwd > 0.25) || this.rappelling || isDowned) {
           this.targetLean = 0;
         }
@@ -3365,7 +3432,7 @@ export class LaserArenaEngine {
             : null;
 
         if (activeAnchor) {
-          // Exterior Rappel Ascend / Descend on Facade Cable
+          // Full Exterior Rappel: Up/Down, Inverted, Horizontal Wall-Sprint, 90° Corner-Wrap & Window Hot-Entry
           this.traversalCandidate = null;
           this.crouching = false;
           this.prone = false;
@@ -3373,8 +3440,53 @@ export class LaserArenaEngine {
           this.grounded = false;
           this.vx = 0;
           this.vz = 0;
-          const climbDir = moveFwd;
+          const climbDir = this.rappelInverted ? -moveFwd : moveFwd;
+          const wallSprintHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
+          const wallSpeed = wallSprintHeld ? 4.4 : 2.6;
           this.py += climbDir * RAPPEL_CLIMB_SPEED * dt;
+
+          const wallAlongZ = Math.abs(activeAnchor.topX - activeAnchor.x) > Math.abs(activeAnchor.topZ - activeAnchor.z);
+          if (Math.abs(moveRight) > 0.1) {
+            const strafeSign = this.rappelInverted ? -moveRight : moveRight;
+            if (wallAlongZ) {
+              this.pz += strafeSign * wallSpeed * dt;
+              const offset = this.pz - activeAnchor.z;
+              if (Math.abs(offset) > 3.9) {
+                const corner = mapDef.rappels.find(
+                  (r) => r.id !== activeAnchor.id && Math.hypot(r.x - this.px, r.z - this.pz) < 12.0
+                );
+                if (corner) {
+                  this.rappelAnchorId = corner.id;
+                  this.px = corner.x;
+                  this.pz = corner.z;
+                  soundEngine.playRappel(true);
+                  this.callbacks.onRappelActionCommand?.('corner_wrap', corner.id);
+                } else {
+                  this.pz = activeAnchor.z + Math.sign(offset) * 3.9;
+                }
+              }
+            } else {
+              this.px += strafeSign * wallSpeed * dt;
+              const offset = this.px - activeAnchor.x;
+              if (Math.abs(offset) > 3.9) {
+                const corner = mapDef.rappels.find(
+                  (r) => r.id !== activeAnchor.id && Math.hypot(r.x - this.px, r.z - this.pz) < 12.0
+                );
+                if (corner) {
+                  this.rappelAnchorId = corner.id;
+                  this.px = corner.x;
+                  this.pz = corner.z;
+                  soundEngine.playRappel(true);
+                  this.callbacks.onRappelActionCommand?.('corner_wrap', corner.id);
+                } else {
+                  this.px = activeAnchor.x + Math.sign(offset) * 3.9;
+                }
+              }
+            }
+          } else {
+            this.px = activeAnchor.x;
+            this.pz = activeAnchor.z;
+          }
 
           if (this.py >= activeAnchor.topY - 0.06 && (climbDir > 0.3 || now < this.jumpBufferUntil)) {
             this.px = activeAnchor.topX;
@@ -3382,6 +3494,7 @@ export class LaserArenaEngine {
             this.pz = activeAnchor.topZ;
             this.rappelling = false;
             this.rappelAnchorId = null;
+            this.rappelInverted = false;
             this.vy = 0;
             this.grounded = true;
             this.jumpBufferUntil = 0;
@@ -3390,23 +3503,41 @@ export class LaserArenaEngine {
             this.py = activeAnchor.bottomY;
             this.rappelling = false;
             this.rappelAnchorId = null;
+            this.rappelInverted = false;
             this.grounded = true;
             soundEngine.playRappel(false);
           } else if (now < this.jumpBufferUntil) {
-            this.rappelling = false;
-            this.rappelAnchorId = null;
-            this.vy = TACTICAL_JUMP_VELOCITY * 0.82;
-            this.jumpBufferUntil = 0;
-            soundEngine.playRappel(false);
+            const nearWin = mapDef.boxes.find((b) => {
+              if (b.kind !== 'glass' && b.kind !== 'barricade') return false;
+              const wx = (b.minX + b.maxX) / 2;
+              const wy = (b.minY + b.maxY) / 2;
+              const wz = (b.minZ + b.maxZ) / 2;
+              return Math.hypot(wx - this.px, wy - (this.py + 0.9), wz - this.pz) < 3.6;
+            });
+            if (nearWin) {
+              this.rappelling = false;
+              this.rappelAnchorId = null;
+              this.rappelInverted = false;
+              this.jumpBufferUntil = 0;
+              this.landingDip = 0.14;
+              soundEngine.playWallChunkBreak('barricade');
+              this.callbacks.onRappelActionCommand?.('window_entry', undefined, nearWin.id);
+            } else {
+              this.rappelling = false;
+              this.rappelAnchorId = null;
+              this.rappelInverted = false;
+              this.vy = TACTICAL_JUMP_VELOCITY * 0.82;
+              this.jumpBufferUntil = 0;
+              soundEngine.playRappel(false);
+            }
           } else {
             this.py = Math.max(activeAnchor.bottomY, Math.min(activeAnchor.topY, this.py));
-            this.px = activeAnchor.x;
-            this.pz = activeAnchor.z;
-            this.localWalkDist += Math.abs(climbDir) * RAPPEL_CLIMB_SPEED * dt;
+            this.localWalkDist += (Math.abs(climbDir) * RAPPEL_CLIMB_SPEED + Math.abs(moveRight) * wallSpeed) * dt;
           }
         } else {
           this.rappelling = false;
           this.rappelAnchorId = null;
+          this.rappelInverted = false;
 
           // Live context-sensitive Siege Vault / Window Vault / Ledge Mantle check
           this.traversalCandidate =
@@ -3424,7 +3555,11 @@ export class LaserArenaEngine {
               : null;
 
           const activeOpId = isRange ? this.rangeOperatorId : me?.operatorId ?? this.lastOperatorId;
-          const opSpeedMult = OPERATORS[activeOpId]?.speedMultiplier ?? 1;
+          const opDef = OPERATORS[activeOpId];
+          const opSpeedMult =
+            this.latestSnapshot?.mode === 'tactical' && opDef
+              ? (sprinting ? getSpeedTierMoveSpeed(opDef.speedRating).sprint / (BASE_MOVE_SPEED * SPRINT_MULTIPLIER) : getSpeedTierMoveSpeed(opDef.speedRating).walk / BASE_MOVE_SPEED)
+              : opDef?.speedMultiplier ?? 1;
           const stanceMult = this.prone
             ? PRONE_SPEED_MULTIPLIER
             : this.crouching
@@ -3598,15 +3733,33 @@ export class LaserArenaEngine {
           this.tryFireWeapon();
         }
 
-        // R6 Siege dynamic FOV: smooth ADS optic zoom (52° Holo / 58° Reflex / 42° ACOG) + sprint widen
+        // Dynamic Tactical FOV: attachment sight zoom multiplier + sprint widen
         const baseFov = sprinting && moveFwd > 0.25 ? 79 : 74;
-        const adsTargetFov =
-          this.currentWeapon === 'rail' ? 42 : this.currentWeapon === 'scatter' ? 58 : 52;
+        const sightFovMult =
+          this.latestSnapshot?.mode === 'tactical'
+            ? SIGHT_SPECS[meAttachments.sight].fovMult
+            : this.currentWeapon === 'rail'
+              ? 0.56
+              : this.currentWeapon === 'scatter'
+                ? 0.78
+                : 0.7;
+        const adsTargetFov = Math.max(34, baseFov * sightFovMult);
         const targetFov =
           baseFov + (adsTargetFov - baseFov) * this.adsBlend + this.hitFovKick;
         if (Math.abs(this.camera.fov - targetFov) > 0.08) {
           this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
           this.camera.updateProjectionMatrix();
+        }
+
+        // Louder prone-crawl scrape cue when moving while prone
+        if (this.prone && !isDowned && Math.hypot(this.vx, this.vz) > 0.25 && now - this.lastProneCrawlAudioAt > 480) {
+          this.lastProneCrawlAudioAt = now;
+          soundEngine.playProneCrawl();
+        }
+        // DBNO 1 Hz heartbeat pulse while downed
+        if (isDowned && now - this.lastHeartbeatAt > 1000) {
+          this.lastHeartbeatAt = now;
+          soundEngine.playHeartbeat();
         }
       }
 
@@ -3627,6 +3780,10 @@ export class LaserArenaEngine {
           lean: Number(this.leanAmount.toFixed(3)),
           rappelling: this.rappelling,
           rappelAnchorId: this.rappelAnchorId,
+          rappelInverted: this.rappelInverted,
+          sprinting: this.wasSprintingLocal,
+          slowWalk: this.keys.has('AltLeft') || this.keys.has('AltRight'),
+          stanching: isDowned && this.interactDown,
         });
       }
     }
@@ -3638,10 +3795,18 @@ export class LaserArenaEngine {
     this.recoilPitchOffset = THREE.MathUtils.damp(this.recoilPitchOffset, 0, 10.5, stepDt);
     this.recoilYawOffset = THREE.MathUtils.damp(this.recoilYawOffset, 0, 11.5, stepDt);
     const activeTargetLean = isDead || isDowned || isRoundEnd || this.rappelling || this.activeTraversal ? 0 : this.targetLean;
-    this.leanAmount = THREE.MathUtils.damp(this.leanAmount, activeTargetLean, 16, stepDt);
+    const leanSpamPenaltyMs = computeLeanSpamPenaltyMs(this.leanSwitchTimes, now);
+    const leanDampRate = Math.max(5.5, 16 / (1 + leanSpamPenaltyMs / 160));
+    this.leanAmount = THREE.MathUtils.damp(this.leanAmount, activeTargetLean, leanDampRate, stepDt);
     if (Math.abs(this.leanAmount) < 0.001 && activeTargetLean === 0) {
       this.leanAmount = 0;
     }
+    this.rappelInvertBlend = THREE.MathUtils.damp(
+      this.rappelInvertBlend,
+      this.rappelling && this.rappelInverted ? 1 : 0,
+      9,
+      stepDt
+    );
 
     const targetEyeH = getEyeHeightForStance(this.crouching, this.prone);
     this.smoothEyeHeight = THREE.MathUtils.damp(
@@ -3706,7 +3871,12 @@ export class LaserArenaEngine {
       _euler.set(
         this.pitch + this.recoilPitchOffset + shake.pitchOffset - this.landingDip * 0.18 + this.traversalCamPitch,
         this.yaw + this.recoilYawOffset + shake.yawOffset,
-        (isDead ? 0.35 : this.strafeRoll + this.leanAmount * -LEAN_MAX_ROLL_RAD + this.traversalCamRoll) + shake.rollOffset,
+        (isDead
+          ? 0.35
+          : this.strafeRoll +
+            this.leanAmount * -LEAN_MAX_ROLL_RAD +
+            this.traversalCamRoll +
+            this.rappelInvertBlend * Math.PI) + shake.rollOffset,
         'YXZ'
       );
       this.camera.quaternion.setFromEuler(_euler);
@@ -3830,7 +4000,9 @@ export class LaserArenaEngine {
     const mapDef = getMapDefinition(this.currentMapId);
 
     if (this.rappelling) {
-      return 'RAPPELLING · W/S Climb · Space Vault · [F] Detach';
+      return this.rappelInverted
+        ? 'INVERTED RAPPEL · W/S Climb · Shift Wall-Sprint · [C] Upright · Space Window Entry · [F] Detach'
+        : 'RAPPELLING · W/S Climb · Shift Wall-Sprint · [C] Invert · Space Window Entry · [F] Detach';
     }
 
     // Priority 1: Revive nearby downed teammate
@@ -4030,6 +4202,11 @@ export class LaserArenaEngine {
       lean: Number(this.leanAmount.toFixed(3)),
       leanTarget: this.targetLean,
       rappelling: this.rappelling,
+      rappelInverted: this.rappelInverted,
+      reverseFriendlyFire: Boolean(!isRange && me?.reverseFriendlyFire),
+      attachments: me?.attachments ?? DEFAULT_ATTACHMENTS,
+      sidearmAvailable: this.latestSnapshot?.mode === 'tactical' || isRange,
+      stanching: Boolean(!isRange && me?.downed && this.interactDown),
       shieldActive: Boolean(!isRange && me && me.shieldActiveUntil > nowEpoch && me.shieldDurability > 0),
       shieldDurability: me?.shieldDurability ?? 0,
       cloaked: Boolean(!isRange && me && me.cloakUntil > nowEpoch),

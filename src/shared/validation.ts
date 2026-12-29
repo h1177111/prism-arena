@@ -1,3 +1,9 @@
+import {
+  BARREL_SPECS,
+  GRIP_SPECS,
+  SIGHT_SPECS,
+  type WeaponAttachments,
+} from './gunplay.ts';
 import { isValidMapId } from './maps.ts';
 import { isValidOperatorId } from './operators.ts';
 import {
@@ -152,10 +158,48 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
       ) {
         return null;
       }
+      let attachments: Partial<WeaponAttachments> | undefined;
+      if (msg.attachments !== undefined) {
+        if (!msg.attachments || typeof msg.attachments !== 'object' || Array.isArray(msg.attachments)) {
+          return null;
+        }
+        const a = msg.attachments as Record<string, unknown>;
+        attachments = {};
+        if (a.sight !== undefined) {
+          if (typeof a.sight !== 'string' || !(a.sight in SIGHT_SPECS)) return null;
+          attachments.sight = a.sight as WeaponAttachments['sight'];
+        }
+        if (a.barrel !== undefined) {
+          if (typeof a.barrel !== 'string' || !(a.barrel in BARREL_SPECS)) return null;
+          attachments.barrel = a.barrel as WeaponAttachments['barrel'];
+        }
+        if (a.grip !== undefined) {
+          if (typeof a.grip !== 'string' || !(a.grip in GRIP_SPECS)) return null;
+          attachments.grip = a.grip as WeaponAttachments['grip'];
+        }
+      }
       return {
         type: 'select_loadout',
         weapon: msg.weapon,
         secondaryGadget: msg.secondaryGadget as SecondaryGadgetId | undefined,
+        attachments,
+      };
+    }
+
+    case 'rappel_action': {
+      if (
+        msg.action !== 'toggle_invert' &&
+        msg.action !== 'window_entry' &&
+        msg.action !== 'corner_wrap'
+      ) {
+        return null;
+      }
+      return {
+        type: 'rappel_action',
+        action: msg.action,
+        targetAnchorId:
+          typeof msg.targetAnchorId === 'string' ? msg.targetAnchorId.slice(0, 48) : undefined,
+        windowId: typeof msg.windowId === 'string' ? msg.windowId.slice(0, 48) : undefined,
       };
     }
 
@@ -208,6 +252,10 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
       ) {
         return null;
       }
+      if (msg.rappelInverted !== undefined && typeof msg.rappelInverted !== 'boolean') return null;
+      if (msg.sprinting !== undefined && typeof msg.sprinting !== 'boolean') return null;
+      if (msg.slowWalk !== undefined && typeof msg.slowWalk !== 'boolean') return null;
+      if (msg.stanching !== undefined && typeof msg.stanching !== 'boolean') return null;
       return {
         type: 'state',
         x: msg.x,
@@ -223,6 +271,10 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
         lean: msg.lean,
         rappelling: msg.rappelling,
         rappelAnchorId: typeof msg.rappelAnchorId === 'string' ? msg.rappelAnchorId.slice(0, 48) : null,
+        rappelInverted: msg.rappelInverted,
+        sprinting: msg.sprinting,
+        slowWalk: msg.slowWalk,
+        stanching: msg.stanching,
       };
     }
 

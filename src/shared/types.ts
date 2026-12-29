@@ -1,7 +1,10 @@
 import type { OperatorId } from './operators.ts';
+import type { BarrelId, GripId, HitZone, SightId, WeaponAttachments } from './gunplay.ts';
+
+export type { BarrelId, GripId, HitZone, SightId, WeaponAttachments } from './gunplay.ts';
 
 export type TeamId = 'cobalt' | 'crimson';
-export type WeaponId = 'pulse' | 'scatter' | 'rail';
+export type WeaponId = 'pulse' | 'scatter' | 'rail' | 'sidearm';
 export type BotArchetype = 'striker' | 'marksman' | 'bastion';
 export type GamePhase = 'title' | 'operators' | 'range' | 'lobby' | 'playing' | 'paused' | 'gameover';
 export type PickupKind = 'shield' | 'overcharge';
@@ -68,7 +71,10 @@ export type TacticalEventKind =
   | 'hatch_break'
   | 'hatch_reinforce'
   | 'light_break'
-  | 'impact_breach';
+  | 'impact_breach'
+  | 'friendly_fire_penalty'
+  | 'rappel_window_entry'
+  | 'self_revive';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -128,6 +134,20 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     energyCost: 1,
     reloadMs: 1500,
   },
+  sidearm: {
+    id: 'sidearm',
+    name: 'Flux-9 Sidearm',
+    role: 'Tactical Sidearm',
+    keyHint: '4',
+    fireIntervalMs: 175,
+    damage: 24,
+    pellets: 1,
+    spreadRad: 0.014,
+    range: 46,
+    maxEnergy: 15,
+    energyCost: 1,
+    reloadMs: 1700,
+  },
 };
 
 export interface PlayerState {
@@ -149,6 +169,7 @@ export interface PlayerState {
   lean: number;
   rappelling: boolean;
   rappelAnchorId: string | null;
+  rappelInverted?: boolean;
   selectedSpawnId: string | null;
   hp: number;
   maxHp: number;
@@ -188,6 +209,10 @@ export interface PlayerState {
   plants?: number;
   defuses?: number;
   outsideDetected?: boolean;
+  attachments?: WeaponAttachments;
+  reverseFriendlyFire?: boolean;
+  stanching?: boolean;
+  chambered?: boolean;
 }
 
 export interface PickupState {
@@ -262,7 +287,7 @@ export interface TacticalPingSnapshot {
 }
 
 export interface TacticalChannelSnapshot {
-  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive';
+  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive' | 'self_revive';
   playerId: string;
   siteId: string;
   progress: number;
@@ -458,6 +483,13 @@ export type ClientMessage =
       type: 'select_loadout';
       weapon?: WeaponId;
       secondaryGadget?: SecondaryGadgetId;
+      attachments?: Partial<WeaponAttachments>;
+    }
+  | {
+      type: 'rappel_action';
+      action: 'toggle_invert' | 'window_entry' | 'corner_wrap';
+      targetAnchorId?: string;
+      windowId?: string;
     }
   | {
       type: 'drop_defuser';
@@ -492,6 +524,10 @@ export type ClientMessage =
       lean?: number;
       rappelling?: boolean;
       rappelAnchorId?: string | null;
+      rappelInverted?: boolean;
+      sprinting?: boolean;
+      slowWalk?: boolean;
+      stanching?: boolean;
     }
   | {
       type: 'shoot';
@@ -596,6 +632,8 @@ export type ServerMessage =
       shieldBroken?: boolean;
       headshot?: boolean;
       downed?: boolean;
+      hitZone?: HitZone;
+      friendlyFire?: boolean;
     }
   | {
       type: 'elimination';
