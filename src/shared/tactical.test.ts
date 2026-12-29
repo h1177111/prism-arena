@@ -5,6 +5,9 @@ import {
   PREP_BARRIER_ABS_X,
   clampToPrepStagingZone,
   findObjectiveSiteAt,
+  findOpenSteeringDirection,
+  getMapNavStep,
+  groundHeightAt,
   hasLineOfSight,
   rayIntersectsPlayerHitbox,
 } from './arena.ts';
@@ -31,6 +34,46 @@ function createSim() {
     'tactical'
   );
   return { sim, sent };
+}
+
+function walkWaypoints(
+  sim: ArenaSimulation,
+  playerId: string,
+  waypoints: Array<[number, number]>,
+  startNow: number
+): number {
+  const map = sim.getMap();
+  let t = startNow;
+  for (const [tx, tz] of waypoints) {
+    for (let i = 0; i < 120; i++) {
+      const p = sim.buildSnapshot(t).players.find((pl) => pl.id === playerId);
+      if (!p) break;
+      const dx = tx - p.x;
+      const dz = tz - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.35) break;
+      const step = Math.min(d, 0.9);
+      const nx = p.x + (dx / d) * step;
+      const nz = p.z + (dz / d) * step;
+      t += 160;
+      sim.handleClientMessage(
+        playerId,
+        {
+          type: 'state',
+          x: nx,
+          y: groundHeightAt(nx, nz, p.y, map.boxes, map.ramps),
+          z: nz,
+          yaw: Math.atan2(-dx, -dz),
+          pitch: 0,
+          vx: 0,
+          vz: 0,
+          weapon: p.weapon,
+        },
+        t
+      );
+    }
+  }
+  return t;
 }
 
 test('Original copyright-safe operator roster contains 14 distinct tactical operators', () => {
@@ -117,35 +160,30 @@ test('Tactical Breach transitions Prep -> Action -> Plant -> Detonate -> Side Sw
   snap = sim.buildSnapshot(actionAt);
   assert.equal(snap.tactical?.roundPhase, 'action');
 
-  // Move attacker onto Annex Site A (0, 0, -10) and hold interact to plant
-  sim.handleClientMessage(
+  // Walk attacker legally through North Door onto Annex Site A (0, 0, -14) and hold interact to plant
+  const onSiteAt = walkWaypoints(
+    sim,
     pId,
-    {
-      type: 'state',
-      x: 0,
-      y: 0,
-      z: -10,
-      yaw: 0,
-      pitch: 0,
-      vx: 0,
-      vz: 0,
-      weapon: 'pulse',
-    },
+    [
+      [-34, -24],
+      [0, -24],
+      [0, -14],
+    ],
     actionAt + 50
   );
-  sim.handleClientMessage(pId, { type: 'interact', active: true }, actionAt + 60);
-  sim.step(actionAt + 100);
-  snap = sim.buildSnapshot(actionAt + 100);
+  sim.handleClientMessage(pId, { type: 'interact', active: true }, onSiteAt + 20);
+  sim.step(onSiteAt + 50);
+  snap = sim.buildSnapshot(onSiteAt + 50);
   assert.equal(snap.tactical?.channelState?.action, 'plant');
 
-  // Finish 4.0s plant
-  const plantedAt = actionAt + 100 + TACTICAL_PLANT_MS + 50;
+  // Finish plant
+  const plantedAt = onSiteAt + 50 + TACTICAL_PLANT_MS + 50;
   sim.step(plantedAt);
   snap = sim.buildSnapshot(plantedAt);
   assert.equal(snap.tactical?.plantedSiteId, 'site-a');
   assert.ok(sent.some((m) => m.type === 'tactical_event' && m.kind === 'planted'));
 
-  // Let 30s detonation timer expire -> Attackers (cobalt) win Round 1
+  // Let detonation timer expire -> Attackers (cobalt) win Round 1
   const detonatedAt = plantedAt + TACTICAL_DETONATE_MS + 100;
   sim.step(detonatedAt);
   snap = sim.buildSnapshot(detonatedAt);
@@ -172,27 +210,28 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   const actionAt = baseNow + TACTICAL_PREP_MS + 100;
   sim.step(actionAt);
 
-  // Attacker plants on Annex Site A (1.2, 0, -10)
-  sim.handleClientMessage(
+  // Attacker walks legally through North Door onto Annex Site A (0, 0, -14) and plants
+  const onSiteAt = walkWaypoints(
+    sim,
     atkId,
-    { type: 'state', x: 1.2, y: 0, z: -10, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    [
+      [-34, -24],
+      [0, -24],
+      [0, -14],
+    ],
     actionAt + 20
   );
-  sim.handleClientMessage(atkId, { type: 'interact', active: true }, actionAt + 30);
-  sim.step(actionAt + 50);
-  const plantedAt = actionAt + 50 + TACTICAL_PLANT_MS + 50;
+  sim.handleClientMessage(atkId, { type: 'interact', active: true }, onSiteAt + 20);
+  sim.step(onSiteAt + 50);
+  const plantedAt = onSiteAt + 50 + TACTICAL_PLANT_MS + 50;
   sim.step(plantedAt);
   assert.equal(sim.buildSnapshot(plantedAt).tactical?.plantedSiteId, 'site-a');
 
-  // Defender moves next to planted charge & defuses
-  sim.handleClientMessage(
-    defId,
-    { type: 'state', x: 1.8, y: 0, z: -10, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
-    plantedAt + 20
-  );
-  sim.handleClientMessage(defId, { type: 'interact', active: true }, plantedAt + 30);
-  sim.step(plantedAt + 50);
-  const defusedAt = plantedAt + 50 + TACTICAL_DEFUSE_MS + 50;
+  // Defender is already in 1F Archive (0, 0, -14) — step next to planted charge & defuse
+  const defOnSiteAt = walkWaypoints(sim, defId, [[0.8, -14]], plantedAt + 20);
+  sim.handleClientMessage(defId, { type: 'interact', active: true }, defOnSiteAt + 20);
+  sim.step(defOnSiteAt + 50);
+  const defusedAt = defOnSiteAt + 50 + TACTICAL_DEFUSE_MS + 50;
   sim.step(defusedAt);
 
   const snap = sim.buildSnapshot(defusedAt);
@@ -221,71 +260,97 @@ test('Operator gadgets: Siphon pylon intercepts Cinder, Static jams, Bulwark blo
   const actionAt = baseNow + TACTICAL_PREP_MS + 100;
   sim.step(actionAt);
 
-  // Move Siphon & Cinder near middle (clear of bots/walls)
-  sim.handleClientMessage(
+  // Walk Siphon & Cinder legally to Atrium (3, 0, 0) and (-2, 0, 0) via clear doorways
+  let t = walkWaypoints(
+    sim,
     defId,
-    { type: 'state', x: 3, y: 0.7, z: 0, yaw: Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    [
+      [4, -14],
+      [4, -10],
+      [0, -10],
+      [0, 0],
+      [3, 0],
+    ],
     actionAt + 20
   );
-  sim.handleClientMessage(
+  t = walkWaypoints(
+    sim,
     atkId,
-    { type: 'state', x: -2, y: 0.7, z: 0, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
-    actionAt + 20
+    [
+      [-34, 24],
+      [0, 24],
+      [0, 0],
+      [-2, 0],
+    ],
+    t + 20
   );
 
   // Siphon deploys Interceptor Pylon (radius 6.5)
-  sim.handleClientMessage(defId, { type: 'gadget', origin: [3, 2.3, 0], dir: [-1, 0, 0] }, actionAt + 30);
-  let snap = sim.buildSnapshot(actionAt + 40);
+  const defPos = sim.buildSnapshot(t).players.find((p) => p.id === defId)!;
+  sim.handleClientMessage(defId, { type: 'gadget', origin: [defPos.x, 1.6, defPos.z], dir: [-1, 0, 0] }, t + 30);
+  let snap = sim.buildSnapshot(t + 40);
   assert.ok(snap.gadgets.some((g) => g.kind === 'interceptor_pylon'));
 
   // Cinder deploys Thermic Charge -> intercepted by Siphon's Pylon!
-  sim.handleClientMessage(atkId, { type: 'gadget', origin: [-2, 2.3, 0], dir: [1, 0, 0] }, actionAt + 50);
-  snap = sim.buildSnapshot(actionAt + 60);
+  const atkPos = sim.buildSnapshot(t + 40).players.find((p) => p.id === atkId)!;
+  sim.handleClientMessage(atkId, { type: 'gadget', origin: [atkPos.x, 1.6, atkPos.z], dir: [1, 0, 0] }, t + 50);
+  snap = sim.buildSnapshot(t + 60);
   assert.equal(snap.gadgets.some((g) => g.kind === 'thermic_charge'), false);
   assert.ok(sent.some((m) => m.type === 'tactical_event' && m.label === 'Intercepted by Pylon'));
 
-  // Test Static Jammer + Plant interruption
-  sim.handleClientMessage(defId, { type: 'select_operator', operatorId: 'static' }, actionAt + 70);
-  // Switch back to prep briefly or test Static in Round 1 via direct select in prep on fresh sim
+  // Test Static Jammer + Wraith cloak
   const { sim: sim2 } = createSim();
   const t0 = Date.now();
   const sAtk = sim2.joinPlayer(null, 'WraithAtk', 'cobalt', 'tactical', 'wraith');
   const sDef = sim2.joinPlayer(null, 'StaticDef', 'crimson', 'tactical', 'static');
   sim2.step(t0 + 50);
 
-  // Static deploys Disruptor Node during Prep near Site A
-  sim2.handleClientMessage(
+  // Static walks to (0, 0, 2) during Prep via Archive doorway and deploys Disruptor Node
+  const defWalkT = walkWaypoints(
+    sim2,
     sDef,
-    { type: 'state', x: 0, y: 0.7, z: 2, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'scatter' },
-    t0 + 100
+    [
+      [4, -14],
+      [4, -10],
+      [0, -10],
+      [0, 2],
+    ],
+    t0 + 60
   );
-  sim2.handleClientMessage(sDef, { type: 'gadget', origin: [0, 2.3, 2], dir: [0, 0, -1] }, t0 + 120);
+  const sDefPos = sim2.buildSnapshot(defWalkT).players.find((p) => p.id === sDef)!;
+  sim2.handleClientMessage(sDef, { type: 'gadget', origin: [sDefPos.x, 1.6, sDefPos.z], dir: [0, 0, -1] }, defWalkT + 20);
 
   const act2 = t0 + TACTICAL_PREP_MS + 100;
   sim2.step(act2);
 
   // Wraith activates Phase Shroud outside jammer, then firing breaks cloak
-  sim2.handleClientMessage(sAtk, { type: 'gadget', origin: [-25, 2.3, 0], dir: [1, 0, 0] }, act2 + 20);
+  const wPos = sim2.buildSnapshot(act2).players.find((p) => p.id === sAtk)!;
+  sim2.handleClientMessage(sAtk, { type: 'gadget', origin: [wPos.x, 1.6, wPos.z], dir: [1, 0, 0] }, act2 + 20);
   let meWraith = sim2.buildSnapshot(act2 + 30).players.find((p) => p.id === sAtk)!;
   assert.ok(meWraith.cloakUntil > act2 + 30);
 
   sim2.handleClientMessage(
     sAtk,
-    { type: 'shoot', origin: [-25, 2.3, 0], dir: [1, 0, 0], weapon: 'scatter' },
+    { type: 'shoot', origin: [wPos.x, 1.6, wPos.z], dir: [1, 0, 0], weapon: 'scatter' },
     act2 + 40
   );
   meWraith = sim2.buildSnapshot(act2 + 50).players.find((p) => p.id === sAtk)!;
   assert.equal(meWraith.cloakUntil, 0);
 
-  // Move Wraith inside Static's Disruptor Node (0, 0.7, 0) -> jammed!
-  sim2.handleClientMessage(
+  // Walk Wraith inside Static's Disruptor Node (0, 0, 0) via South Door -> jammed!
+  const wJamT = walkWaypoints(
+    sim2,
     sAtk,
-    { type: 'state', x: 0, y: 0.7, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, weapon: 'scatter' },
+    [
+      [-34, 24],
+      [0, 24],
+      [0, 0],
+    ],
     act2 + 60
   );
-  sim2.step(act2 + 120);
-  meWraith = sim2.buildSnapshot(act2 + 120).players.find((p) => p.id === sAtk)!;
-  assert.ok(meWraith.jammedUntil > act2 + 120);
+  sim2.step(wJamT + 60);
+  meWraith = sim2.buildSnapshot(wJamT + 60).players.find((p) => p.id === sAtk)!;
+  assert.ok(meWraith.jammedUntil > wJamT + 60);
 
   // Bulwark frontal shield absorbs shots
   const { sim: sim3, sent: sent3 } = createSim();
@@ -295,26 +360,47 @@ test('Operator gadgets: Siphon pylon intercepts Cinder, Static jams, Bulwark blo
   const a3 = t3 + TACTICAL_PREP_MS + 100;
   sim3.step(a3);
 
+  let tb = walkWaypoints(
+    sim3,
+    bAtk,
+    [
+      [-34, 24],
+      [0, 24],
+      [0, 0],
+      [2.5, 0],
+    ],
+    a3 + 20
+  );
+  tb = walkWaypoints(
+    sim3,
+    mDef,
+    [
+      [4, -14],
+      [4, -10],
+      [0, -10],
+      [0, 0],
+      [5.5, 0],
+    ],
+    tb + 20
+  );
+  const bPos = sim3.buildSnapshot(tb).players.find((p) => p.id === bAtk)!;
+  const rPos = sim3.buildSnapshot(tb).players.find((p) => p.id === mDef)!;
+  // Face Bulwark toward Rival (+X, yaw = -PI/2)
   sim3.handleClientMessage(
     bAtk,
-    { type: 'state', x: 2.5, y: 0.7, z: 0, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
-    a3 + 20
+    { type: 'state', x: bPos.x, y: bPos.y, z: bPos.z, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
+    tb + 20
   );
-  sim3.handleClientMessage(
-    mDef,
-    { type: 'state', x: 5.5, y: 0.7, z: 0, yaw: Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
-    a3 + 20
-  );
-  sim3.handleClientMessage(bAtk, { type: 'gadget', origin: [2.5, 2.3, 0], dir: [1, 0, 0] }, a3 + 30);
-  const beforeBulwark = sim3.buildSnapshot(a3 + 40).players.find((p) => p.id === bAtk)!;
+  sim3.handleClientMessage(bAtk, { type: 'gadget', origin: [bPos.x, 1.6, bPos.z], dir: [1, 0, 0] }, tb + 30);
+  const beforeBulwark = sim3.buildSnapshot(tb + 40).players.find((p) => p.id === bAtk)!;
   assert.equal(beforeBulwark.shieldDurability, 180);
 
   sim3.handleClientMessage(
     mDef,
-    { type: 'shoot', origin: [5.5, 2.3, 0], dir: [-1, 0, 0], weapon: 'pulse' },
-    a3 + 50
+    { type: 'shoot', origin: [rPos.x, 1.6, rPos.z], dir: [-1, 0, 0], weapon: 'pulse' },
+    tb + 50
   );
-  const afterBulwark = sim3.buildSnapshot(a3 + 60).players.find((p) => p.id === bAtk)!;
+  const afterBulwark = sim3.buildSnapshot(tb + 60).players.find((p) => p.id === bAtk)!;
   assert.ok(afterBulwark.shieldDurability < 180);
   assert.equal(afterBulwark.shield, beforeBulwark.shield);
   assert.ok(sent3.some((m) => m.type === 'tactical_event' && m.kind === 'shield_block'));
@@ -329,19 +415,24 @@ test('Shooting glass shatters pane and opens line of sight; breach_charge explod
   const actionAt = baseNow + TACTICAL_PREP_MS + 100;
   sim.step(actionAt);
 
-  // Position attacker outside West glass pane anx-glass-w1 (x=-19.6, z=8.5)
-  sim.handleClientMessage(
+  // Walk attacker legally outside West glass pane anx-glass-w1 (x=-19.6, z=8.5)
+  let t = walkWaypoints(
+    sim,
     atkId,
-    { type: 'state', x: -23, y: 0, z: 8.5, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'rail' },
+    [
+      [-23, 0],
+      [-23, 8.5],
+    ],
     actionAt + 20
   );
+  const atkGlass = sim.buildSnapshot(t).players.find((p) => p.id === atkId)!;
   sim.handleClientMessage(
     atkId,
-    { type: 'shoot', origin: [-23, 1.5, 8.5], dir: [1, 0, 0], weapon: 'rail' },
-    actionAt + 30
+    { type: 'shoot', origin: [atkGlass.x, 1.5, atkGlass.z], dir: [1, 0, 0], weapon: 'rail' },
+    t + 30
   );
 
-  let snap = sim.buildSnapshot(actionAt + 40);
+  let snap = sim.buildSnapshot(t + 40);
   const glass = snap.destructibles.find((d) => d.id === 'anx-glass-w1');
   assert.ok(glass && glass.broken, 'Rail shot should shatter 30 HP glass pane');
   assert.equal(
@@ -349,26 +440,32 @@ test('Shooting glass shatters pane and opens line of sight; breach_charge explod
     true
   );
 
-  // Move attacker beside West soft wall anx-soft-w1 (x=-19.6, z=-8) and defender just behind it
-  sim.handleClientMessage(
-    atkId,
-    { type: 'state', x: -22, y: 0, z: -8, yaw: -Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
-    actionAt + 100
-  );
-  sim.handleClientMessage(
+  // Walk attacker beside West soft wall anx-soft-w1 (x=-19.6, z=-8) and defender just behind it (-17.5, -8)
+  t = walkWaypoints(sim, atkId, [[-22, -8]], t + 60);
+  t = walkWaypoints(
+    sim,
     defId,
-    { type: 'state', x: -17.5, y: 0, z: -8, yaw: Math.PI / 2, pitch: 0, vx: 0, vz: 0, weapon: 'pulse' },
-    actionAt + 100
+    [
+      [4, -14],
+      [4, -10],
+      [0, -10],
+      [0, 0],
+      [-9, 0],
+      [-9, -8],
+      [-17.5, -8],
+    ],
+    t + 60
   );
-  const defBefore = sim.buildSnapshot(actionAt + 110).players.find((p) => p.id === defId)!;
+  const defBefore = sim.buildSnapshot(t + 10).players.find((p) => p.id === defId)!;
+  const atkWall = sim.buildSnapshot(t + 10).players.find((p) => p.id === atkId)!;
 
   sim.handleClientMessage(
     atkId,
-    { type: 'breach_charge', origin: [-22, 1.5, -8], dir: [1, 0, 0] },
-    actionAt + 120
+    { type: 'breach_charge', origin: [atkWall.x, 1.5, atkWall.z], dir: [1, 0, 0] },
+    t + 20
   );
   // Breach charge armAt is now + 1150ms
-  const detonateAt = actionAt + 1400;
+  const detonateAt = t + 1400;
   sim.step(detonateAt);
 
   snap = sim.buildSnapshot(detonateAt);
@@ -425,27 +522,41 @@ test('Siege lobby flows Map Vote -> Blueprint Spawn Select -> Live and syncs ext
   // Switch to Labyrinth explicitly for rappel sync verification
   sim.handleClientMessage(pId, { type: 'restart', mode: 'tactical', mapId: 'labyrinth', useSiegeLobby: false }, t0 + 150);
 
-  // Advance to Action Phase and sync exterior rappel on Labyrinth North Deck Rappel (lab-rap-n)
+  // Advance to Action Phase and walk legally to Labyrinth North Deck Rappel (lab-rap-n at x=0, z=-31.2)
   const actAt = t0 + TACTICAL_PREP_MS + 200;
   sim.step(actAt);
-  sim.handleClientMessage(
+  let t = walkWaypoints(
+    sim,
     pId,
-    {
-      type: 'state',
-      x: 0,
-      y: 2.1,
-      z: -31.2,
-      yaw: 0,
-      pitch: 0,
-      vx: 0,
-      vz: 0,
-      weapon: 'pulse',
-      rappelling: true,
-      rappelAnchorId: 'lab-rap-n',
-    },
+    [
+      [-34, -33],
+      [0, -33],
+      [0, -31.2],
+    ],
     actAt + 20
   );
-  const rapMe = sim.buildSnapshot(actAt + 30).players.find((p) => p.id === pId)!;
+  // Climb legally in steps on lab-rap-n
+  for (const targetY of [0.8, 1.5, 2.1]) {
+    t += 220;
+    sim.handleClientMessage(
+      pId,
+      {
+        type: 'state',
+        x: 0,
+        y: targetY,
+        z: -31.2,
+        yaw: 0,
+        pitch: 0,
+        vx: 0,
+        vz: 0,
+        weapon: 'pulse',
+        rappelling: true,
+        rappelAnchorId: 'lab-rap-n',
+      },
+      t
+    );
+  }
+  const rapMe = sim.buildSnapshot(t + 10).players.find((p) => p.id === pId)!;
   assert.equal(rapMe.rappelling, true);
   assert.equal(rapMe.rappelAnchorId, 'lab-rap-n');
   assert.ok(rapMe.y > 1.8 && rapMe.y <= 2.85);
@@ -466,9 +577,9 @@ test('Siege lobby flows Map Vote -> Blueprint Spawn Select -> Live and syncs ext
       lean: -1,
       rappelling: false,
     },
-    actAt + 50
+    t + 50
   );
-  const leanMe = sim.buildSnapshot(actAt + 60).players.find((p) => p.id === pId)!;
+  const leanMe = sim.buildSnapshot(t + 60).players.find((p) => p.id === pId)!;
   assert.equal(leanMe.lean, -1);
 
   sim.handleClientMessage(
@@ -486,9 +597,9 @@ test('Siege lobby flows Map Vote -> Blueprint Spawn Select -> Live and syncs ext
       lean: 5,
       rappelling: false,
     },
-    actAt + 70
+    t + 70
   );
-  const clampedMe = sim.buildSnapshot(actAt + 80).players.find((p) => p.id === pId)!;
+  const clampedMe = sim.buildSnapshot(t + 80).players.find((p) => p.id === pId)!;
   assert.equal(clampedMe.lean, 1);
 });
 

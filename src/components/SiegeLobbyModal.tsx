@@ -18,6 +18,7 @@ interface SiegeLobbyModalProps {
   onSelectSpawn: (spawnId: string) => void;
   onReadyDeploy: () => void;
   onBackToTitle: () => void;
+  onHostControl?: (action: 'lock_room' | 'start_match', locked?: boolean) => void;
 }
 
 function toBlueprintCoord(val: number, size: number): number {
@@ -212,7 +213,9 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
   onSelectSpawn,
   onReadyDeploy,
   onBackToTitle,
+  onHostControl,
 }) => {
+  const isHost = Boolean(localPlayerId && snapshot.hostPlayerId === localPlayerId);
   const [roleFilter, setRoleFilter] = useState<'all' | OperatorRole>('all');
   const [mapPreviewMode, setMapPreviewMode] = useState<'3d' | 'blueprint'>('3d');
   const assetBase = (import.meta.env.BASE_URL || '/').endsWith('/')
@@ -252,6 +255,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               <div className="text-[11px] font-mono-num uppercase tracking-wider text-cyan-300">
                 {isTactical ? 'Tactical Breach · Phase 1/2' : 'Classic Skirmish · Phase 1/2'} ·{' '}
                 {myTeam.toUpperCase()} {isTactical ? (isAttacker ? '· ATTACKING' : '· DEFENDING') : ''}
+                {snapshot.isPrivate && snapshot.roomCode ? ` · ROOM ${snapshot.roomCode}` : ''}
               </div>
               <h2 className="text-xl sm:text-2xl font-display font-extrabold text-slate-100">
                 Vote Deployment Sector
@@ -259,6 +263,19 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
             </div>
 
             <div className="flex items-center gap-3">
+              {isHost && onHostControl && (
+                <button
+                  type="button"
+                  onClick={() => onHostControl('lock_room', !snapshot.roomLocked)}
+                  className={`px-2.5 py-1.5 text-[11px] font-mono-num font-bold uppercase sci-chamfer-sm border cursor-pointer ${
+                    snapshot.roomLocked
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-[#0d1424] text-slate-300 hover:border-cyan-400'
+                  }`}
+                >
+                  {snapshot.roomLocked ? 'Unlock Room' : 'Lock Room'}
+                </button>
+              )}
               <div
                 className="flex items-center border border-slate-700/90 bg-[#0b111e] p-0.5 sci-chamfer-sm"
                 role="group"

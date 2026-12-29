@@ -1,30 +1,26 @@
 import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage } from 'node:http';
-import { ArenaSimulation } from '../shared/matchSimulation.ts';
-import type { ClientMessage, ServerMessage } from '../shared/types.ts';
+import type { ServerMessage } from '../shared/types.ts';
+import { MAX_CLIENT_MESSAGE_BYTES, validateClientMessage } from '../shared/validation.ts';
+import { RoomManager, type ClientTransport, type RoomSession } from './roomManager.ts';
+
+const RATE_LIMIT_PER_SEC = 75;
+const RATE_LIMIT_BURST = 140;
 
 export class LaserGameServer {
   private wss: WebSocketServer;
-  private clients = new Map<string, WebSocket>();
-  private pendingJoinWs: WebSocket | null = null;
-  private sim: ArenaSimulation;
+  private rooms: RoomManager;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(wss: WebSocketServer) {
     this.wss = wss;
-    this.sim = new ArenaSimulation({
-      sendToPlayer: (playerId, msg) => {
-        const ws = this.clients.get(playerId) ?? this.pendingJoinWs;
-        if (ws) this.sendTo(ws, msg);
-      },
-      broadcast: (msg) => this.broadcast(msg),
-    });
+    this.rooms = new RoomManager();
 
     this.wss.on('connection', (ws: WebSocket, _req: IncomingMessage) => {
       this.handleConnection(ws);
     });
 
-    this.tickInterval = setInterval(() => this.sim.step(), 50);
+    this.tickInterval = setInterval(() => this.rooms.step(), 50);
   }
 
   public dispose(): void {
@@ -35,43 +31,76 @@ export class LaserGameServer {
   }
 
   private handleConnection(ws: WebSocket): void {
-    let joinedPlayerId: string | null = null;
+    let session: RoomSession | null = null;
+    let tokens = RATE_LIMIT_BURST;
+    let lastTokenRefillAt = Date.now();
+
+    const transport: ClientTransport = {
+      send: (msg: ServerMessage) => this.sendTo(ws, msg),
+      close: () => {
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close(4000, 'Removed from room');
+        }
+      },
+    };
 
     ws.on('message', (raw) => {
-      let msg: ClientMessage;
+      const now = Date.now();
+      const elapsedSec = Math.max(0, (now - lastTokenRefillAt) / 1000);
+      lastTokenRefillAt = now;
+      tokens = Math.min(RATE_LIMIT_BURST, tokens + elapsedSec * RATE_LIMIT_PER_SEC);
+      if (tokens < 1) {
+        return;
+      }
+      tokens -= 1;
+
+      const rawText = typeof raw === 'string' ? raw : Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+      if (Buffer.byteLength(rawText, 'utf8') > MAX_CLIENT_MESSAGE_BYTES) {
+        this.sendTo(ws, {
+          type: 'room_error',
+          code: 'INVALID_MESSAGE',
+          message: 'Message exceeds maximum payload size.',
+        });
+        return;
+      }
+
+      let parsed: unknown;
       try {
-        msg = JSON.parse(String(raw)) as ClientMessage;
+        parsed = JSON.parse(rawText);
       } catch {
         return;
       }
 
-      if (msg.type === 'join') {
-        this.pendingJoinWs = ws;
-        try {
-          const id = this.sim.joinPlayer(
-            joinedPlayerId,
-            msg.name,
-            msg.preferredTeam,
-            msg.mode,
-            msg.operatorId,
-            { mapId: msg.mapId, useSiegeLobby: msg.useSiegeLobby }
-          );
-          joinedPlayerId = id;
-          this.clients.set(id, ws);
-        } finally {
-          this.pendingJoinWs = null;
-        }
+      const msg = validateClientMessage(parsed);
+      if (!msg) return;
+
+      if (msg.type === 'ping_rtt') {
+        this.sendTo(ws, {
+          type: 'pong_rtt',
+          seq: msg.seq,
+          clientTime: msg.clientTime,
+          serverTime: now,
+        });
         return;
       }
 
-      if (!joinedPlayerId) return;
-      this.sim.handleClientMessage(joinedPlayerId, msg);
+      if (msg.type === 'join') {
+        if (session) {
+          this.rooms.handleDisconnect(session, now);
+          session = null;
+        }
+        session = this.rooms.handleJoin(transport, msg, now);
+        return;
+      }
+
+      if (!session) return;
+      this.rooms.handleMessage(session, msg, now);
     });
 
     ws.on('close', () => {
-      if (joinedPlayerId) {
-        this.clients.delete(joinedPlayerId);
-        this.sim.removePlayer(joinedPlayerId);
+      if (session) {
+        this.rooms.handleDisconnect(session);
+        session = null;
       }
     });
   }
@@ -79,15 +108,6 @@ export class LaserGameServer {
   private sendTo(ws: WebSocket, msg: ServerMessage): void {
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
-    }
-  }
-
-  private broadcast(msg: ServerMessage): void {
-    const serialized = JSON.stringify(msg);
-    for (const client of this.wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
-      }
     }
   }
 }

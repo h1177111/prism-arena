@@ -260,7 +260,8 @@ export interface EngineCallbacks {
     origin: [number, number, number],
     dir: [number, number, number],
     weapon: WeaponId,
-    ads?: boolean
+    ads?: boolean,
+    shotDelayMs?: number
   ) => void;
   onStateSync: (state: {
     x: number;
@@ -283,7 +284,7 @@ export interface EngineCallbacks {
   onInteractChange: (active: boolean) => void;
   onMeleeCommand?: (origin: [number, number, number], dir: [number, number, number]) => void;
   onPingCommand?: (x: number, y: number, z: number, kind?: 'yellow' | 'red', label?: string) => void;
-  onCamScanCommand?: (targetIds: string[]) => void;
+  onCamScanCommand?: (targetIds: string[], camId?: string, camPos?: [number, number, number]) => void;
   onContextLoss?: (lost: boolean) => void;
 }
 
@@ -1071,7 +1072,15 @@ export class LaserArenaEngine {
     );
     soundEngine.playPing(spotted.length > 0);
     if (spotted.length > 0) {
-      this.callbacks.onCamScanCommand?.(spotted.map((p) => p.id));
+      const cams = getMapSecurityCameras(this.currentMapId);
+      const camId = this.obsCamMode === 'cctv' ? cams[this.obsCamIndex % cams.length]?.id : undefined;
+      const camPos: [number, number, number] | undefined =
+        this.obsCamMode === 'drone' ? [cx, cy, cz] : undefined;
+      this.callbacks.onCamScanCommand?.(
+        spotted.map((p) => p.id),
+        camId,
+        camPos
+      );
     }
     this.pushHudFrame();
   }
@@ -1528,6 +1537,12 @@ export class LaserArenaEngine {
     });
   }
 
+  private estimatedLagMs = 0;
+
+  public setEstimatedLagMs(ms: number): void {
+    this.estimatedLagMs = Math.max(0, Math.min(250, ms));
+  }
+
   public setLocalPlayerId(id: string): void {
     this.localPlayerId = id;
   }
@@ -1633,6 +1648,13 @@ export class LaserArenaEngine {
           this.targetLean = 0;
           this.rappelling = false;
           this.rappelAnchorId = null;
+        } else if (!this.activeTraversal && this.phase === 'playing') {
+          const drift = Math.hypot(me.x - this.px, me.z - this.pz);
+          if (drift > 2.8 || Math.abs(me.y - this.py) > 2.2) {
+            this.px = me.x;
+            this.py = me.y;
+            this.pz = me.z;
+          }
         }
         this.wasLocalDead = isDead;
       }
@@ -1791,6 +1813,13 @@ export class LaserArenaEngine {
     const activeIds = new Set<string>();
     for (const p of snapshot.players) {
       if (p.id === this.localPlayerId && this.phase !== 'title') continue;
+      if (p.hidden) {
+        const existingVis = this.remoteVisuals.get(p.id);
+        if (existingVis) {
+          existingVis.rig.root.visible = false;
+        }
+        continue;
+      }
       activeIds.add(p.id);
       const isDead = p.eliminated || p.deadUntil > nowEpoch;
 
@@ -2282,7 +2311,8 @@ export class LaserArenaEngine {
       origin,
       [_v1.x, _v1.y, _v1.z],
       this.currentWeapon,
-      this.adsBlend > 0.45
+      this.adsBlend > 0.45,
+      this.estimatedLagMs
     );
     this.applyCameraRecoilKick();
   }

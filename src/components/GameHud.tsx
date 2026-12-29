@@ -414,7 +414,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
             {/* Players (in Tactical, enemies appear when revealed, close, or while spectating) */}
             {snapshot?.players
               .filter((p) => {
-                if (p.eliminated || p.deadUntil > nowEpoch || p.id === localPlayerId) return false;
+                if (p.hidden || p.eliminated || p.deadUntil > nowEpoch || p.id === localPlayerId) return false;
                 if (!isTactical || hud.eliminated || p.team === hud.team) return true;
                 if (p.revealedUntil > nowEpoch) return true;
                 return Math.hypot(p.x - hud.localX, p.z - hud.localZ) < 8;
@@ -471,6 +471,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           <span>TAGS {hud.kills}</span>
           <span>PTS {hud.score}</span>
         </div>
+        {snapshot?.isPrivate && snapshot.roomCode && (
+          <div className="hidden sm:flex items-center justify-between px-2 py-0.5 sci-panel sci-chamfer-sm text-[9px] font-mono-num text-cyan-300">
+            <span>ROOM {snapshot.roomCode}</span>
+            {snapshot.roomLocked && <span className="text-amber-300">LOCKED</span>}
+          </div>
+        )}
 
         {/* R6 Siege Compass & Live Room Callout */}
         <div

@@ -162,6 +162,8 @@ export interface PlayerState {
   reinforcements: number;
   downed: boolean;
   downedUntil: number;
+  hidden?: boolean;
+  disconnected?: boolean;
 }
 
 export interface PickupState {
@@ -323,6 +325,10 @@ export interface MatchSnapshot {
   lobby: LobbyStateSnapshot;
   tactical?: TacticalStateSnapshot;
   winner?: TeamId | 'draw';
+  roomCode?: string;
+  isPrivate?: boolean;
+  hostPlayerId?: string | null;
+  roomLocked?: boolean;
 }
 
 export type ClientMessage =
@@ -334,6 +340,22 @@ export type ClientMessage =
       operatorId?: OperatorId;
       mapId?: MapId;
       useSiegeLobby?: boolean;
+      roomCode?: string;
+      reconnectToken?: string;
+      createPrivate?: boolean;
+    }
+  | {
+      type: 'room_control';
+      action: 'kick' | 'swap_team' | 'start_match' | 'lock_room' | 'set_map' | 'set_mode';
+      targetPlayerId?: string;
+      mapId?: MapId;
+      mode?: GameMode;
+      locked?: boolean;
+    }
+  | {
+      type: 'ping_rtt';
+      seq: number;
+      clientTime: number;
     }
   | {
       type: 'vote_map';
@@ -373,6 +395,7 @@ export type ClientMessage =
       dir: [number, number, number];
       weapon: WeaponId;
       ads?: boolean;
+      shotDelayMs?: number;
     }
   | {
       type: 'reload';
@@ -407,6 +430,8 @@ export type ClientMessage =
   | {
       type: 'cam_scan';
       targetIds: string[];
+      camId?: string;
+      camPos?: [number, number, number];
       x?: number;
       y?: number;
       z?: number;
@@ -423,6 +448,26 @@ export type ServerMessage =
       type: 'welcome';
       playerId: string;
       snapshot: MatchSnapshot;
+      roomCode?: string;
+      reconnectToken?: string;
+      isHost?: boolean;
+    }
+  | {
+      type: 'room_error';
+      code:
+        | 'ROOM_NOT_FOUND'
+        | 'ROOM_LOCKED'
+        | 'ROOM_FULL'
+        | 'NOT_HOST'
+        | 'INVALID_MESSAGE'
+        | 'KICKED';
+      message: string;
+    }
+  | {
+      type: 'pong_rtt';
+      seq: number;
+      clientTime: number;
+      serverTime: number;
     }
   | {
       type: 'snapshot';

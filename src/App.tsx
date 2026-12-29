@@ -150,6 +150,10 @@ export default function App() {
   const [touchEnabled, setTouchEnabled] = useState(() => detectTouchEnvironment());
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const roomCodeRef = useRef<string | undefined>(undefined);
+  const reconnectTokenRef = useRef<string | undefined>(undefined);
+  const rttSeqRef = useRef(1);
 
   const callsignRef = useRef(callsign);
   callsignRef.current = callsign;
@@ -209,12 +213,34 @@ export default function App() {
   const handleServerMessage = useCallback(
     (msg: ServerMessage) => {
       if (msg.type === 'welcome') {
+        setRoomError(null);
+        if (msg.roomCode) {
+          roomCodeRef.current = msg.roomCode;
+          try {
+            sessionStorage.setItem('prism_room_code', msg.roomCode);
+          } catch {}
+        }
+        if (msg.reconnectToken) {
+          reconnectTokenRef.current = msg.reconnectToken;
+          try {
+            sessionStorage.setItem('prism_reconnect_token', msg.reconnectToken);
+          } catch {}
+        }
         setLocalPlayerId(msg.playerId);
         engineRef.current?.setLocalPlayerId(msg.playerId);
         lastReactSnapshotAtRef.current = performance.now();
         setSnapshot(msg.snapshot);
         engineRef.current?.ingestSnapshot(msg.snapshot);
         syncPhaseFromSnapshot(msg.snapshot);
+      } else if (msg.type === 'room_error') {
+        setRoomError(msg.message);
+        showBanner(msg.message);
+        if (msg.code === 'KICKED' || msg.code === 'ROOM_NOT_FOUND' || msg.code === 'ROOM_LOCKED') {
+          setPhase('title');
+        }
+      } else if (msg.type === 'pong_rtt') {
+        const rtt = Math.max(0, Date.now() - msg.clientTime);
+        engineRef.current?.setEstimatedLagMs(Math.round(rtt * 0.5));
       } else if (msg.type === 'snapshot') {
         engineRef.current?.ingestSnapshot(msg.snapshot);
         syncPhaseFromSnapshot(msg.snapshot);
@@ -268,22 +294,35 @@ export default function App() {
     }
   }, []);
 
-  const startGame = useCallback(() => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    joinedRef.current = true;
-    const useSiegeLobby = !AUTOSTART;
-    setPhase(useSiegeLobby ? 'lobby' : 'playing');
-    sendMessage({
-      type: 'join',
-      name: callsignRef.current.trim() || 'Striker',
-      preferredTeam: preferredTeamRef.current,
-      mode: gameModeRef.current,
-      operatorId: operatorIdRef.current,
-      useSiegeLobby,
-    });
-  }, [sendMessage, setPhase]);
+  const startGame = useCallback(
+    (roomOpts?: { createPrivate?: boolean; roomCode?: string }) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      setRoomError(null);
+      joinedRef.current = true;
+      const useSiegeLobby = !AUTOSTART;
+      setPhase(useSiegeLobby ? 'lobby' : 'playing');
+      sendMessage({
+        type: 'join',
+        name: callsignRef.current.trim() || 'Striker',
+        preferredTeam: preferredTeamRef.current,
+        mode: gameModeRef.current,
+        operatorId: operatorIdRef.current,
+        useSiegeLobby,
+        createPrivate: roomOpts?.createPrivate,
+        roomCode: roomOpts?.roomCode,
+      });
+    },
+    [sendMessage, setPhase]
+  );
+
+  const handleHostControl = useCallback(
+    (action: 'lock_room' | 'start_match', locked?: boolean) => {
+      sendMessage({ type: 'room_control', action, locked });
+    },
+    [sendMessage]
+  );
 
   const handleRestartMatch = useCallback(() => {
     const useSiegeLobby = !AUTOSTART;
@@ -343,8 +382,8 @@ export default function App() {
     const engine = new LaserArenaEngine(container, {
       onHudUpdate: (frame) => setHud(frame),
       onRangeUpdate: (stats) => setRangeStats(stats),
-      onShootCommand: (origin, dir, weapon, ads) => {
-        sendMessage({ type: 'shoot', origin, dir, weapon, ads });
+      onShootCommand: (origin, dir, weapon, ads, shotDelayMs) => {
+        sendMessage({ type: 'shoot', origin, dir, weapon, ads, shotDelayMs });
       },
       onStateSync: (state) => {
         sendMessage({ type: 'state', ...state });
@@ -367,8 +406,8 @@ export default function App() {
       onPingCommand: (x, y, z, kind, label) => {
         sendMessage({ type: 'ping', x, y, z, kind, label });
       },
-      onCamScanCommand: (targetIds) => {
-        sendMessage({ type: 'cam_scan', targetIds });
+      onCamScanCommand: (targetIds, camId, camPos) => {
+        sendMessage({ type: 'cam_scan', targetIds, camId, camPos });
       },
       onContextLoss: (lost) => setContextLost(lost),
     });
@@ -454,9 +493,18 @@ export default function App() {
               mode: gameModeRef.current,
               operatorId: operatorIdRef.current,
               useSiegeLobby: phaseRef.current === 'lobby',
+              roomCode: roomCodeRef.current,
+              reconnectToken: reconnectTokenRef.current,
             } satisfies ClientMessage)
           );
         }
+        ws.send(
+          JSON.stringify({
+            type: 'ping_rtt',
+            seq: rttSeqRef.current++,
+            clientTime: Date.now(),
+          } satisfies ClientMessage)
+        );
       };
 
       ws.onmessage = (event) => {
@@ -674,6 +722,7 @@ export default function App() {
           onStart={startGame}
           activeCombatants={snapshot?.players.length ?? 16}
           touchEnabled={touchEnabled}
+          roomError={roomError}
         />
       )}
 
@@ -721,6 +770,7 @@ export default function App() {
           onSelectSpawn={handleSelectSpawn}
           onReadyDeploy={handleReadyDeploy}
           onBackToTitle={() => setPhase('title')}
+          onHostControl={handleHostControl}
         />
       )}
 

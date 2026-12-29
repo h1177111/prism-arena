@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { findOpenSteeringDirection, getMapNavStep, groundHeightAt } from './arena.ts';
 import {
   ArenaSimulation,
   TACTICAL_BARRICADE_MS,
@@ -22,39 +23,76 @@ function createHarness(mode: 'tactical' | 'classic' = 'tactical') {
   return { sim, messages };
 }
 
+function walkWaypoints(
+  sim: ArenaSimulation,
+  playerId: string,
+  waypoints: Array<[number, number]>,
+  startNow: number
+): number {
+  const map = sim.getMap();
+  let t = startNow;
+  for (const [tx, tz] of waypoints) {
+    for (let i = 0; i < 120; i++) {
+      const p = sim.buildSnapshot(t).players.find((pl) => pl.id === playerId);
+      if (!p) break;
+      const dx = tx - p.x;
+      const dz = tz - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 0.35) break;
+      const step = Math.min(d, 0.9);
+      const nx = p.x + (dx / d) * step;
+      const nz = p.z + (dz / d) * step;
+      t += 160;
+      sim.handleClientMessage(
+        playerId,
+        {
+          type: 'state',
+          x: nx,
+          y: groundHeightAt(nx, nz, p.y, map.boxes, map.ramps),
+          z: nz,
+          yaw: Math.atan2(-dx, -dz),
+          pitch: 0,
+          vx: 0,
+          vz: 0,
+          weapon: p.weapon,
+        },
+        t
+      );
+    }
+  }
+  return t;
+}
+
 test('steel wall reinforcement blocks standard breach charge but Thermic hard-breach destroys it', () => {
   const { sim, messages } = createHarness('tactical');
   const defId = sim.joinPlayer(null, 'Defender1', 'crimson', 'tactical', 'plate', { mapId: 'annex' });
   const map = sim.getMap();
-  const softWall = map.boxes.find((b) => b.kind === 'soft_wall')!;
+  // Use interior soft wall anx-soft-int2 (x: 2..6, z: -6.8..-6.2) right beside 1F Archive spawn!
+  const softWall = map.boxes.find((b) => b.id === 'anx-soft-int2') ?? map.boxes.find((b) => b.kind === 'soft_wall')!;
   assert.ok(softWall, 'annex should contain at least one soft_wall');
 
-  // Place defender directly beside the soft wall during Prep Phase
   const wallW = softWall.maxX - softWall.minX;
   const wallD = softWall.maxZ - softWall.minZ;
   const wallCenterX = (softWall.minX + softWall.maxX) / 2;
   const wallCenterZ = (softWall.minZ + softWall.maxZ) / 2;
   const standX = wallW > wallD ? wallCenterX : softWall.maxX + 0.65;
-  const standZ = wallW > wallD ? softWall.maxZ + 0.65 : wallCenterZ;
+  const standZ = wallW > wallD ? softWall.minZ - 0.65 : wallCenterZ;
 
-  const baseNow = Date.now() + 50;
-  sim.handleClientMessage(defId, {
-    type: 'state',
-    x: standX,
-    y: softWall.minY,
-    z: standZ,
-    yaw: 0,
-    pitch: 0,
-    vx: 0,
-    vz: 0,
-    weapon: 'pulse',
-  });
-  sim.handleClientMessage(defId, { type: 'interact', active: true });
-  sim.step(baseNow);
-  sim.step(baseNow + TACTICAL_REINFORCE_MS + 100);
-  sim.handleClientMessage(defId, { type: 'interact', active: false });
+  const baseNow = walkWaypoints(
+    sim,
+    defId,
+    [
+      [4, -14],
+      [standX, standZ],
+    ],
+    Date.now() + 50
+  );
+  sim.handleClientMessage(defId, { type: 'interact', active: true }, baseNow + 20);
+  sim.step(baseNow + 40);
+  sim.step(baseNow + 40 + TACTICAL_REINFORCE_MS + 100);
+  sim.handleClientMessage(defId, { type: 'interact', active: false }, baseNow + 40 + TACTICAL_REINFORCE_MS + 110);
 
-  const afterReinf = sim.buildSnapshot(baseNow + TACTICAL_REINFORCE_MS + 120);
+  const afterReinf = sim.buildSnapshot(baseNow + 40 + TACTICAL_REINFORCE_MS + 120);
   const wallState = afterReinf.destructibles.find((d) => d.id === softWall.id)!;
   assert.equal(wallState.reinforced, true, 'soft wall should be steel-reinforced');
   assert.equal(wallState.broken, false);
@@ -62,8 +100,8 @@ test('steel wall reinforcement blocks standard breach charge but Thermic hard-br
   assert.equal(defSnap.reinforcements, 1, 'defender should consume 1 of 2 reinforcements');
 
   // Standard breach charge explosion MUST NOT break a reinforced steel wall
-  sim.triggerExplosion(wallCenterX, softWall.minY + 0.5, wallCenterZ, 3.2, null, 'breach', baseNow + 2000);
-  const afterSoftBreach = sim.buildSnapshot(baseNow + 2050);
+  sim.triggerExplosion(wallCenterX, softWall.minY + 0.5, wallCenterZ, 3.2, null, 'breach', baseNow + 5000);
+  const afterSoftBreach = sim.buildSnapshot(baseNow + 5050);
   const wallAfterSoft = afterSoftBreach.destructibles.find((d) => d.id === softWall.id)!;
   assert.equal(wallAfterSoft.broken, false, 'standard breach charge must be blocked by steel reinforcement');
   assert.ok(
@@ -72,17 +110,19 @@ test('steel wall reinforcement blocks standard breach charge but Thermic hard-br
   );
 
   // Thermic hard breach explosion MUST destroy a reinforced steel wall
-  sim.triggerExplosion(wallCenterX, softWall.minY + 0.5, wallCenterZ, 3.2, null, 'thermic', baseNow + 2200);
-  const afterThermic = sim.buildSnapshot(baseNow + 2250);
+  sim.triggerExplosion(wallCenterX, softWall.minY + 0.5, wallCenterZ, 3.2, null, 'thermic', baseNow + 5200);
+  const afterThermic = sim.buildSnapshot(baseNow + 5250);
   const wallAfterThermic = afterThermic.destructibles.find((d) => d.id === softWall.id)!;
   assert.equal(wallAfterThermic.broken, true, 'thermic hard breach must destroy reinforced wall');
 });
 
 test('melee smashes window barricade in 1 hit and defender can re-barricade it', () => {
   const { sim } = createHarness('tactical');
+  const tStart = Date.now();
   const defId = sim.joinPlayer(null, 'Barricader', 'crimson', 'tactical', 'rampart', { mapId: 'annex' });
+  sim.handleClientMessage(defId, { type: 'select_spawn', spawnId: 'anx-r-east' }, tStart + 10);
   const map = sim.getMap();
-  const win = map.boxes.find((b) => b.kind === 'glass')!;
+  const win = map.boxes.find((b) => b.id === 'anx-glass-e1') ?? map.boxes.find((b) => b.kind === 'glass')!;
   assert.ok(win, 'annex should have a glass/barricade window');
 
   const winW = win.maxX - win.minX;
@@ -90,18 +130,25 @@ test('melee smashes window barricade in 1 hit and defender can re-barricade it',
   const cx = (win.minX + win.maxX) / 2;
   const cy = (win.minY + win.maxY) / 2;
   const cz = (win.minZ + win.maxZ) / 2;
-  const standX = winW >= winD ? cx : win.maxX + 0.85;
+  const standX = winW >= winD ? cx : win.minX - 0.85;
   const standZ = winW >= winD ? win.maxZ + 0.85 : cz;
-  const dirX = cx - standX;
-  const dirZ = cz - standZ;
+
+  const tPos = walkWaypoints(sim, defId, [[standX, standZ]], tStart + 50);
+  const pNow = sim.buildSnapshot(tPos).players.find((p) => p.id === defId)!;
+  const dirX = cx - pNow.x;
+  const dirZ = cz - pNow.z;
 
   // 1-hit melee bash smashes barricade
-  sim.handleClientMessage(defId, {
-    type: 'melee',
-    origin: [standX, cy, standZ],
-    dir: [dirX, 0, dirZ],
-  });
-  const afterSmash = sim.buildSnapshot(Date.now() + 20);
+  sim.handleClientMessage(
+    defId,
+    {
+      type: 'melee',
+      origin: [pNow.x, pNow.y + 1.62, pNow.z],
+      dir: [dirX, cy - (pNow.y + 1.62), dirZ],
+    },
+    tPos + 20
+  );
+  const afterSmash = sim.buildSnapshot(tPos + 40);
   assert.equal(
     afterSmash.destructibles.find((d) => d.id === win.id)?.broken,
     true,
@@ -109,24 +156,13 @@ test('melee smashes window barricade in 1 hit and defender can re-barricade it',
   );
 
   // Defender holds F next to broken window to re-barricade it
-  const t0 = Date.now() + 100;
-  sim.handleClientMessage(defId, {
-    type: 'state',
-    x: standX,
-    y: Math.max(0, win.minY - 0.8),
-    z: standZ,
-    yaw: 0,
-    pitch: 0,
-    vx: 0,
-    vz: 0,
-    weapon: 'pulse',
-  });
-  sim.handleClientMessage(defId, { type: 'interact', active: true });
-  sim.step(t0);
-  sim.step(t0 + TACTICAL_BARRICADE_MS + 100);
-  sim.handleClientMessage(defId, { type: 'interact', active: false });
+  const t0 = tPos + 100;
+  sim.handleClientMessage(defId, { type: 'interact', active: true }, t0);
+  sim.step(t0 + 20);
+  sim.step(t0 + 20 + TACTICAL_BARRICADE_MS + 100);
+  sim.handleClientMessage(defId, { type: 'interact', active: false }, t0 + 20 + TACTICAL_BARRICADE_MS + 110);
 
-  const afterRebarricade = sim.buildSnapshot(t0 + TACTICAL_BARRICADE_MS + 120);
+  const afterRebarricade = sim.buildSnapshot(t0 + 20 + TACTICAL_BARRICADE_MS + 120);
   assert.equal(
     afterRebarricade.destructibles.find((d) => d.id === win.id)?.broken,
     false,
@@ -136,77 +172,45 @@ test('melee smashes window barricade in 1 hit and defender can re-barricade it',
 
 test('1-tap headshot kills immediately while body lethal triggers DBNO and teammate revive', () => {
   const { sim, messages } = createHarness('tactical');
+  const tStart = Date.now();
   const attId = sim.joinPlayer(null, 'Shooter', 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
   const defId = sim.joinPlayer(null, 'TargetDef', 'crimson', 'tactical', 'plate', { mapId: 'annex' });
   const medicId = sim.joinPlayer(null, 'MedicDef', 'crimson', 'tactical', 'mender', { mapId: 'annex' });
 
+  // Spawn defenders at East Courtyard (34, 0, 0) and attacker at South Courtyard (-12, 0, 34)
+  sim.handleClientMessage(attId, { type: 'select_spawn', spawnId: 'anx-c-balc' }, tStart + 10);
+  sim.handleClientMessage(defId, { type: 'select_spawn', spawnId: 'anx-r-courtyard' }, tStart + 10);
+  sim.handleClientMessage(medicId, { type: 'select_spawn', spawnId: 'anx-r-courtyard' }, tStart + 10);
+
   // Advance cleanly into Action Phase
-  const actionNow = Date.now() + TACTICAL_PREP_MS + 250;
+  const actionNow = tStart + TACTICAL_PREP_MS + 250;
   sim.step(actionNow);
 
-  // Place players in a quiet far exterior corner away from bot engagement lanes
-  sim.handleClientMessage(
-    attId,
-    {
-      type: 'state',
-      x: 34,
-      y: 0,
-      z: 34,
-      yaw: 0,
-      pitch: 0,
-      vx: 0,
-      vz: 0,
-      weapon: 'pulse',
-    },
-    actionNow
-  );
-  sim.handleClientMessage(
-    defId,
-    {
-      type: 'state',
-      x: 34,
-      y: 0,
-      z: 31,
-      yaw: Math.PI,
-      pitch: 0,
-      vx: 0,
-      vz: 0,
-      weapon: 'pulse',
-    },
-    actionNow
-  );
-  sim.handleClientMessage(
-    medicId,
-    {
-      type: 'state',
-      x: 35.2,
-      y: 0,
-      z: 31,
-      yaw: Math.PI,
-      pitch: 0,
-      vx: 0,
-      vz: 0,
-      weapon: 'pulse',
-    },
-    actionNow
-  );
+  // Walk all 3 players legally into quiet SE exterior corner (34, 0, 34) / (34, 0, 31) / (35.2, 0, 31)
+  let t = walkWaypoints(sim, defId, [[34, 31]], actionNow + 20);
+  t = walkWaypoints(sim, medicId, [[35.2, 31]], t + 20);
+  t = walkWaypoints(sim, attId, [[34, 34]], t + 20);
 
-  // Body shots until lethal -> should trigger DBNO (downed: true) since MedicDef is standing!
-  const snapBefore = sim.buildSnapshot(actionNow + 10);
+  const snapBefore = sim.buildSnapshot(t + 10);
   const defBefore = snapBefore.players.find((p) => p.id === defId)!;
   assert.equal(defBefore.downed, false);
 
-  // Fire pulse body shots at chest height (y = 0.9m) until target enters DBNO
-  let t = actionNow + 100;
-  for (let i = 0; i < 20; i++) {
-    t += 180;
-    sim.step(t);
+  // Fire pulse body shots at chest height until target enters DBNO
+  const attPos = snapBefore.players.find((p) => p.id === attId)!;
+  const dx = defBefore.x - attPos.x;
+  const dz = defBefore.z - attPos.z;
+  const dLen = Math.hypot(dx, dz) || 1;
+  const dyBody = defBefore.y + 0.9 - (attPos.y + 1.62);
+  const bLen = Math.hypot(dx, dyBody, dz) || 1;
+
+  for (let i = 0; i < 24; i++) {
+    t += 220;
     sim.handleClientMessage(
       attId,
       {
         type: 'shoot',
-        origin: [34, 0.9, 34],
-        dir: [0, 0, -1],
+        origin: [attPos.x, attPos.y + 1.62, attPos.z],
+        dir: [dx / bLen, dyBody / bLen, dz / bLen],
         weapon: 'pulse',
         ads: true,
       },
@@ -230,17 +234,17 @@ test('1-tap headshot kills immediately while body lethal triggers DBNO and teamm
   assert.equal(afterRevive.downed, false, 'teammate revive should clear DBNO');
   assert.equal(afterRevive.hp, 50, 'revived player should recover to 50 HP');
 
-  // Now fire a 1-tap Headshot (hitY = 1.62m >= 76% of standing height) -> instant elimination bypassing DBNO!
+  // Now fire a 1-tap Headshot -> instant elimination bypassing DBNO!
   const hsTime = t + 4000;
   sim.step(hsTime);
-  // Make TargetDef stand up so head is at ~1.62m
+  const defStand = sim.buildSnapshot(hsTime).players.find((p) => p.id === defId)!;
   sim.handleClientMessage(
     defId,
     {
       type: 'state',
-      x: 34,
-      y: 0,
-      z: 31,
+      x: defStand.x,
+      y: defStand.y,
+      z: defStand.z,
       yaw: Math.PI,
       pitch: 0,
       vx: 0,
@@ -249,21 +253,28 @@ test('1-tap headshot kills immediately while body lethal triggers DBNO and teamm
       crouching: false,
       prone: false,
     },
-    hsTime
+    hsTime + 20
   );
+  const attHs = sim.buildSnapshot(hsTime + 20).players.find((p) => p.id === attId)!;
+  const hx = defStand.x - attHs.x;
+  const hz = defStand.z - attHs.z;
+  const hy = defStand.y + 1.62 - (attHs.y + 1.62);
+  const hLen = Math.hypot(hx, hy, hz) || 1;
+  void dLen;
+
   sim.handleClientMessage(
     attId,
     {
       type: 'shoot',
-      origin: [34, 1.62, 34],
-      dir: [0, 0, -1],
+      origin: [attHs.x, attHs.y + 1.62, attHs.z],
+      dir: [hx / hLen, hy / hLen, hz / hLen],
       weapon: 'pulse',
       ads: true,
     },
-    hsTime
+    hsTime + 40
   );
 
-  const afterHs = sim.buildSnapshot(hsTime + 20).players.find((p) => p.id === defId)!;
+  const afterHs = sim.buildSnapshot(hsTime + 60).players.find((p) => p.id === defId)!;
   assert.equal(afterHs.eliminated, true, '1-tap headshot should instantly eliminate target bypassing DBNO');
   assert.ok(
     messages.some((m) => m.type === 'elimination' && m.event.victimId === defId && m.event.headshot === true),
@@ -273,20 +284,27 @@ test('1-tap headshot kills immediately while body lethal triggers DBNO and teamm
 
 test('tactical yellow ping and security camera red-ping scan reveal enemies in snapshot', () => {
   const { sim } = createHarness('tactical');
+  const t0 = Date.now();
   const attId = sim.joinPlayer(null, 'Recon1', 'cobalt', 'tactical', 'sonar', { mapId: 'annex' });
   const defId = sim.joinPlayer(null, 'Anchor1', 'crimson', 'tactical', 'plate', { mapId: 'annex' });
 
-  sim.handleClientMessage(attId, { type: 'ping', x: 3.5, y: 1.2, z: -2.0, kind: 'yellow', label: 'BREACH HERE' });
-  const snapPing = sim.buildSnapshot(Date.now() + 20);
+  sim.handleClientMessage(attId, { type: 'ping', x: 3.5, y: 1.2, z: -2.0, kind: 'yellow', label: 'BREACH HERE' }, t0 + 10);
+  const snapPing = sim.buildSnapshot(t0 + 20);
   assert.ok(
     snapPing.tactical?.pings.some((p) => p.kind === 'yellow' && p.playerId === attId && p.label === 'BREACH HERE'),
     'yellow ping should appear in tactical snapshot'
   );
 
-  sim.handleClientMessage(attId, { type: 'cam_scan', targetIds: [defId] });
-  const snapScan = sim.buildSnapshot(Date.now() + 40);
+  // Scan defender using a real unobstructed security camera / recon drone LOS position inside Archive (above desk height)
+  const def = sim.buildSnapshot(t0 + 20).players.find((p) => p.id === defId)!;
+  sim.handleClientMessage(
+    attId,
+    { type: 'cam_scan', targetIds: [defId], camPos: [def.x, def.y + 2.0, def.z + 1.5] },
+    t0 + 30
+  );
+  const snapScan = sim.buildSnapshot(t0 + 40);
   const scannedTarget = snapScan.players.find((p) => p.id === defId)!;
-  assert.ok(scannedTarget.revealedUntil > Date.now(), 'cam_scan should reveal enemy player');
+  assert.ok(scannedTarget.revealedUntil > t0 + 40, 'cam_scan with valid LOS should reveal enemy player');
   assert.ok(
     snapScan.tactical?.pings.some((p) => p.kind === 'red' && p.playerId === attId),
     'cam_scan should place a red tactical ping'

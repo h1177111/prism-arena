@@ -13,9 +13,10 @@ interface TitleOverlayProps {
   operatorId: OperatorId;
   onSelectTab: (tab: 'combat' | 'operators') => void;
   onOpenRange: () => void;
-  onStart: () => void;
+  onStart: (roomOpts?: { createPrivate?: boolean; roomCode?: string }) => void;
   activeCombatants: number;
   touchEnabled: boolean;
+  roomError?: string | null;
 }
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
@@ -31,7 +32,9 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onStart,
   activeCombatants,
   touchEnabled,
+  roomError,
 }) => {
+  const [joinCode, setJoinCode] = React.useState('');
   const selectedOp = OPERATORS[operatorId];
   const selectedWeapon = WEAPONS[selectedOp.defaultWeapon];
 
@@ -245,6 +248,42 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           >
             Enter Map Vote
           </button>
+
+          {/* Private Lobby Room Controls */}
+          <div className="pt-2 border-t border-slate-800/80 space-y-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="create-private-room-btn"
+                onClick={() => onStart({ createPrivate: true })}
+                className="px-3 py-1.5 text-[11px] font-mono-num font-bold uppercase tracking-wider border border-cyan-500/60 bg-[#0d1c2e] text-cyan-200 hover:border-cyan-300 sci-chamfer-sm cursor-pointer shrink-0"
+              >
+                Create Private
+              </button>
+              <input
+                type="text"
+                maxLength={8}
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                placeholder="ROOM CODE"
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono-num uppercase tracking-widest text-slate-100 bg-[#080d18] border border-slate-700 focus:outline-none focus:border-amber-400"
+              />
+              <button
+                type="button"
+                data-testid="join-room-code-btn"
+                disabled={joinCode.trim().length < 4}
+                onClick={() => onStart({ roomCode: joinCode.trim() })}
+                className="px-3 py-1.5 text-[11px] font-mono-num font-bold uppercase tracking-wider border border-amber-400/70 bg-[#1c1710] text-amber-200 hover:border-amber-300 disabled:opacity-40 sci-chamfer-sm cursor-pointer shrink-0"
+              >
+                Join
+              </button>
+            </div>
+            {roomError && (
+              <div className="text-[11px] font-mono-num text-rose-300 bg-rose-950/50 border border-rose-500/50 px-2.5 py-1">
+                {roomError}
+              </div>
+            )}
+          </div>
         </form>
       </div>
 

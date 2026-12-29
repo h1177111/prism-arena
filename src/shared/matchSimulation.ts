@@ -1,8 +1,14 @@
 import {
+  BASE_MOVE_SPEED,
+  CROUCH_SPEED_MULTIPLIER,
+  GRAVITY,
   PLAYER_EYE_HEIGHT,
   PRONE_SPEED_MULTIPLIER,
+  RAPPEL_CLIMB_SPEED,
+  SPRINT_MULTIPLIER,
   clampToPrepStagingPosition,
   computeDamageBreakdown,
+  computeLeanCameraOffset,
   computeLeaningHitboxCenter,
   computeSpawnOffsetForIndex,
   findObjectiveSiteAt,
@@ -22,6 +28,9 @@ import {
   resolveHorizontalCollision,
   yawToForward,
 } from './arena.ts';
+import { LagCompensationHistory, MAX_LAG_COMP_MS } from './lagCompensation.ts';
+import { getMapSecurityCameras } from './siegeCameras.ts';
+import { validateClientMessage } from './validation.ts';
 import {
   DEFAULT_MAP_ID,
   MAP_LIST,
@@ -178,9 +187,23 @@ function turnTowardYaw(current: number, target: number, maxStep: number): number
 interface InternalPlayer extends PlayerState {
   lastFireAt: number;
   lastMeleeAt: number;
+  lastStateAt: number;
+  lastCamScanAt: number;
+  airborneSince: number;
+  jumpOriginY: number;
+  weaponEnergy: Record<WeaponId, number>;
+  disconnected: boolean;
   bot?: BotBrain;
   spawnIndex: number;
   pendingOperatorId?: OperatorId;
+}
+
+function makeFullWeaponEnergy(): Record<WeaponId, number> {
+  return {
+    pulse: WEAPONS.pulse.maxEnergy,
+    scatter: WEAPONS.scatter.maxEnergy,
+    rail: WEAPONS.rail.maxEnergy,
+  };
 }
 
 interface InternalGadget extends DeployedGadgetState {
@@ -259,6 +282,13 @@ export class ArenaSimulation {
 
   private nextEntitySeq = 1;
   private lastTickAt = Date.now();
+  private lagHistory = new LagCompensationHistory();
+  private roomMeta: {
+    roomCode?: string;
+    isPrivate?: boolean;
+    hostPlayerId?: string | null;
+    roomLocked?: boolean;
+  } = {};
   private botAttackWindowResetAt = 0;
   private botAttacksInWindow = 0;
   private activeSmokes: InternalGadget[] = [];
@@ -284,6 +314,46 @@ export class ArenaSimulation {
 
   public getMap(): MapDefinition {
     return getMapDefinition(this.mapId);
+  }
+
+  public setRoomMeta(meta: {
+    roomCode?: string;
+    isPrivate?: boolean;
+    hostPlayerId?: string | null;
+    roomLocked?: boolean;
+  }): void {
+    this.roomMeta = { ...meta };
+  }
+
+  public setPlayerDisconnected(playerId: string, disconnected: boolean): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.disconnected = disconnected;
+    if (disconnected) {
+      this.interactHeld.delete(playerId);
+      if (this.activeChannel?.playerId === playerId) {
+        this.activeChannel = null;
+      }
+    }
+  }
+
+  public swapPlayerTeam(playerId: string, now = Date.now()): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.team = p.team === 'cobalt' ? 'crimson' : 'cobalt';
+    p.selectedSpawnId = null;
+    this.respawnPlayer(p, undefined, now);
+    this.rebalanceBots();
+  }
+
+  public forceStartFromLobby(now = Date.now()): void {
+    if (this.lobbyStage === 'map_vote') {
+      this.mapId = this.computeWinningMap();
+      this.resetMapEntities(now);
+      this.finalizeDeployAndGoLive(now);
+    } else if (this.lobbyStage === 'deploy_select') {
+      this.finalizeDeployAndGoLive(now);
+    }
   }
 
   public initMatch(mode?: GameMode, mapId?: MapId, useSiegeLobby = false): void {
@@ -350,6 +420,7 @@ export class ArenaSimulation {
     this.tacticalPings = [];
     this.activeChannel = null;
     this.interactHeld.clear();
+    this.lagHistory.clear();
 
     this.destructibles.clear();
     this.brokenIds.clear();
@@ -470,7 +541,7 @@ export class ArenaSimulation {
       this.sink.sendToPlayer(existingPlayerId, {
         type: 'welcome',
         playerId: existingPlayerId,
-        snapshot: this.buildSnapshot(now),
+        snapshot: this.buildSnapshotForPlayer(existingPlayerId, now),
       });
       return existingPlayerId;
     }
@@ -539,6 +610,12 @@ export class ArenaSimulation {
       downedUntil: 0,
       lastFireAt: 0,
       lastMeleeAt: 0,
+      lastStateAt: now,
+      lastCamScanAt: 0,
+      airborneSince: 0,
+      jumpOriginY: 0,
+      weaponEnergy: makeFullWeaponEnergy(),
+      disconnected: false,
       spawnIndex: 0,
     };
     this.respawnPlayer(player, 0, now);
@@ -548,7 +625,7 @@ export class ArenaSimulation {
     this.sink.sendToPlayer(id, {
       type: 'welcome',
       playerId: id,
-      snapshot: this.buildSnapshot(now),
+      snapshot: this.buildSnapshotForPlayer(id, now),
     });
     return id;
   }
@@ -556,6 +633,7 @@ export class ArenaSimulation {
   public removePlayer(playerId: string): void {
     this.interactHeld.delete(playerId);
     this.humanVotes.delete(playerId);
+    this.lagHistory.delete(playerId);
     if (this.activeChannel?.playerId === playerId) {
       this.activeChannel = null;
     }
@@ -564,9 +642,11 @@ export class ArenaSimulation {
     }
   }
 
-  public handleClientMessage(playerId: string, msg: ClientMessage, now = Date.now()): void {
+  public handleClientMessage(playerId: string, rawMsg: ClientMessage, now = Date.now()): void {
     const player = this.players.get(playerId);
     if (!player) return;
+    const msg = validateClientMessage(rawMsg);
+    if (!msg) return;
 
     if (msg.type === 'vote_map') {
       if (!isValidMapId(msg.mapId) || this.lobbyStage !== 'map_vote') return;
@@ -618,31 +698,75 @@ export class ArenaSimulation {
       if (this.mode === 'tactical' && this.roundPhase === 'round_end') return;
 
       const map = this.getMap();
-      const anchor =
-        msg.rappelling && msg.rappelAnchorId
+      const dt = Math.max(0.02, Math.min(0.35, (now - player.lastStateAt) / 1000));
+      player.lastStateAt = now;
+
+      const wasRappelling = player.rappelling;
+      const prevAnchor =
+        wasRappelling && player.rappelAnchorId
+          ? map.rappels.find((r) => r.id === player.rappelAnchorId) ?? null
+          : null;
+
+      let anchor =
+        msg.rappelling && msg.rappelAnchorId && !player.downed
           ? map.rappels.find((r) => r.id === msg.rappelAnchorId) ?? null
           : null;
+
+      // Enforce rappel attach proximity (cannot attach to a distant rappel anchor across the map)
+      if (anchor && (!wasRappelling || player.rappelAnchorId !== anchor.id)) {
+        const dGround = Math.hypot(player.x - anchor.x, player.z - anchor.z);
+        const dTop = Math.hypot(player.x - anchor.topX, player.z - anchor.topZ);
+        const inHorizRange = Math.min(dGround, dTop) <= 2.85;
+        const inVertRange = player.y >= anchor.bottomY - 0.6 && player.y <= anchor.topY + 1.0;
+        if (!inHorizRange || !inVertRange) {
+          anchor = null;
+        }
+      }
 
       const wantProne = Boolean(msg.prone) && !Boolean(anchor);
       const wantCrouch = Boolean(msg.crouching) && !Boolean(anchor) && !wantProne;
 
+      const opMult = OPERATORS[player.operatorId]?.speedMultiplier ?? 1;
+      const maxSpeed =
+        (player.downed
+          ? 0.9
+          : wantProne
+            ? BASE_MOVE_SPEED * PRONE_SPEED_MULTIPLIER * opMult
+            : wantCrouch
+              ? BASE_MOVE_SPEED * CROUCH_SPEED_MULTIPLIER * opMult
+              : BASE_MOVE_SPEED * SPRINT_MULTIPLIER * opMult) *
+        (player.slowedUntil > now ? 0.72 : 1);
+
       if (anchor) {
         player.rappelling = true;
         player.rappelAnchorId = anchor.id;
-        const clampedY = Math.max(anchor.bottomY, Math.min(anchor.topY + 0.25, msg.y));
+        const maxVertStep = RAPPEL_CLIMB_SPEED * 1.5 * dt + 0.35;
+        const clampedDeltaY = Math.max(-maxVertStep, Math.min(maxVertStep, msg.y - player.y));
+        const clampedY = Math.max(anchor.bottomY, Math.min(anchor.topY + 0.25, player.y + clampedDeltaY));
         const frac = Math.max(0, Math.min(1, (clampedY - anchor.bottomY) / Math.max(0.1, anchor.topY - anchor.bottomY)));
-        // Hug wall line cleanly up to top edge
         player.x = anchor.x + (anchor.topX - anchor.x) * Math.max(0, (frac - 0.85) / 0.15);
         player.z = anchor.z + (anchor.topZ - anchor.z) * Math.max(0, (frac - 0.85) / 0.15);
         player.y = clampedY;
+        player.airborneSince = 0;
+        player.jumpOriginY = clampedY;
       } else {
         player.rappelling = false;
         player.rappelAnchorId = null;
+
+        // Enforce horizontal movement speed cap (prevents teleporting and speed hacks)
+        const dxReq = msg.x - player.x;
+        const dzReq = msg.z - player.z;
+        const distReq = Math.hypot(dxReq, dzReq);
+        const maxStep = maxSpeed * 1.32 * dt + 0.42;
+        const stepScale = distReq > maxStep && distReq > 1e-6 ? maxStep / distReq : 1;
+        const targetX = player.x + dxReq * stepScale;
+        const targetZ = player.z + dzReq * stepScale;
+
         const stanceH = getHitboxHeightForStance(wantCrouch, wantProne);
         const resolved = resolveHorizontalCollision(
-          msg.x,
-          msg.y,
-          msg.z,
+          targetX,
+          player.y,
+          targetZ,
           undefined,
           map.boxes,
           this.brokenIds,
@@ -662,18 +786,57 @@ export class ArenaSimulation {
           nextZ = staged.z;
         }
 
-        const floorY = groundHeightAt(nextX, nextZ, msg.y, map.boxes, map.ramps);
+        const floorY = groundHeightAt(nextX, nextZ, player.y, map.boxes, map.ramps);
+        if (player.y <= floorY + 0.12) {
+          player.airborneSince = 0;
+          player.jumpOriginY = floorY;
+        }
+
+        // Enforce vertical fly-hack & rappel-cancel anti-exploit caps
+        let nextY = msg.y;
+        const maxUpStep = 11.5 * dt + 0.45;
+        if (nextY > player.y + maxUpStep) {
+          nextY = player.y + maxUpStep;
+        }
+        // Rappel-cancel anti-exploit: detaching mid-wall never grants an upward boost
+        if (wasRappelling && prevAnchor && player.y < prevAnchor.topY - 0.35) {
+          nextY = Math.min(nextY, player.y + 0.15);
+        }
+        // Cap peak jump/mantle height above jump origin
+        const maxAirRise = 2.45;
+        if (nextY > player.jumpOriginY + maxAirRise && nextY > floorY + 0.2) {
+          nextY = Math.max(floorY, player.jumpOriginY + maxAirRise);
+        }
+        if (nextY > floorY + 0.15) {
+          if (player.airborneSince === 0) {
+            player.airborneSince = now;
+          } else if (now - player.airborneSince > 1700) {
+            nextY = Math.max(floorY, player.y - GRAVITY * dt * 0.5);
+          }
+        } else {
+          player.airborneSince = 0;
+          player.jumpOriginY = floorY;
+        }
+
         player.x = nextX;
         player.z = nextZ;
-        player.y = Math.max(floorY, Math.min(9.5, msg.y));
+        player.y = Math.max(floorY, Math.min(8.5, nextY));
       }
 
       player.yaw = Number.isFinite(msg.yaw) ? msg.yaw : player.yaw;
       player.pitch = Number.isFinite(msg.pitch)
         ? Math.max(-1.45, Math.min(1.45, msg.pitch))
         : player.pitch;
-      player.vx = Number.isFinite(msg.vx) ? msg.vx : 0;
-      player.vz = Number.isFinite(msg.vz) ? msg.vz : 0;
+      const reqSpeed = Math.hypot(msg.vx, msg.vz);
+      const maxVel = maxSpeed * 1.35;
+      if (reqSpeed > maxVel && reqSpeed > 1e-6) {
+        const vScale = maxVel / reqSpeed;
+        player.vx = msg.vx * vScale;
+        player.vz = msg.vz * vScale;
+      } else {
+        player.vx = Number.isFinite(msg.vx) ? msg.vx : 0;
+        player.vz = Number.isFinite(msg.vz) ? msg.vz : 0;
+      }
       player.crouching = player.downed ? false : wantCrouch;
       player.prone = player.downed ? true : wantProne;
       player.lean =
@@ -686,13 +849,25 @@ export class ArenaSimulation {
       }
 
       if (msg.weapon && WEAPONS[msg.weapon] && player.weapon !== msg.weapon) {
+        player.weaponEnergy[player.weapon] = player.energy;
         player.weapon = msg.weapon;
-        player.energy = Math.min(player.energy, WEAPONS[msg.weapon].maxEnergy);
-        if (player.energy <= 0) player.energy = WEAPONS[msg.weapon].maxEnergy;
+        player.energy = Math.min(player.weaponEnergy[msg.weapon], WEAPONS[msg.weapon].maxEnergy);
+        player.reloadingUntil = 0;
       }
+
+      this.lagHistory.record(player.id, {
+        time: now,
+        x: player.x,
+        y: player.y,
+        z: player.z,
+        yaw: player.yaw,
+        lean: player.lean,
+        crouching: player.crouching,
+        prone: player.prone,
+      });
     } else if (msg.type === 'shoot') {
       if (this.lobbyStage !== 'live' || player.downed) return;
-      this.handleShoot(player, msg.origin, msg.dir, msg.weapon, now, Boolean(msg.ads));
+      this.handleShoot(player, msg.origin, msg.dir, msg.weapon, now, Boolean(msg.ads), msg.shotDelayMs);
     } else if (msg.type === 'reload') {
       if (this.lobbyStage !== 'live' || player.downed) return;
       if (player.reloadingUntil <= now && !player.eliminated && player.deadUntil <= now) {
@@ -715,7 +890,7 @@ export class ArenaSimulation {
       this.handlePing(player, msg.x, msg.y, msg.z, msg.kind ?? 'yellow', msg.label, now);
     } else if (msg.type === 'cam_scan') {
       if (this.lobbyStage !== 'live') return;
-      this.handleCamScan(player, msg.targetIds, now);
+      this.handleCamScan(player, msg.targetIds, now, msg.camId, msg.camPos);
     } else if (msg.type === 'interact') {
       this.interactHeld.set(playerId, msg.active);
       if (msg.active) {
@@ -778,12 +953,37 @@ export class ArenaSimulation {
       } else {
         this.stepTactical(dt, now);
       }
+      for (const p of this.players.values()) {
+        if (!p.eliminated && p.deadUntil <= now) {
+          this.lagHistory.record(p.id, {
+            time: now,
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            yaw: p.yaw,
+            lean: p.lean,
+            crouching: p.crouching,
+            prone: p.prone,
+          });
+        }
+      }
     }
 
-    this.sink.broadcast({
-      type: 'snapshot',
-      snapshot: this.buildSnapshot(now),
-    });
+    if (this.mode === 'tactical') {
+      for (const p of this.players.values()) {
+        if (!p.isBot && !p.disconnected) {
+          this.sink.sendToPlayer(p.id, {
+            type: 'snapshot',
+            snapshot: this.buildSnapshotForPlayer(p.id, now),
+          });
+        }
+      }
+    } else {
+      this.sink.broadcast({
+        type: 'snapshot',
+        snapshot: this.buildSnapshot(now),
+      });
+    }
   }
 
   private stepClassic(dt: number, now: number): void {
@@ -808,6 +1008,7 @@ export class ArenaSimulation {
       if (player.reloadingUntil > 0 && now >= player.reloadingUntil) {
         player.reloadingUntil = 0;
         player.energy = WEAPONS[player.weapon].maxEnergy;
+        player.weaponEnergy[player.weapon] = player.energy;
       }
 
       this.checkPlayerPickups(player, now);
@@ -853,6 +1054,7 @@ export class ArenaSimulation {
       if (player.reloadingUntil > 0 && now >= player.reloadingUntil) {
         player.reloadingUntil = 0;
         player.energy = WEAPONS[player.weapon].maxEnergy;
+        player.weaponEnergy[player.weapon] = player.energy;
       }
 
       if (player.shieldActiveUntil > 0 && (now >= player.shieldActiveUntil || player.shieldDurability <= 0)) {
@@ -1716,6 +1918,7 @@ export class ArenaSimulation {
     if (actor.breachCharges <= 0 || actor.breachCooldownUntil > now || actor.jammedUntil > now) return;
 
     const map = this.getMap();
+    const safeOrigin = this.resolveSafeOrigin(actor, origin, map);
     const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
     const dx = dir[0] / len;
     const dy = dir[1] / len;
@@ -1723,9 +1926,9 @@ export class ArenaSimulation {
 
     // Raycast forward up to 4.8m so breach charge sticks onto the wall face!
     const hit = raycastArenaWallsWithHit(
-      origin[0],
-      origin[1],
-      origin[2],
+      safeOrigin[0],
+      safeOrigin[1],
+      safeOrigin[2],
       dx,
       dy,
       dz,
@@ -1734,8 +1937,8 @@ export class ArenaSimulation {
       this.brokenIds
     );
     const placeDist = Math.max(0.8, Math.min(4.2, hit.dist - 0.35));
-    const px = origin[0] + dx * placeDist;
-    const pz = origin[2] + dz * placeDist;
+    const px = safeOrigin[0] + dx * placeDist;
+    const pz = safeOrigin[2] + dz * placeDist;
     const resolved = resolveHorizontalCollision(px, actor.y, pz, 0.35, map.boxes, this.brokenIds);
     const py = Math.max(actor.y, groundHeightAt(resolved.x, resolved.z, actor.y, map.boxes, map.ramps));
 
@@ -1828,6 +2031,7 @@ export class ArenaSimulation {
     }
 
     const map = this.getMap();
+    origin = this.resolveSafeOrigin(actor, origin, map);
     const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
     const dx = dir[0] / len;
     const dy = dir[1] / len;
@@ -2501,6 +2705,12 @@ export class ArenaSimulation {
             downedUntil: 0,
             lastFireAt: 0,
             lastMeleeAt: 0,
+            lastStateAt: Date.now(),
+            lastCamScanAt: 0,
+            airborneSince: 0,
+            jumpOriginY: 0,
+            weaponEnergy: makeFullWeaponEnergy(),
+            disconnected: false,
             spawnIndex: spawnIdx,
             bot: {
               archetype: spec.archetype,
@@ -2593,6 +2803,7 @@ export class ArenaSimulation {
     player.maxShield = spec.baseShield;
     player.shield = spec.baseShield;
     player.energy = WEAPONS[player.weapon].maxEnergy;
+    player.weaponEnergy = makeFullWeaponEnergy();
     player.reloadingUntil = 0;
     player.invulnUntil = this.mode === 'classic' ? now + SPAWN_INVULN_MS : 0;
     player.deadUntil = 0;
@@ -2616,6 +2827,9 @@ export class ArenaSimulation {
     player.downed = false;
     player.downedUntil = 0;
     player.lastMeleeAt = 0;
+    player.lastStateAt = now;
+    player.airborneSince = 0;
+    player.jumpOriginY = sp.y;
     if (player.bot) {
       player.bot.lastCheckX = sp.x;
       player.bot.lastCheckZ = sp.z;
@@ -2683,13 +2897,58 @@ export class ArenaSimulation {
     }
   }
 
+  private computeAuthoritativeEye(actor: InternalPlayer, map: MapDefinition): [number, number, number] {
+    const eyeH = getEyeHeightForStance(actor.crouching, actor.prone);
+    const leanOff = computeLeanCameraOffset(
+      actor.x,
+      actor.y,
+      actor.z,
+      actor.yaw,
+      actor.lean,
+      eyeH,
+      map.boxes,
+      this.brokenIds
+    );
+    return [actor.x + leanOff.x, actor.y + eyeH + leanOff.y, actor.z + leanOff.z];
+  }
+
+  private resolveSafeOrigin(
+    actor: InternalPlayer,
+    clientOrigin: [number, number, number],
+    map: MapDefinition
+  ): [number, number, number] {
+    const auth = this.computeAuthoritativeEye(actor, map);
+    const offset = Math.hypot(
+      clientOrigin[0] - auth[0],
+      clientOrigin[1] - auth[1],
+      clientOrigin[2] - auth[2]
+    );
+    if (
+      offset <= 0.35 &&
+      hasLineOfSight(
+        auth[0],
+        auth[1],
+        auth[2],
+        clientOrigin[0],
+        clientOrigin[1],
+        clientOrigin[2],
+        map.boxes,
+        this.brokenIds
+      )
+    ) {
+      return clientOrigin;
+    }
+    return auth;
+  }
+
   private handleShoot(
     shooter: InternalPlayer,
     origin: [number, number, number],
     dir: [number, number, number],
     weaponId: WeaponId,
     now = Date.now(),
-    ads = false
+    ads = false,
+    shotDelayMs = 0
   ): void {
     if (this.phase !== 'active') return;
     if (shooter.eliminated || shooter.deadUntil > now || shooter.reloadingUntil > now) return;
@@ -2697,10 +2956,14 @@ export class ArenaSimulation {
 
     const map = this.getMap();
     const spec = WEAPONS[weaponId] || WEAPONS[shooter.weapon];
-    shooter.weapon = spec.id;
+    if (shooter.weapon !== spec.id) {
+      shooter.weaponEnergy[shooter.weapon] = shooter.energy;
+      shooter.weapon = spec.id;
+      shooter.energy = Math.min(shooter.weaponEnergy[spec.id], spec.maxEnergy);
+    }
     const overcharged = shooter.overchargeUntil > now;
     const minInterval = overcharged ? spec.fireIntervalMs * 0.72 : spec.fireIntervalMs;
-    if (now - shooter.lastFireAt < minInterval * 0.85) return;
+    if (now - shooter.lastFireAt < minInterval * 0.94) return;
 
     if (shooter.energy < spec.energyCost) {
       shooter.reloadingUntil = now + spec.reloadMs;
@@ -2713,17 +2976,16 @@ export class ArenaSimulation {
 
     shooter.lastFireAt = now;
     shooter.energy = Math.max(0, shooter.energy - spec.energyCost);
+    shooter.weaponEnergy[spec.id] = shooter.energy;
     if (shooter.energy === 0) {
       shooter.reloadingUntil = now + spec.reloadMs;
     }
 
-    const eyeH = getEyeHeightForStance(shooter.crouching, shooter.prone);
-    const authOx = shooter.x;
-    const authOy = shooter.y + eyeH;
-    const authOz = shooter.z;
-    const ox = Math.hypot(origin[0] - authOx, origin[2] - authOz) < 2.5 ? origin[0] : authOx;
-    const oy = Math.abs(origin[1] - authOy) < 1.5 ? origin[1] : authOy;
-    const oz = Math.hypot(origin[0] - authOx, origin[2] - authOz) < 2.5 ? origin[2] : authOz;
+    const [ox, oy, oz] = this.resolveSafeOrigin(shooter, origin, map);
+    const lagCompMs =
+      !shooter.isBot && Number.isFinite(shotDelayMs)
+        ? Math.max(0, Math.min(MAX_LAG_COMP_MS, shotDelayMs))
+        : 0;
 
     const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
     const baseDx = dir[0] / len;
@@ -2798,13 +3060,17 @@ export class ArenaSimulation {
           if (candidate.id === shooter.id || candidate.team === shooter.team) continue;
           if (candidate.eliminated || candidate.deadUntil > now || candidate.invulnUntil > now) continue;
 
-          const hitHeight = getHitboxHeightForStance(candidate.crouching, candidate.prone);
-          const hitCenter = computeLeaningHitboxCenter(
-            candidate.x,
-            candidate.z,
-            candidate.yaw,
-            candidate.lean
-          );
+          const hist = lagCompMs > 0 ? this.lagHistory.sampleAt(candidate.id, now - lagCompMs) : null;
+          const cx = hist ? hist.x : candidate.x;
+          const cy = hist ? hist.y : candidate.y;
+          const cz = hist ? hist.z : candidate.z;
+          const cYaw = hist ? hist.yaw : candidate.yaw;
+          const cLean = hist ? hist.lean : candidate.lean;
+          const cCrouch = hist ? hist.crouching : candidate.crouching;
+          const cProne = hist ? hist.prone : candidate.prone;
+
+          const hitHeight = getHitboxHeightForStance(cCrouch, cProne);
+          const hitCenter = computeLeaningHitboxCenter(cx, cz, cYaw, cLean);
           const t = rayIntersectsPlayerHitbox(
             ox,
             oy,
@@ -2813,7 +3079,7 @@ export class ArenaSimulation {
             dy,
             dz,
             hitCenter.x,
-            candidate.y,
+            cy,
             hitCenter.z,
             bestDist,
             0.62,
@@ -2825,7 +3091,7 @@ export class ArenaSimulation {
             hitGadget = null;
             hitDestructibleBox = null;
             const hitY = oy + dy * t;
-            hitHeadshot = !candidate.downed && hitY >= candidate.y + hitHeight * 0.76;
+            hitHeadshot = !candidate.downed && hitY >= cy + hitHeight * 0.76;
           }
         }
       }
@@ -2895,9 +3161,7 @@ export class ArenaSimulation {
     const dx = dir[0] / len;
     const dy = dir[1] / len;
     const dz = dir[2] / len;
-    const ox = origin[0];
-    const oy = origin[1];
-    const oz = origin[2];
+    const [ox, oy, oz] = this.resolveSafeOrigin(actor, origin, map);
 
     // 1. Check destructible barricades / glass within melee reach (1-hit smash!)
     const wallHit = raycastArenaWallsWithHit(ox, oy, oz, dx, dy, dz, MELEE_RANGE, map.boxes, this.brokenIds);
@@ -2994,18 +3258,65 @@ export class ArenaSimulation {
     });
   }
 
-  private handleCamScan(actor: InternalPlayer, targetIds: string[], now: number): void {
+  private handleCamScan(
+    actor: InternalPlayer,
+    targetIds: string[],
+    now: number,
+    camId?: string,
+    camPos?: [number, number, number]
+  ): void {
     if (!Array.isArray(targetIds) || targetIds.length === 0) return;
+    if (now - actor.lastCamScanAt < 2000) return;
+
+    const map = this.getMap();
+    let scanOrigin: [number, number, number] = this.computeAuthoritativeEye(actor, map);
+
+    if (camId) {
+      const camSpec = getMapSecurityCameras(this.mapId).find((c) => c.id === camId);
+      if (camSpec) {
+        scanOrigin = [camSpec.x, camSpec.y, camSpec.z];
+      }
+    } else if (camPos && actor.team === this.attackingTeam) {
+      scanOrigin = [
+        Math.max(-41, Math.min(41, camPos[0])),
+        Math.max(0.15, Math.min(8.0, camPos[1])),
+        Math.max(-41, Math.min(41, camPos[2])),
+      ];
+    }
+
     let scannedCount = 0;
     for (const tid of targetIds.slice(0, 6)) {
       const target = this.players.get(tid);
       if (!target || target.team === actor.team || target.eliminated || target.deadUntil > now) continue;
+      if (target.cloakUntil > now) continue;
+      const targetEyeY = target.y + getEyeHeightForStance(target.crouching, target.prone) * 0.72;
+      const dist = Math.hypot(
+        target.x - scanOrigin[0],
+        targetEyeY - scanOrigin[1],
+        target.z - scanOrigin[2]
+      );
+      if (dist > 38) continue;
+      if (
+        !hasLineOfSight(
+          scanOrigin[0],
+          scanOrigin[1],
+          scanOrigin[2],
+          target.x,
+          targetEyeY,
+          target.z,
+          map.boxes,
+          this.brokenIds
+        )
+      ) {
+        continue;
+      }
       target.revealedUntil = Math.max(target.revealedUntil, now + 4500);
       this.handlePing(actor, target.x, target.y + 1.55, target.z, 'red', target.name, now);
       this.shareTeamCallout(actor.team, target.x, target.y, target.z, target.id, now, 30);
       scannedCount += 1;
     }
     if (scannedCount > 0) {
+      actor.lastCamScanAt = now;
       actor.score += scannedCount * 20;
       this.sink.broadcast({
         type: 'tactical_event',
@@ -4464,6 +4775,7 @@ export class ArenaSimulation {
         reinforcements: p.reinforcements,
         downed: p.downed,
         downedUntil: p.downedUntil,
+        disconnected: p.disconnected || undefined,
       });
     }
 
@@ -4564,6 +4876,127 @@ export class ArenaSimulation {
       },
       tactical,
       winner: this.winner,
+      roomCode: this.roomMeta.roomCode,
+      isPrivate: this.roomMeta.isPrivate,
+      hostPlayerId: this.roomMeta.hostPlayerId,
+      roomLocked: this.roomMeta.roomLocked,
+    };
+  }
+
+  public buildSnapshotForPlayer(viewerId: string, now = Date.now()): MatchSnapshot {
+    const full = this.buildSnapshot(now);
+    if (this.mode !== 'tactical' || this.phase === 'ended' || this.roundPhase === 'round_end') {
+      return full;
+    }
+    const viewer = this.players.get(viewerId);
+    if (!viewer || viewer.eliminated || viewer.deadUntil > now) {
+      return full;
+    }
+
+    const map = this.getMap();
+    const livingAllies: InternalPlayer[] = [];
+    for (const p of this.players.values()) {
+      if (p.team === viewer.team && !p.eliminated && p.deadUntil <= now) {
+        livingAllies.push(p);
+      }
+    }
+
+    const viewerEyeY = viewer.y + getEyeHeightForStance(viewer.crouching, viewer.prone);
+
+    const filteredPlayers: PlayerState[] = full.players.map((p) => {
+      if (p.team === viewer.team || p.eliminated || p.deadUntil > now) {
+        return p;
+      }
+      const rawEnemy = this.players.get(p.id);
+      const distViewer = Math.hypot(p.x - viewer.x, p.z - viewer.z);
+      const isCloakedFar = p.cloakUntil > now && p.revealedUntil <= now && distViewer > 5.0;
+
+      let entitled =
+        p.revealedUntil > now ||
+        (rawEnemy ? now - rawEnemy.lastFireAt <= 650 : false) ||
+        (distViewer <= 9.0 && !isCloakedFar);
+
+      if (!entitled && !isCloakedFar) {
+        const targetEyeY = p.y + getEyeHeightForStance(p.crouching, p.prone) * 0.72;
+        for (const ally of livingAllies) {
+          const allyEyeY = ally.y + getEyeHeightForStance(ally.crouching, ally.prone);
+          if (this.hasLineOfSightWithSmoke(ally.x, allyEyeY, ally.z, p.x, targetEyeY, p.z)) {
+            entitled = true;
+            break;
+          }
+        }
+      }
+
+      if (!entitled) {
+        return {
+          ...p,
+          hidden: true,
+          x: 0,
+          y: -999,
+          z: 0,
+          vx: 0,
+          vz: 0,
+          yaw: 0,
+          pitch: 0,
+          lean: 0,
+          crouching: false,
+          prone: false,
+          rappelling: false,
+          rappelAnchorId: null,
+          hp: p.maxHp,
+          shield: p.maxShield,
+          energy: 0,
+          gadgetCharges: 0,
+          breachCharges: 0,
+          reinforcements: 0,
+          selectedSpawnId: null,
+        };
+      }
+
+      return {
+        ...p,
+        hidden: false,
+        selectedSpawnId: null,
+        gadgetCharges: 0,
+        breachCharges: 0,
+        reinforcements: 0,
+      };
+    });
+
+    const filteredGadgets = full.gadgets.filter((g) => {
+      if (g.team === viewer.team || g.kind === 'smoke_cloud' || g.kind === 'holo_barricade') {
+        return true;
+      }
+      const d = Math.hypot(g.x - viewer.x, g.z - viewer.z);
+      if (d <= 6.0) return true;
+      if (d <= 16.0) {
+        return hasLineOfSight(
+          viewer.x,
+          viewerEyeY,
+          viewer.z,
+          g.x,
+          g.y + 0.35,
+          g.z,
+          map.boxes,
+          this.brokenIds
+        );
+      }
+      return false;
+    });
+
+    const filteredTactical = full.tactical
+      ? {
+          ...full.tactical,
+          pings: full.tactical.pings.filter((pg) => pg.team === viewer.team),
+          sonarPulses: full.tactical.sonarPulses.filter((sp) => sp.team === viewer.team),
+        }
+      : undefined;
+
+    return {
+      ...full,
+      players: filteredPlayers,
+      gadgets: filteredGadgets,
+      tactical: filteredTactical,
     };
   }
 }
