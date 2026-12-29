@@ -5,6 +5,8 @@ export type OperatorId =
   | 'torrent'
   | 'bulwark'
   | 'visor'
+  | 'quell'
+  | 'glint'
   | 'plate'
   | 'mender'
   | 'static'
@@ -14,7 +16,11 @@ export type OperatorId =
   | 'veil'
   | 'wraith'
   | 'rampart'
-  | 'tether';
+  | 'tether'
+  | 'volt'
+  | 'prism'
+  | 'snare'
+  | 'aegis';
 
 export type OperatorRole = 'attacker' | 'defender' | 'flex';
 
@@ -35,6 +41,8 @@ export interface OperatorSpec {
   gadgetSummary: string;
   maxCharges: number;
   cooldownMs: number;
+  counters?: string[];
+  counteredBy?: string[];
 }
 
 export const OPERATORS: Record<OperatorId, OperatorSpec> = {
@@ -289,6 +297,128 @@ export const OPERATORS: Record<OperatorId, OperatorSpec> = {
     gadgetSummary: 'Plants a snare trap that slows nearby enemies by 45% and locks sprint/jump for 3.5s.',
     maxCharges: 2,
     cooldownMs: 3000,
+    counters: ['wraith', 'volt'],
+    counteredBy: ['static', 'quell'],
+  },
+  quell: {
+    id: 'quell',
+    codename: 'Quell',
+    role: 'attacker',
+    specialty: 'Anti-Gadget EMP',
+    accentHex: '#818cf8',
+    defaultWeapon: 'pulse',
+    archetype: 'striker',
+    maxHp: 110,
+    baseShield: 75,
+    speedRating: 2,
+    armorRating: 2,
+    speedMultiplier: 1.0,
+    gadgetName: 'EMP Disruptor Orb',
+    gadgetSummary: 'Throws a 0.9s EMP orb that disables and destroys defender electronics & cameras in 6.5m with LOS.',
+    maxCharges: 2,
+    cooldownMs: 3200,
+    counters: ['volt', 'static', 'siphon', 'arc', 'snare'],
+    counteredBy: ['siphon'],
+  },
+  glint: {
+    id: 'glint',
+    codename: 'Glint',
+    role: 'attacker',
+    specialty: 'Ranged Soft Breacher',
+    accentHex: '#fb923c',
+    defaultWeapon: 'pulse',
+    archetype: 'striker',
+    maxHp: 110,
+    baseShield: 75,
+    speedRating: 2,
+    armorRating: 2,
+    speedMultiplier: 1.0,
+    gadgetName: 'Breach Mortar',
+    gadgetSummary: 'Fires a delayed soft-breach shell shattering soft walls, barricades, shields & barbed wire from range.',
+    maxCharges: 2,
+    cooldownMs: 3400,
+    counters: ['rampart', 'aegis'],
+    counteredBy: ['siphon'],
+  },
+  volt: {
+    id: 'volt',
+    codename: 'Volt',
+    role: 'defender',
+    specialty: 'Wall Denial Specialist',
+    accentHex: '#38bdf8',
+    defaultWeapon: 'scatter',
+    archetype: 'striker',
+    maxHp: 100,
+    baseShield: 75,
+    speedRating: 3,
+    armorRating: 1,
+    speedMultiplier: 1.06,
+    gadgetName: 'Shock Clamp',
+    gadgetSummary: 'Electrifies reinforced walls & hatches to destroy attacker breach charges on contact and zap intruders.',
+    maxCharges: 3,
+    cooldownMs: 2400,
+    counters: ['cinder'],
+    counteredBy: ['quell'],
+  },
+  prism: {
+    id: 'prism',
+    codename: 'Prism',
+    role: 'defender',
+    specialty: 'Optic Recon Defender',
+    accentHex: '#22d3ee',
+    defaultWeapon: 'pulse',
+    archetype: 'striker',
+    maxHp: 110,
+    baseShield: 75,
+    speedRating: 2,
+    armorRating: 2,
+    speedMultiplier: 1.0,
+    gadgetName: 'Optic Sticky Cam',
+    gadgetSummary: 'Deploys 2 extra destructible wide-angle sticky cameras onto walls or ceilings for team intel.',
+    maxCharges: 2,
+    cooldownMs: 2500,
+    counters: ['wraith', 'veil'],
+    counteredBy: ['quell', 'sonar'],
+  },
+  snare: {
+    id: 'snare',
+    codename: 'Snare',
+    role: 'defender',
+    specialty: 'Doorway Trap Specialist',
+    accentHex: '#f43f5e',
+    defaultWeapon: 'scatter',
+    archetype: 'striker',
+    maxHp: 110,
+    baseShield: 75,
+    speedRating: 2,
+    armorRating: 2,
+    speedMultiplier: 1.0,
+    gadgetName: 'Laser Trip-Mine',
+    gadgetSummary: 'Mounts a doorway LOS laser trap dealing 50 blast damage when an attacker crosses the beam.',
+    maxCharges: 3,
+    cooldownMs: 2200,
+    counters: ['visor', 'torrent'],
+    counteredBy: ['quell'],
+  },
+  aegis: {
+    id: 'aegis',
+    codename: 'Aegis',
+    role: 'defender',
+    specialty: 'Cryo Area Anchor',
+    accentHex: '#67e8f9',
+    defaultWeapon: 'pulse',
+    archetype: 'bastion',
+    maxHp: 125,
+    baseShield: 80,
+    speedRating: 1,
+    armorRating: 3,
+    speedMultiplier: 0.92,
+    gadgetName: 'Cryo-Mist Valve',
+    gadgetSummary: 'Places a frost canister that slows enemies in LOS by 45% to stall objective plants and pushes.',
+    maxCharges: 2,
+    cooldownMs: 3000,
+    counters: ['bulwark', 'cinder'],
+    counteredBy: ['quell', 'glint'],
   },
 };
 
@@ -299,10 +429,12 @@ export const ATTACKER_DEFAULT_POOL: OperatorId[] = [
   'torrent',
   'bulwark',
   'visor',
-  'sonar',
-  'veil',
   'tether',
+  'veil',
+  'sonar',
   'wraith',
+  'quell',
+  'glint',
 ];
 
 export const DEFENDER_DEFAULT_POOL: OperatorId[] = [
@@ -312,8 +444,10 @@ export const DEFENDER_DEFAULT_POOL: OperatorId[] = [
   'arc',
   'siphon',
   'rampart',
-  'wraith',
-  'sonar',
+  'volt',
+  'prism',
+  'snare',
+  'aegis',
 ];
 
 export function getOperatorPrimaryOptions(opId: OperatorId): WeaponId[] {
@@ -325,7 +459,7 @@ export function getOperatorPrimaryOptions(opId: OperatorId): WeaponId[] {
 
 export function getSecondaryGadgetOptions(isAttacker: boolean): SecondaryGadgetId[] {
   return isAttacker
-    ? ['breach_charge', 'hard_breach_charge', 'smoke_canister']
+    ? ['breach_charge', 'hard_breach_charge', 'smoke_canister', 'frag_grenade', 'flash_grenade', 'claymore']
     : ['impact_charge', 'barbed_wire', 'deploy_shield'];
 }
 

@@ -35,6 +35,7 @@ import {
   sampleWeaponRecoil,
   type WeaponAttachments,
 } from '../shared/gunplay.ts';
+import { isDefenderPickupableGadget } from '../shared/gadgets.ts';
 import { computeAudioOcclusion, resolveSurfaceMaterial } from '../shared/intel.ts';
 import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
@@ -276,6 +277,7 @@ export interface EngineHudFrame {
   droneJammed: boolean;
   droneCharges: number;
   placeableCameras: number;
+  flashedAlpha: number;
   carryingDefuser: boolean;
 }
 
@@ -331,6 +333,7 @@ export interface EngineCallbacks {
     active: boolean;
   }) => void;
   onPlaceCameraCommand?: (origin: [number, number, number], dir: [number, number, number]) => void;
+  onPickupGadgetCommand?: (gadgetId?: string) => void;
   onDropDefuserCommand?: () => void;
   onContextLoss?: (lost: boolean) => void;
 }
@@ -1433,6 +1436,22 @@ export class LaserArenaEngine {
   public setInteractHeld(active: boolean): void {
     if (this.phase !== 'playing' && active) return;
     if (active && this.tryToggleRappel()) return;
+    if (active && this.latestSnapshot?.mode === 'tactical' && this.localPlayerId) {
+      const me = this.snapshotPlayerMap.get(this.localPlayerId);
+      if (me && !me.eliminated && !me.downed) {
+        const ownPickup = this.latestSnapshot.gadgets.find(
+          (g) =>
+            g.ownerId === me.id &&
+            isDefenderPickupableGadget(g.kind) &&
+            Math.hypot(g.x - this.px, g.z - this.pz) <= 2.4 &&
+            Math.abs(g.y - this.py) <= 1.8
+        );
+        if (ownPickup) {
+          this.callbacks.onPickupGadgetCommand?.(ownPickup.id);
+          return;
+        }
+      }
+    }
     if (this.interactDown === active) return;
     this.interactDown = active;
     this.callbacks.onInteractChange(active);
@@ -4251,6 +4270,16 @@ export class LaserArenaEngine {
             return box.kind === 'barricade' ? 'Hold [F] Barricade Doorway' : 'Hold [F] Barricade Window';
           }
         }
+        const ownGadget = this.latestSnapshot.gadgets.find(
+          (g) =>
+            g.ownerId === me.id &&
+            isDefenderPickupableGadget(g.kind) &&
+            Math.hypot(g.x - this.px, g.z - this.pz) <= 2.4 &&
+            Math.abs(g.y - this.py) <= 1.8
+        );
+        if (ownGadget) {
+          return '[F] Pick Up Unused Gadget';
+        }
       }
     }
 
@@ -4423,6 +4452,10 @@ export class LaserArenaEngine {
       droneJammed: Boolean(myDrone && myDrone.jammedUntil > nowEpoch),
       droneCharges: isRange ? 0 : me?.droneCharges ?? 0,
       placeableCameras: isRange ? 0 : me?.placeableCameras ?? 0,
+      flashedAlpha:
+        !isRange && me?.flashedUntil && me.flashedUntil > nowEpoch
+          ? Math.min(1, (me.flashedUntil - nowEpoch) / 2600)
+          : 0,
       carryingDefuser: Boolean(
         !isRange &&
           this.localPlayerId &&

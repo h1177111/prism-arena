@@ -20,6 +20,9 @@ export type SecondaryGadgetId =
   | 'breach_charge'
   | 'hard_breach_charge'
   | 'smoke_canister'
+  | 'frag_grenade'
+  | 'flash_grenade'
+  | 'claymore'
   | 'impact_charge'
   | 'barbed_wire'
   | 'deploy_shield';
@@ -35,7 +38,17 @@ export type GadgetKind =
   | 'interceptor_pylon'
   | 'smoke_cloud'
   | 'holo_barricade'
-  | 'stasis_anchor';
+  | 'stasis_anchor'
+  | 'shock_clamp'
+  | 'trip_mine'
+  | 'cryo_valve'
+  | 'barbed_wire'
+  | 'deploy_shield'
+  | 'claymore'
+  | 'frag_grenade'
+  | 'flash_grenade'
+  | 'emp_orb'
+  | 'breach_mortar';
 
 export type TacticalEventKind =
   | 'round_start'
@@ -80,7 +93,12 @@ export type TacticalEventKind =
   | 'drone_destroyed'
   | 'camera_destroyed'
   | 'camera_placed'
-  | 'opponent_identified';
+  | 'opponent_identified'
+  | 'barbed_wire_rustle'
+  | 'gadget_pickup'
+  | 'emp_disable'
+  | 'electrified_destroy'
+  | 'flash_blind';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -221,6 +239,7 @@ export interface PlayerState {
   chambered?: boolean;
   droneCharges?: number;
   placeableCameras?: number;
+  flashedUntil?: number;
 }
 
 export interface PickupState {
@@ -271,6 +290,7 @@ export interface DeployedGadgetState {
   chargesLeft: number;
   armAt: number;
   expiresAt: number;
+  attachedBoxId?: string;
 }
 
 export interface SonarPingSnapshot {
@@ -604,6 +624,10 @@ export type ClientMessage =
       type: 'place_camera';
       origin: [number, number, number];
       dir: [number, number, number];
+    }
+  | {
+      type: 'pickup_gadget';
+      gadgetId?: string;
     }
   | {
       type: 'restart';

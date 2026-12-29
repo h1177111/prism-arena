@@ -38,6 +38,11 @@ import {
   worldPointToSurfaceUV,
 } from './destruction.ts';
 import {
+  evaluateGadgetPlacement,
+  hasGadgetLineOfSight,
+  isDefenderPickupableGadget,
+} from './gadgets.ts';
+import {
   BARREL_SPECS,
   DEFAULT_ATTACHMENTS,
   TACTICAL_WEAPON_PROFILES,
@@ -87,6 +92,7 @@ import {
   type ClientMessage,
   type DeployedGadgetState,
   type DestructibleState,
+  type GadgetKind,
   type EliminationEvent,
   type GameMode,
   type LobbyStage,
@@ -255,6 +261,7 @@ interface InternalPlayer extends PlayerState {
   stanching: boolean;
   droneCharges: number;
   placeableCameras: number;
+  flashedUntil: number;
   bot?: BotBrain;
   spawnIndex: number;
   pendingOperatorId?: OperatorId;
@@ -982,6 +989,7 @@ export class ArenaSimulation {
       stanching: false,
       droneCharges: this.mode === 'tactical' && team === this.attackingTeam ? 2 : 0,
       placeableCameras: this.mode === 'tactical' && team === this.defendingTeam ? 1 : 0,
+      flashedUntil: 0,
       spawnIndex: 0,
     };
     this.respawnPlayer(player, 0, now);
@@ -1216,6 +1224,12 @@ export class ArenaSimulation {
       if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
       if (player.team !== this.defendingTeam || player.placeableCameras <= 0) return;
       this.handlePlaceCamera(player, msg.origin, msg.dir, now);
+      return;
+    }
+
+    if (msg.type === 'pickup_gadget') {
+      if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
+      this.handlePickupGadget(player, msg.gadgetId, now);
       return;
     }
 
@@ -2725,12 +2739,35 @@ export class ArenaSimulation {
 
   private stepGadgets(now: number): void {
     this.sonarPulses = this.sonarPulses.filter((p) => p.expiresAt > now);
+    const map = this.getMap();
+
+    // First pass: Electrified walls/clamps destroy nearby enemy breaching charges on contact!
+    for (const clamp of this.gadgets) {
+      if (clamp.kind !== 'shock_clamp' || clamp.hp <= 0 || clamp.expiresAt <= now) continue;
+      for (const other of this.gadgets) {
+        if (other.team === clamp.team || other.hp <= 0 || other.expiresAt <= now) continue;
+        if (other.kind !== 'thermic_charge' && other.kind !== 'breach_charge') continue;
+        if (Math.hypot(other.x - clamp.x, other.z - clamp.z) <= 2.4 && Math.abs(other.y - clamp.y) <= 2.2) {
+          other.hp = 0;
+          other.expiresAt = now;
+          this.sink.broadcast({
+            type: 'tactical_event',
+            kind: 'electrified_destroy',
+            team: clamp.team,
+            x: other.x,
+            y: other.y + 0.4,
+            z: other.z,
+            label: 'Breach Destroyed by Electricity',
+          });
+        }
+      }
+    }
 
     const remaining: InternalGadget[] = [];
     for (const g of this.gadgets) {
       if (g.expiresAt <= now || g.hp <= 0) continue;
 
-      if ((g.kind === 'thermic_charge' || g.kind === 'breach_charge') && now >= g.armAt) {
+      if ((g.kind === 'thermic_charge' || g.kind === 'breach_charge' || g.kind === 'frag_grenade' || g.kind === 'breach_mortar') && now >= g.armAt) {
         const owner = this.players.get(g.ownerId) ?? null;
         this.triggerExplosion(
           g.x,
@@ -2743,20 +2780,221 @@ export class ArenaSimulation {
           g.id,
           g.team
         );
+        // Explosives also destroy nearby enemy barbed wire, deployable shields, and traps with LOS!
+        for (const other of this.gadgets) {
+          if (other.id === g.id || other.hp <= 0 || other.expiresAt <= now) continue;
+          if (
+            Math.hypot(other.x - g.x, other.z - g.z) <= g.radius &&
+            Math.abs(other.y - g.y) <= 2.4 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, other.x, other.y + 0.35, other.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            other.hp = 0;
+            other.expiresAt = now;
+          }
+        }
+        continue;
+      }
+
+      if (g.kind === 'flash_grenade' && now >= g.armAt) {
+        for (const p of this.players.values()) {
+          if (p.eliminated || p.deadUntil > now) continue;
+          const dist = Math.hypot(p.x - g.x, p.z - g.z);
+          if (
+            dist <= g.radius &&
+            Math.abs(p.y - g.y) <= 2.8 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 1.35, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            p.flashedUntil = Math.max(p.flashedUntil, now + 2600);
+          }
+        }
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'flash_blind',
+          team: g.team,
+          x: g.x,
+          y: g.y + 0.4,
+          z: g.z,
+          label: 'Flash Detonated',
+        });
+        continue;
+      }
+
+      if (g.kind === 'emp_orb' && now >= g.armAt) {
+        const electronicKinds = new Set<GadgetKind>([
+          'shock_clamp',
+          'disruptor_node',
+          'arc_coil',
+          'interceptor_pylon',
+          'trip_mine',
+          'cryo_valve',
+        ]);
+        let disabledCount = 0;
+        for (const other of this.gadgets) {
+          if (other.team === g.team || other.hp <= 0 || other.expiresAt <= now) continue;
+          if (!electronicKinds.has(other.kind)) continue;
+          if (
+            Math.hypot(other.x - g.x, other.z - g.z) <= g.radius &&
+            Math.abs(other.y - g.y) <= 2.8 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.4, g.z, other.x, other.y + 0.35, other.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            other.hp = 0;
+            other.expiresAt = now;
+            disabledCount += 1;
+          }
+        }
+        for (const cam of this.cameras) {
+          if (cam.team === g.team || cam.destroyed) continue;
+          if (
+            Math.hypot(cam.x - g.x, cam.z - g.z) <= g.radius &&
+            Math.abs(cam.y - g.y) <= 3.5 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.4, g.z, cam.x, cam.y, cam.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            cam.destroyed = true;
+            cam.hp = 0;
+            disabledCount += 1;
+          }
+        }
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'emp_disable',
+          team: g.team,
+          playerId: g.ownerId,
+          x: g.x,
+          y: g.y + 0.4,
+          z: g.z,
+          label: disabledCount > 0 ? `EMP Disabled ${disabledCount} Device(s)` : 'EMP Pulse',
+        });
         continue;
       }
 
       if (g.kind === 'disruptor_node') {
         for (const p of this.players.values()) {
           if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
-          if (Math.hypot(p.x - g.x, p.z - g.z) <= g.radius && Math.abs(p.y - g.y) <= 2.4) {
+          const dist = Math.hypot(p.x - g.x, p.z - g.z);
+          if (
+            dist <= g.radius &&
+            Math.abs(p.y - g.y) <= 2.4 &&
+            (dist <= 1.25 ||
+              hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 0.9, p.z, map.boxes, this.brokenIds, this.destructibles))
+          ) {
             p.jammedUntil = Math.max(p.jammedUntil, now + 450);
+          }
+        }
+      } else if (g.kind === 'shock_clamp' && now >= g.nextTriggerAt) {
+        for (const p of this.players.values()) {
+          if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
+          if (
+            Math.hypot(p.x - g.x, p.z - g.z) <= g.radius &&
+            Math.abs(p.y - g.y) <= 1.8 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.4, g.z, p.x, p.y + 0.9, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            g.nextTriggerAt = now + 1200;
+            const owner = this.players.get(g.ownerId) ?? null;
+            this.applyDirectDamage(p, owner, 10, 'pulse', now);
+            break;
+          }
+        }
+      } else if (g.kind === 'barbed_wire') {
+        for (const p of this.players.values()) {
+          if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
+          if (
+            Math.hypot(p.x - g.x, p.z - g.z) <= g.radius &&
+            Math.abs(p.y - g.y) <= 1.4 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.25, g.z, p.x, p.y + 0.6, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            p.slowedUntil = Math.max(p.slowedUntil, now + 450);
+            if (now >= g.nextTriggerAt) {
+              g.nextTriggerAt = now + 1200;
+              this.sink.broadcast({
+                type: 'tactical_event',
+                kind: 'barbed_wire_rustle',
+                team: g.team,
+                playerId: p.id,
+                x: g.x,
+                y: g.y + 0.2,
+                z: g.z,
+                label: 'Barbed Wire Rustle',
+              });
+            }
+          }
+        }
+      } else if (g.kind === 'claymore' && now >= g.armAt && g.chargesLeft > 0) {
+        const fwd = yawToForward(g.yaw);
+        for (const p of this.players.values()) {
+          if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
+          const dx = p.x - g.x;
+          const dz = p.z - g.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist <= g.radius && Math.abs(p.y - g.y) <= 1.6) {
+            const dot = dist > 0.05 ? (dx * fwd.x + dz * fwd.z) / dist : 1;
+            if (
+              dot >= 0.35 &&
+              hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 0.85, p.z, map.boxes, this.brokenIds, this.destructibles)
+            ) {
+              g.chargesLeft = 0;
+              g.hp = 0;
+              const owner = this.players.get(g.ownerId) ?? null;
+              this.applyDirectDamage(p, owner, 95, 'pulse', now);
+              this.sink.broadcast({
+                type: 'tactical_event',
+                kind: 'gadget_trigger',
+                team: g.team,
+                playerId: p.id,
+                x: g.x,
+                y: g.y + 0.35,
+                z: g.z,
+                label: 'Claymore Detonated',
+              });
+              break;
+            }
+          }
+        }
+        if (g.chargesLeft <= 0) continue;
+      } else if (g.kind === 'trip_mine' && now >= g.armAt && g.chargesLeft > 0) {
+        for (const p of this.players.values()) {
+          if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
+          if (
+            Math.hypot(p.x - g.x, p.z - g.z) <= g.radius &&
+            Math.abs(p.y - g.y) <= 1.8 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 0.9, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            g.chargesLeft = 0;
+            g.hp = 0;
+            const owner = this.players.get(g.ownerId) ?? null;
+            this.applyDirectDamage(p, owner, 50, 'pulse', now);
+            this.sink.broadcast({
+              type: 'tactical_event',
+              kind: 'gadget_trigger',
+              team: g.team,
+              playerId: p.id,
+              x: g.x,
+              y: g.y + 0.4,
+              z: g.z,
+              label: 'Laser Trip-Mine Triggered',
+            });
+            break;
+          }
+        }
+        if (g.chargesLeft <= 0) continue;
+      } else if (g.kind === 'cryo_valve' && now >= g.nextTriggerAt) {
+        for (const p of this.players.values()) {
+          if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
+          if (
+            Math.hypot(p.x - g.x, p.z - g.z) <= g.radius &&
+            Math.abs(p.y - g.y) <= 2.0 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 0.9, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
+            p.slowedUntil = Math.max(p.slowedUntil, now + 1200);
           }
         }
       } else if (g.kind === 'arc_coil' && g.chargesLeft > 0 && now >= g.nextTriggerAt) {
         for (const p of this.players.values()) {
           if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
-          if (Math.hypot(p.x - g.x, p.z - g.z) <= g.radius && Math.abs(p.y - g.y) <= 1.8) {
+          if (
+            Math.hypot(p.x - g.x, p.z - g.z) <= g.radius &&
+            Math.abs(p.y - g.y) <= 1.8 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 0.9, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
             g.chargesLeft -= 1;
             g.nextTriggerAt = now + 1800;
             p.slowedUntil = Math.max(p.slowedUntil, now + 2200);
@@ -2780,7 +3018,11 @@ export class ArenaSimulation {
         let triggered = false;
         for (const p of this.players.values()) {
           if (p.team === g.team || p.eliminated || p.deadUntil > now) continue;
-          if (Math.hypot(p.x - g.x, p.z - g.z) <= g.radius && Math.abs(p.y - g.y) <= 2.0) {
+          if (
+            Math.hypot(p.x - g.x, p.z - g.z) <= g.radius &&
+            Math.abs(p.y - g.y) <= 2.0 &&
+            hasGadgetLineOfSight(g.x, g.y + 0.35, g.z, p.x, p.y + 0.9, p.z, map.boxes, this.brokenIds, this.destructibles)
+          ) {
             p.slowedUntil = Math.max(p.slowedUntil, now + 3500);
             triggered = true;
           }
@@ -3094,7 +3336,11 @@ export class ArenaSimulation {
       if (g.kind !== 'interceptor_pylon' || g.team === actor.team || g.chargesLeft <= 0 || g.hp <= 0) {
         continue;
       }
-      if (Math.hypot(g.x - resolved.x, g.z - resolved.z) <= g.radius && Math.abs(g.y - py) <= 3.0) {
+      if (
+        Math.hypot(g.x - resolved.x, g.z - resolved.z) <= g.radius &&
+        Math.abs(g.y - py) <= 3.0 &&
+        hasGadgetLineOfSight(g.x, g.y + 0.45, g.z, resolved.x, py + 0.35, resolved.z, map.boxes, this.brokenIds, this.destructibles)
+      ) {
         actor.breachCharges -= 1;
         actor.breachCooldownUntil = now + 2200;
         g.chargesLeft -= 1;
@@ -3203,6 +3449,166 @@ export class ArenaSimulation {
       return;
     }
 
+    if (actor.secondaryGadget === 'frag_grenade' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'frag_grenade',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 4.8,
+        hp: 25,
+        maxHp: 25,
+        chargesLeft: 1,
+        armAt: now + 1600,
+        expiresAt: now + 4000,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Frag Grenade Thrown',
+      });
+      return;
+    }
+
+    if (actor.secondaryGadget === 'flash_grenade' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'flash_grenade',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 10.0,
+        hp: 25,
+        maxHp: 25,
+        chargesLeft: 1,
+        armAt: now + 1200,
+        expiresAt: now + 3500,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Flash Grenade Thrown',
+      });
+      return;
+    }
+
+    if (actor.secondaryGadget === 'claymore' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'claymore',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 2.5,
+        hp: 20,
+        maxHp: 20,
+        chargesLeft: 1,
+        armAt: now + 800,
+        expiresAt: now + 240000,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Claymore Armed',
+      });
+      return;
+    }
+
+    if (actor.secondaryGadget === 'barbed_wire' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'barbed_wire',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 1.85,
+        hp: 60,
+        maxHp: 60,
+        chargesLeft: 1,
+        armAt: now,
+        expiresAt: now + 240000,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Barbed Wire Deployed',
+      });
+      return;
+    }
+
+    if (actor.secondaryGadget === 'deploy_shield' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'deploy_shield',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 1.6,
+        hp: 160,
+        maxHp: 160,
+        chargesLeft: 1,
+        armAt: now,
+        expiresAt: now + 240000,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Deployable Shield Set',
+      });
+      return;
+    }
+
     this.gadgets.push({
       id: `gadget-${this.nextEntitySeq++}`,
       kind: 'breach_charge',
@@ -3285,7 +3691,11 @@ export class ArenaSimulation {
         if (g.kind !== 'interceptor_pylon' || g.team === actor.team || g.chargesLeft <= 0 || g.hp <= 0) {
           continue;
         }
-        if (Math.hypot(g.x - tx, g.z - tz) <= g.radius && Math.abs(g.y - ty) <= 3.0) {
+        if (
+          Math.hypot(g.x - tx, g.z - tz) <= g.radius &&
+          Math.abs(g.y - ty) <= 3.0 &&
+          hasGadgetLineOfSight(g.x, g.y + 0.45, g.z, tx, ty + 0.35, tz, map.boxes, this.brokenIds, this.destructibles)
+        ) {
           g.chargesLeft -= 1;
           if (g.chargesLeft <= 0) g.expiresAt = now;
           this.sink.broadcast({
@@ -3840,7 +4250,228 @@ export class ArenaSimulation {
         });
         break;
       }
+
+      case 'quell': {
+        const pos = placeForward(5.5);
+        if (checkIntercepted(pos.x, pos.y, pos.z)) return;
+        this.gadgets.push({
+          id: `gadget-${this.nextEntitySeq++}`,
+          kind: 'emp_orb',
+          operatorId: 'quell',
+          ownerId: actor.id,
+          team: actor.team,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          yaw: actor.yaw,
+          radius: 6.5,
+          hp: 30,
+          maxHp: 30,
+          chargesLeft: 1,
+          armAt: now + 900,
+          expiresAt: now + 3000,
+          nextTriggerAt: 0,
+        });
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'gadget_deploy',
+          team: actor.team,
+          playerId: actor.id,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          label: 'EMP Orb Thrown',
+        });
+        break;
+      }
+
+      case 'glint': {
+        const pos = placeForward(9.5);
+        if (checkIntercepted(pos.x, pos.y, pos.z)) return;
+        this.gadgets.push({
+          id: `gadget-${this.nextEntitySeq++}`,
+          kind: 'breach_mortar',
+          operatorId: 'glint',
+          ownerId: actor.id,
+          team: actor.team,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          yaw: actor.yaw,
+          radius: 4.5,
+          hp: 30,
+          maxHp: 30,
+          chargesLeft: 1,
+          armAt: now + 1100,
+          expiresAt: now + 3500,
+          nextTriggerAt: 0,
+        });
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'gadget_deploy',
+          team: actor.team,
+          playerId: actor.id,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          label: 'Breach Mortar Fired',
+        });
+        break;
+      }
+
+      case 'volt': {
+        const preview = evaluateGadgetPlacement(
+          this.resolveSafeOrigin(actor, origin, map),
+          [dx, dy, dz],
+          'shock_clamp',
+          map.boxes,
+          this.brokenIds,
+          this.destructibles,
+          3.8
+        );
+        const pos = preview.valid ? { x: preview.x, y: preview.y, z: preview.z } : placeForward(2.0);
+        this.gadgets.push({
+          id: `gadget-${this.nextEntitySeq++}`,
+          kind: 'shock_clamp',
+          operatorId: 'volt',
+          ownerId: actor.id,
+          team: actor.team,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          yaw: actor.yaw,
+          radius: 1.6,
+          hp: 40,
+          maxHp: 40,
+          chargesLeft: 1,
+          armAt: now,
+          expiresAt: now + 240000,
+          attachedBoxId: preview.attachedBoxId,
+          nextTriggerAt: 0,
+        });
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'gadget_deploy',
+          team: actor.team,
+          playerId: actor.id,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          label: 'Shock Clamp Electrified',
+        });
+        break;
+      }
+
+      case 'prism': {
+        const prevCams = actor.placeableCameras;
+        actor.placeableCameras += 1;
+        this.handlePlaceCamera(actor, origin, dir, now);
+        if (actor.placeableCameras > prevCams) {
+          actor.placeableCameras = prevCams;
+        }
+        break;
+      }
+
+      case 'snare': {
+        const pos = placeForward(2.4);
+        this.gadgets.push({
+          id: `gadget-${this.nextEntitySeq++}`,
+          kind: 'trip_mine',
+          operatorId: 'snare',
+          ownerId: actor.id,
+          team: actor.team,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          yaw: actor.yaw,
+          radius: 2.2,
+          hp: 30,
+          maxHp: 30,
+          chargesLeft: 1,
+          armAt: now + 600,
+          expiresAt: now + 240000,
+          nextTriggerAt: 0,
+        });
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'gadget_deploy',
+          team: actor.team,
+          playerId: actor.id,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          label: 'Laser Trip-Mine Armed',
+        });
+        break;
+      }
+
+      case 'aegis': {
+        const pos = placeForward(3.4);
+        this.gadgets.push({
+          id: `gadget-${this.nextEntitySeq++}`,
+          kind: 'cryo_valve',
+          operatorId: 'aegis',
+          ownerId: actor.id,
+          team: actor.team,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          yaw: actor.yaw,
+          radius: 4.2,
+          hp: 55,
+          maxHp: 55,
+          chargesLeft: 1,
+          armAt: now,
+          expiresAt: now + 240000,
+          nextTriggerAt: 0,
+        });
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'gadget_deploy',
+          team: actor.team,
+          playerId: actor.id,
+          x: pos.x,
+          y: pos.y,
+          z: pos.z,
+          label: 'Cryo-Mist Valve Deployed',
+        });
+        break;
+      }
     }
+  }
+
+  private handlePickupGadget(player: InternalPlayer, gadgetId: string | undefined, now: number): void {
+    let best: InternalGadget | null = null;
+    let bestDist = 2.6;
+    for (const g of this.gadgets) {
+      if (g.ownerId !== player.id || g.hp <= 0 || g.expiresAt <= now) continue;
+      if (!isDefenderPickupableGadget(g.kind)) continue;
+      if (gadgetId && g.id !== gadgetId) continue;
+      const d = Math.hypot(g.x - player.x, g.z - player.z);
+      if (d <= bestDist && Math.abs(g.y - player.y) <= 1.8) {
+        bestDist = d;
+        best = g;
+      }
+    }
+    if (!best) return;
+
+    best.hp = 0;
+    best.expiresAt = now;
+    if (best.kind === 'barbed_wire' || best.kind === 'deploy_shield') {
+      player.breachCharges = Math.min(player.maxBreachCharges, player.breachCharges + 1);
+    } else {
+      player.gadgetCharges = Math.min(player.maxGadgetCharges, player.gadgetCharges + 1);
+    }
+    this.sink.broadcast({
+      type: 'tactical_event',
+      kind: 'gadget_pickup',
+      team: player.team,
+      playerId: player.id,
+      x: best.x,
+      y: best.y + 0.3,
+      z: best.z,
+      label: 'Gadget Retrieved',
+    });
   }
 
   private applyOperatorStats(player: InternalPlayer, opId: OperatorId): void {
@@ -3971,6 +4602,7 @@ export class ArenaSimulation {
             stanching: false,
             droneCharges: this.mode === 'tactical' && isAttacker ? 2 : 0,
             placeableCameras: this.mode === 'tactical' && !isAttacker ? 1 : 0,
+            flashedUntil: 0,
             spawnIndex: spawnIdx,
             bot: {
               archetype: spec.archetype,
@@ -4077,6 +4709,7 @@ export class ArenaSimulation {
     player.friendlyDamageDealt = 0;
     player.droneCharges = this.mode === 'tactical' && player.team === this.attackingTeam ? 2 : 0;
     player.placeableCameras = this.mode === 'tactical' && player.team === this.defendingTeam ? 1 : 0;
+    player.flashedUntil = 0;
     player.maxHp = spec.maxHp;
     player.hp = spec.maxHp;
     player.maxShield = spec.baseShield;
@@ -4383,7 +5016,7 @@ export class ArenaSimulation {
         if (g.team === shooter.team || g.hp <= 0 || g.expiresAt <= now) continue;
         if (g.kind === 'smoke_cloud' || g.kind === 'vest_crate') continue;
         const t =
-          g.kind === 'holo_barricade'
+          g.kind === 'holo_barricade' || g.kind === 'deploy_shield'
             ? rayIntersectsOrientedBarricade(ox, oy, oz, dx, dy, dz, g.x, g.y, g.z, g.yaw, bestDist)
             : rayIntersectsSphere(ox, oy, oz, dx, dy, dz, g.x, g.y + 0.35, g.z, 0.42, bestDist);
         if (t !== null && t < bestDist) {
@@ -6524,6 +7157,7 @@ export class ArenaSimulation {
             : undefined,
         droneCharges: this.mode === 'tactical' ? p.droneCharges : undefined,
         placeableCameras: this.mode === 'tactical' ? p.placeableCameras : undefined,
+        flashedUntil: p.flashedUntil > now ? p.flashedUntil : undefined,
       });
     }
 
@@ -6545,6 +7179,7 @@ export class ArenaSimulation {
         chargesLeft: g.chargesLeft,
         armAt: g.armAt,
         expiresAt: g.expiresAt,
+        attachedBoxId: g.attachedBoxId,
       }));
 
     const votes: MapVoteTally[] = MAP_LIST.map((m) => {

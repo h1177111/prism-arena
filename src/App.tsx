@@ -111,6 +111,7 @@ const INITIAL_HUD: EngineHudFrame = {
   droneJammed: false,
   droneCharges: 0,
   placeableCameras: 0,
+  flashedAlpha: 0,
   carryingDefuser: false,
 };
 
@@ -463,6 +464,9 @@ export default function App() {
       },
       onPlaceCameraCommand: (origin, dir) => {
         sendMessage({ type: 'place_camera', origin, dir });
+      },
+      onPickupGadgetCommand: (gadgetId) => {
+        sendMessage({ type: 'pickup_gadget', gadgetId });
       },
       onDropDefuserCommand: () => {
         sendMessage({ type: 'drop_defuser' });

@@ -1209,6 +1209,22 @@ class SoundEngine {
       this.playWallChunkBreak('hatch', worldPos);
       return;
     }
+    if (kind === 'barbed_wire_rustle') {
+      this.playWallChunkBreak('barricade', worldPos);
+      return;
+    }
+    if (kind === 'gadget_pickup') {
+      this.playCamSwitch();
+      return;
+    }
+    if (kind === 'emp_disable' || kind === 'electrified_destroy') {
+      this.playSteelRicochet(worldPos);
+      return;
+    }
+    if (kind === 'flash_blind') {
+      this.playExplosion(volumeScale * 0.55, worldPos);
+      return;
+    }
     if (kind === 'drone_destroyed' || kind === 'camera_destroyed') {
       this.playGlassBreak(volumeScale * 0.72, worldPos);
       return;

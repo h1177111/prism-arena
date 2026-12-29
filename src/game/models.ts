@@ -46,7 +46,7 @@ const WEAPON_MODEL_FILES: Record<WeaponId, string> = {
   sidearm: MODEL_FILES.weapon_pulse,
 };
 
-const GADGET_MODEL_FILES: Record<GadgetKind, string> = {
+const GADGET_MODEL_FILES: Partial<Record<GadgetKind, string>> = {
   thermic_charge: 'gadget_thermic_charge.glb',
   breach_charge: 'gadget_breach_charge.glb',
   vest_crate: 'gadget_vest_crate.glb',
@@ -3118,16 +3118,66 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
     return group;
   }
 
+  if (kind === 'deploy_shield') {
+    const shieldMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.35,
+      metalness: 0.72,
+    });
+    const slitMat = new THREE.MeshStandardMaterial({
+      color: 0x93c5fd,
+      transparent: true,
+      opacity: 0.45,
+      roughness: 0.15,
+    });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.12, 0.14), shieldMat);
+    base.position.y = 0.56;
+    group.add(base);
+    const slit = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.16, 0.16), slitMat);
+    slit.position.y = 0.88;
+    group.add(slit);
+    return group;
+  }
+
+  if (kind === 'barbed_wire') {
+    const wireMat = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      roughness: 0.4,
+      metalness: 0.85,
+      wireframe: true,
+    });
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.16, 6, 16), wireMat);
+    coil.rotation.x = Math.PI / 2;
+    coil.position.y = 0.16;
+    group.add(coil);
+    return group;
+  }
+
+  if (kind === 'claymore' || kind === 'trip_mine') {
+    const mine = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, 0.1), metalMat);
+    mine.position.y = 0.22;
+    group.add(mine);
+    const laserMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.7 });
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.02, 1.4), laserMat);
+    beam.position.set(0, 0.24, -0.75);
+    group.add(beam);
+    return group;
+  }
+
   const accentHex =
-    kind === 'thermic_charge'
+    kind === 'thermic_charge' || kind === 'frag_grenade' || kind === 'breach_mortar'
       ? 0xf97316
       : kind === 'disruptor_node'
         ? 0xa855f7
-        : kind === 'arc_coil'
+        : kind === 'arc_coil' || kind === 'shock_clamp'
           ? 0x0ea5e9
-          : kind === 'interceptor_pylon'
+          : kind === 'interceptor_pylon' || kind === 'cryo_valve'
             ? 0x14b8a6
-            : 0xec4899;
+            : kind === 'emp_orb'
+              ? 0x818cf8
+              : kind === 'flash_grenade'
+                ? 0xfef08a
+                : 0xec4899;
 
   const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.22, 10), metalMat);
   plinth.position.y = 0.11;
@@ -3160,6 +3210,24 @@ export function buildGadgetVisual(kind: GadgetKind, team: TeamId): THREE.Group {
 
   mountGadgetModel(group, kind, team, [plinth, core]);
   return group;
+}
+
+export function buildPlacementPreviewVisual(): {
+  group: THREE.Group;
+  mat: THREE.MeshBasicMaterial;
+} {
+  const group = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x14b8a6,
+    transparent: true,
+    opacity: 0.42,
+    wireframe: true,
+  });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 0.4), mat);
+  box.position.y = 0.225;
+  group.add(box);
+  group.visible = false;
+  return { group, mat };
 }
 
 export interface RangeHitDot {

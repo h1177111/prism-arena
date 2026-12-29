@@ -22,6 +22,9 @@ const VALID_SECONDARY_GADGETS = new Set<string>([
   'breach_charge',
   'hard_breach_charge',
   'smoke_canister',
+  'frag_grenade',
+  'flash_grenade',
+  'claymore',
   'impact_charge',
   'barbed_wire',
   'deploy_shield',
@@ -401,6 +404,16 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
         type: 'place_camera',
         origin: [msg.origin[0], msg.origin[1], msg.origin[2]],
         dir: [msg.dir[0], msg.dir[1], msg.dir[2]],
+      };
+    }
+
+    case 'pickup_gadget': {
+      if (msg.gadgetId !== undefined && (typeof msg.gadgetId !== 'string' || msg.gadgetId.length > 48)) {
+        return null;
+      }
+      return {
+        type: 'pickup_gadget',
+        gadgetId: msg.gadgetId,
       };
     }
 

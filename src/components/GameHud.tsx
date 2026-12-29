@@ -159,7 +159,17 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         ? 'Hard Breach'
         : localPlayer?.secondaryGadget === 'smoke_canister'
           ? 'Smoke Canister'
-          : 'Breach Charge';
+          : localPlayer?.secondaryGadget === 'frag_grenade'
+            ? 'Frag Grenade'
+            : localPlayer?.secondaryGadget === 'flash_grenade'
+              ? 'Flash Grenade'
+              : localPlayer?.secondaryGadget === 'claymore'
+                ? 'Claymore'
+                : localPlayer?.secondaryGadget === 'barbed_wire'
+                  ? 'Barbed Wire'
+                  : localPlayer?.secondaryGadget === 'deploy_shield'
+                    ? 'Deploy Shield'
+                    : 'Breach Charge';
   const defenderPool = tac?.defenderReinforcementPool ?? hud.reinforcements;
   const mapSize = 136;
   const toMapCoord = (worldVal: number) =>
@@ -194,6 +204,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
+      {/* Flashbang Whiteout Overlay */}
+      {hud.flashedAlpha > 0.02 && (
+        <div
+          className="fixed inset-0 z-30 pointer-events-none bg-white"
+          style={{ opacity: Math.min(0.95, hud.flashedAlpha) }}
+        />
+      )}
+
       {/* Subtle Peripheral Hit Confirmation Color Pulse */}
       {hud.hitPulseAlpha > 0.03 && (
         <div
