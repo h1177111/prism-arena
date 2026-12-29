@@ -64,6 +64,10 @@ const RadarStaticLayer = React.memo(function RadarStaticLayer({
             !b.id.startsWith('wall-') &&
             b.kind !== 'floor_slab' &&
             b.kind !== 'soft_wall' &&
+            b.kind !== 'soft_floor' &&
+            b.kind !== 'hatch' &&
+            b.kind !== 'barricade' &&
+            b.kind !== 'light_prop' &&
             b.kind !== 'glass'
         )
         .map((box) => {
@@ -145,6 +149,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
       .length ?? 0;
 
   const isAttacker = isTactical && tac ? hud.team === tac.attackingTeam : false;
+  const localPlayer = localPlayerId
+    ? snapshot?.players.find((p) => p.id === localPlayerId)
+    : undefined;
+  const secondaryGadgetLabel =
+    localPlayer?.secondaryGadget === 'impact_charge'
+      ? 'Impact Charge'
+      : localPlayer?.secondaryGadget === 'hard_breach_charge'
+        ? 'Hard Breach'
+        : localPlayer?.secondaryGadget === 'smoke_canister'
+          ? 'Smoke Canister'
+          : 'Breach Charge';
+  const defenderPool = tac?.defenderReinforcementPool ?? hud.reinforcements;
   const mapSize = 136;
   const toMapCoord = (worldVal: number) =>
     ((worldVal + ARENA_HALF_SIZE) / (ARENA_HALF_SIZE * 2)) * mapSize;
@@ -261,11 +277,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           >
             <RadarStaticLayer mapId={mapDef.id} mapSize={mapSize} />
 
-            {/* Intact Destructibles (Soft Walls & Tempered Glass) */}
+            {/* Intact Destructibles (Soft Walls, Hatches, Barricades & Tempered Glass) */}
             {mapDef.boxes
               .filter(
                 (b) =>
-                  (b.kind === 'soft_wall' || b.kind === 'glass') &&
+                  (b.kind === 'soft_wall' ||
+                    b.kind === 'glass' ||
+                    b.kind === 'barricade' ||
+                    b.kind === 'hatch') &&
                   !brokenSet.has(b.id)
               )
               .map((box) => {
@@ -273,7 +292,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                 const y = toMapCoord(box.minZ);
                 const w = Math.max(1.8, toMapCoord(box.maxX) - x);
                 const h = Math.max(1.8, toMapCoord(box.maxZ) - y);
-                const isReinforced = box.kind === 'soft_wall' && reinforcedSet.has(box.id);
+                const isReinforced =
+                  (box.kind === 'soft_wall' || box.kind === 'hatch') &&
+                  reinforcedSet.has(box.id);
                 return (
                   <rect
                     key={box.id}
@@ -284,11 +305,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                     fill={
                       isReinforced
                         ? '#60a5fa'
-                        : box.kind === 'soft_wall'
-                          ? '#f59e0b'
-                          : '#38bdf8'
+                        : box.kind === 'hatch'
+                          ? '#d97706'
+                          : box.kind === 'soft_wall' || box.kind === 'barricade'
+                            ? '#f59e0b'
+                            : '#38bdf8'
                     }
-                    opacity={isReinforced ? 0.98 : 0.9}
+                    stroke={box.kind === 'hatch' ? '#fef3c7' : undefined}
+                    strokeWidth={box.kind === 'hatch' ? 0.8 : undefined}
+                    opacity={isReinforced ? 0.98 : box.kind === 'hatch' ? 0.78 : 0.9}
                   />
                 );
               })}
@@ -971,7 +996,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                     : tac.channelState.action === 'defuse'
                       ? 'Defusing Charge'
                       : tac.channelState.action === 'reinforce'
-                        ? 'Reinforcing Steel Wall'
+                        ? tac.channelState.siteId.includes('hatch')
+                          ? 'Reinforcing Steel Hatch'
+                          : 'Reinforcing Steel Wall'
                         : tac.channelState.action === 'barricade'
                           ? 'Deploying Barricade'
                           : `Reviving ${tac.channelState.siteId}`}
@@ -1300,7 +1327,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               }`}
             >
               <span className="text-[10px] sm:text-xs font-semibold truncate">
-                [G] Breach Charge
+                [G] {secondaryGadgetLabel}
               </span>
               <span className="text-[10px] sm:text-xs font-mono-num shrink-0 text-orange-300">
                 {hud.breachCooldownSec > 0
@@ -1342,8 +1369,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               className="hidden sm:flex items-center justify-between gap-2 w-72 px-2.5 py-1 sci-panel sci-chamfer-sm text-[10px] font-mono-num text-slate-300"
             >
               {isTactical && !isAttacker ? (
-                <span className={hud.reinforcements > 0 ? 'text-sky-300 font-bold' : 'text-slate-500'}>
-                  REINF {hud.reinforcements}/2
+                <span className={defenderPool > 0 ? 'text-sky-300 font-bold' : 'text-slate-500'}>
+                  REINF POOL {defenderPool}/10
                 </span>
               ) : (
                 <span className="text-slate-400">[SPACE] VAULT</span>

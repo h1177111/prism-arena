@@ -8,6 +8,10 @@ export type ArenaBoxKind =
   | 'base_arch'
   | 'floor_slab'
   | 'soft_wall'
+  | 'soft_floor'
+  | 'hatch'
+  | 'barricade'
+  | 'light_prop'
   | 'glass';
 
 export interface ArenaBox {
@@ -224,8 +228,22 @@ const ANNEX_BOXES: ArenaBox[] = [
   { id: 'anx-desk-c1', minX: -14, maxX: -11.5, minY: 0, maxY: 1.4, minZ: -3.5, maxZ: 3.5, kind: 'cover' },
   { id: 'anx-desk-e1', minX: 11.5, maxX: 14, minY: 0, maxY: 1.4, minZ: -3.5, maxZ: 3.5, kind: 'cover' },
 
-  // 2F Floor Slabs (y = 3.4..3.8, non-overlapping flush seams, leaving stairwells open!)
-  { id: 'anx-slab-main', minX: -20, maxX: 20, minY: 3.4, maxY: 3.8, minZ: -18, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
+  // Interior Doorway Barricade & Destructible Ceiling Light (1F)
+  { id: 'anx-bar-1', minX: 7.4, maxX: 7.6, minY: 0, maxY: 2.75, minZ: -2, maxZ: 2, kind: 'barricade', maxHp: 90 },
+  { id: 'anx-light-1', minX: -0.8, maxX: 0.8, minY: 3.1, maxY: 3.35, minZ: -0.4, maxZ: 0.4, kind: 'light_prop', maxHp: 15 },
+
+  // 2F Floor Slabs, Hatches & Soft Floor (y = 3.4..3.8, strictly non-overlapping flush seams!)
+  { id: 'anx-slab-north', minX: -20, maxX: 20, minY: 3.4, maxY: 3.8, minZ: -18, maxZ: -14, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-slab-hr-w', minX: -20, maxX: -2, minY: 3.4, maxY: 3.8, minZ: -14, maxZ: -11.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-hatch-archive', minX: -2, maxX: 0.2, minY: 3.4, maxY: 3.8, minZ: -14, maxZ: -11.8, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'anx-slab-hr-m', minX: 0.2, maxX: 12, minY: 3.4, maxY: 3.8, minZ: -14, maxZ: -11.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-hatch-east', minX: 12, maxX: 14.2, minY: 3.4, maxY: 3.8, minZ: -14, maxZ: -11.8, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'anx-slab-hr-e', minX: 14.2, maxX: 20, minY: 3.4, maxY: 3.8, minZ: -14, maxZ: -11.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-slab-mid-n', minX: -20, maxX: 20, minY: 3.4, maxY: 3.8, minZ: -11.8, maxZ: -2, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-slab-sf-w', minX: -20, maxX: -3, minY: 3.4, maxY: 3.8, minZ: -2, maxZ: 2, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-soft-floor-1', minX: -3, maxX: 3, minY: 3.4, maxY: 3.8, minZ: -2, maxZ: 2, kind: 'soft_floor', walkableTop: true, maxHp: 220 },
+  { id: 'anx-slab-sf-e', minX: 3, maxX: 20, minY: 3.4, maxY: 3.8, minZ: -2, maxZ: 2, kind: 'floor_slab', walkableTop: true },
+  { id: 'anx-slab-mid-s', minX: -20, maxX: 20, minY: 3.4, maxY: 3.8, minZ: 2, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
   { id: 'anx-slab-south', minX: -7.5, maxX: 7.5, minY: 3.4, maxY: 3.8, minZ: 7.5, maxZ: 18, kind: 'floor_slab', walkableTop: true },
   { id: 'anx-balc-w', minX: -22.2, maxX: -20, minY: 3.4, maxY: 3.8, minZ: -7.5, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
   { id: 'anx-balc-e', minX: 20, maxX: 22.2, minY: 3.4, maxY: 3.8, minZ: -7.5, maxZ: 7.5, kind: 'floor_slab', walkableTop: true },
@@ -308,8 +326,20 @@ const FOUNDRY_BOXES: ArenaBox[] = [
   { id: 'fnd-soft-mid1', minX: -3.5, maxX: 3.5, minY: 0, maxY: 3.4, minZ: -6, maxZ: -5.4, kind: 'soft_wall', maxHp: 140 },
   { id: 'fnd-cov-core', minX: -2.2, maxX: 2.2, minY: 0, maxY: 1.45, minZ: 2.5, maxZ: 4.0, kind: 'cover' },
 
-  // 2F Control Mezzanine Slabs (non-overlapping flush seams, South open for stairs)
-  { id: 'fnd-slab-n', minX: -22, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -19, maxZ: -6, kind: 'floor_slab', walkableTop: true },
+  // Foundry Doorway Barricade & Ceiling Light
+  { id: 'fnd-bar-1', minX: -2.2, maxX: 2.2, minY: 0, maxY: 2.75, minZ: -18.7, maxZ: -18.5, kind: 'barricade', maxHp: 90 },
+  { id: 'fnd-light-1', minX: -0.8, maxX: 0.8, minY: 3.1, maxY: 3.35, minZ: -10.4, maxZ: -9.6, kind: 'light_prop', maxHp: 15 },
+
+  // 2F Control Mezzanine Slabs, Hatches & Soft Floor (strictly non-overlapping flush seams)
+  { id: 'fnd-slab-n-back', minX: -22, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -19, maxZ: -15, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-slab-n-w', minX: -22, maxX: -1, minY: 3.4, maxY: 3.8, minZ: -15, maxZ: -12.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-hatch-north', minX: -1, maxX: 1.2, minY: 3.4, maxY: 3.8, minZ: -15, maxZ: -12.8, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'fnd-slab-n-m', minX: 1.2, maxX: 14, minY: 3.4, maxY: 3.8, minZ: -15, maxZ: -12.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-hatch-east', minX: 14, maxX: 16.2, minY: 3.4, maxY: 3.8, minZ: -15, maxZ: -12.8, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'fnd-slab-n-e', minX: 16.2, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -15, maxZ: -12.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-slab-n-fw', minX: -22, maxX: -4, minY: 3.4, maxY: 3.8, minZ: -12.8, maxZ: -6, kind: 'floor_slab', walkableTop: true },
+  { id: 'fnd-soft-floor-1', minX: -4, maxX: 4, minY: 3.4, maxY: 3.8, minZ: -12.8, maxZ: -6, kind: 'soft_floor', walkableTop: true, maxHp: 220 },
+  { id: 'fnd-slab-n-fe', minX: 4, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -12.8, maxZ: -6, kind: 'floor_slab', walkableTop: true },
   { id: 'fnd-slab-w', minX: -22, maxX: -12, minY: 3.4, maxY: 3.8, minZ: -6, maxZ: 9, kind: 'floor_slab', walkableTop: true },
   { id: 'fnd-slab-e', minX: 12, maxX: 22, minY: 3.4, maxY: 3.8, minZ: -6, maxZ: 9, kind: 'floor_slab', walkableTop: true },
   // 2F North Control Room Glass Observation Wall (looking over 1F Turbine Floor!)
@@ -371,8 +401,20 @@ const ESTATE_BOXES: ArenaBox[] = [
   { id: 'est-int-3', minX: 5.9, maxX: 6.5, minY: 0, maxY: 3.4, minZ: 4, maxZ: 15.2, kind: 'wall' },
   { id: 'est-table-1', minX: -2.4, maxX: 2.4, minY: 0, maxY: 1.25, minZ: -1.2, maxZ: 1.2, kind: 'cover' },
 
-  // 2F Gallery Slab (non-overlapping flush seam with North rappel terrace)
-  { id: 'est-slab-main', minX: -18, maxX: 18, minY: 3.4, maxY: 3.8, minZ: -16, maxZ: 5, kind: 'floor_slab', walkableTop: true },
+  // Estate Doorway Barricade & Ceiling Light
+  { id: 'est-bar-1', minX: -2.2, maxX: 2.2, minY: 0, maxY: 2.75, minZ: -15.7, maxZ: -15.5, kind: 'barricade', maxHp: 90 },
+  { id: 'est-light-1', minX: -0.8, maxX: 0.8, minY: 3.1, maxY: 3.35, minZ: 1.5, maxZ: 2.3, kind: 'light_prop', maxHp: 15 },
+
+  // 2F Gallery Slabs, Hatches & Soft Floor (strictly non-overlapping flush seams)
+  { id: 'est-slab-n', minX: -18, maxX: 18, minY: 3.4, maxY: 3.8, minZ: -16, maxZ: -4, kind: 'floor_slab', walkableTop: true },
+  { id: 'est-slab-hw', minX: -18, maxX: -12, minY: 3.4, maxY: 3.8, minZ: -4, maxZ: -1.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'est-hatch-parlor', minX: -12, maxX: -9.8, minY: 3.4, maxY: 3.8, minZ: -4, maxZ: -1.8, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'est-slab-hm', minX: -9.8, maxX: 9.8, minY: 3.4, maxY: 3.8, minZ: -4, maxZ: -1.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'est-hatch-dining', minX: 9.8, maxX: 12, minY: 3.4, maxY: 3.8, minZ: -4, maxZ: -1.8, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'est-slab-he', minX: 12, maxX: 18, minY: 3.4, maxY: 3.8, minZ: -4, maxZ: -1.8, kind: 'floor_slab', walkableTop: true },
+  { id: 'est-slab-sw', minX: -18, maxX: -3, minY: 3.4, maxY: 3.8, minZ: -1.8, maxZ: 5, kind: 'floor_slab', walkableTop: true },
+  { id: 'est-soft-floor-1', minX: -3, maxX: 3, minY: 3.4, maxY: 3.8, minZ: -1.8, maxZ: 5, kind: 'soft_floor', walkableTop: true, maxHp: 220 },
+  { id: 'est-slab-se', minX: 3, maxX: 18, minY: 3.4, maxY: 3.8, minZ: -1.8, maxZ: 5, kind: 'floor_slab', walkableTop: true },
   { id: 'est-slab-balc-n', minX: -6, maxX: 6, minY: 3.4, maxY: 3.8, minZ: -18.5, maxZ: -16, kind: 'floor_slab', walkableTop: true },
   { id: 'est-glass-2fn', minX: -4, maxX: 4, minY: 3.8, maxY: 6.4, minZ: -15.8, maxZ: -15.4, kind: 'glass', maxHp: 30 },
   { id: 'est-2f-soft', minX: -0.3, maxX: 0.3, minY: 3.8, maxY: 7.0, minZ: -12, maxZ: -4, kind: 'soft_wall', maxHp: 140 },
@@ -427,9 +469,24 @@ const LABYRINTH_BOXES: ArenaBox[] = [
   { id: 'lab-mid-cov-w', minX: -10.5, maxX: -8.8, minY: 0, maxY: 1.75, minZ: -5, maxZ: 5, kind: 'cover' },
   { id: 'lab-mid-cov-e', minX: 8.8, maxX: 10.5, minY: 0, maxY: 1.75, minZ: -5, maxZ: 5, kind: 'cover' },
 
-  // North & South Elevated Observation Decks (y = 2.6, with glass railings & exterior rappels!)
-  { id: 'lab-deck-n', minX: -8.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: -30, maxZ: -22, kind: 'floor_slab', walkableTop: true },
-  { id: 'lab-deck-s', minX: -8.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: 22, maxZ: 30, kind: 'floor_slab', walkableTop: true },
+  // Labyrinth Doorway Barricade & Ceiling Light
+  { id: 'lab-bar-1', minX: 0, maxX: 4.5, minY: 0, maxY: 2.75, minZ: -14.2, maxZ: -14.0, kind: 'barricade', maxHp: 90 },
+  { id: 'lab-light-1', minX: -0.6, maxX: 0.6, minY: 3.4, maxY: 3.65, minZ: -10, maxZ: -9.2, kind: 'light_prop', maxHp: 15 },
+
+  // North & South Elevated Observation Decks (y = 2.2..2.6, with hatches & soft floor, zero overlap!)
+  { id: 'lab-deck-n-back', minX: -8.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: -30, maxZ: -27.1, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-deck-n-w', minX: -8.5, maxX: -1.1, minY: 2.2, maxY: 2.6, minZ: -27.1, maxZ: -24.9, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-hatch-n', minX: -1.1, maxX: 1.1, minY: 2.2, maxY: 2.6, minZ: -27.1, maxZ: -24.9, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'lab-deck-n-m', minX: 1.1, maxX: 2.5, minY: 2.2, maxY: 2.6, minZ: -27.1, maxZ: -24.9, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-soft-floor-n', minX: 2.5, maxX: 6.5, minY: 2.2, maxY: 2.6, minZ: -27.1, maxZ: -24.9, kind: 'soft_floor', walkableTop: true, maxHp: 220 },
+  { id: 'lab-deck-n-e', minX: 6.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: -27.1, maxZ: -24.9, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-deck-n-front', minX: -8.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: -24.9, maxZ: -22, kind: 'floor_slab', walkableTop: true },
+
+  { id: 'lab-deck-s-front', minX: -8.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: 22, maxZ: 24.9, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-deck-s-w', minX: -8.5, maxX: -1.1, minY: 2.2, maxY: 2.6, minZ: 24.9, maxZ: 27.1, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-hatch-s', minX: -1.1, maxX: 1.1, minY: 2.2, maxY: 2.6, minZ: 24.9, maxZ: 27.1, kind: 'hatch', walkableTop: true, maxHp: 90 },
+  { id: 'lab-deck-s-e', minX: 1.1, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: 24.9, maxZ: 27.1, kind: 'floor_slab', walkableTop: true },
+  { id: 'lab-deck-s-back', minX: -8.5, maxX: 8.5, minY: 2.2, maxY: 2.6, minZ: 27.1, maxZ: 30, kind: 'floor_slab', walkableTop: true },
   { id: 'lab-glass-dn', minX: -5, maxX: 5, minY: 2.6, maxY: 4.3, minZ: -22.5, maxZ: -22.1, kind: 'glass', maxHp: 30 },
   { id: 'lab-glass-ds', minX: -5, maxX: 5, minY: 2.6, maxY: 4.3, minZ: 22.1, maxZ: 22.5, kind: 'glass', maxHp: 30 },
 ];

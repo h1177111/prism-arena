@@ -49,6 +49,7 @@ import {
   type PlayerState,
   type TacticalEventKind,
   type TeamId,
+  type WallHole,
   type WeaponId,
 } from '../shared/types.ts';
 import { computeSpatialAudio, soundEngine, type WorldSoundOrigin } from './audio.ts';
@@ -311,6 +312,9 @@ export class LaserArenaEngine {
   private previewMapId: MapId | null = null;
   private brokenIds = new Set<string>();
   private reinforcedIds = new Set<string>();
+  private destructibleHoles = new Map<string, readonly WallHole[]>();
+  private destructibleHoleSig = new Map<string, string>();
+  private channelHolsterBlend = 0;
   private arenaBuild: ReturnType<typeof buildArenaScene>;
   private tacticalWorld: TacticalWorldVisuals;
   private firingRange: FiringRangeScene;
@@ -1665,13 +1669,18 @@ export class LaserArenaEngine {
       }
     }
 
-    // Reconcile destructible glass panes, re-barricaded windows, soft breachable walls & steel reinforcements
+    // Reconcile destructible glass panes, re-barricaded windows/doorways, soft walls/floors, hatches, lights & steel reinforcements
     const allowBreakFx = prevMatchId === snapshot.matchId && !isNewRoundStart;
     if (isNewRoundStart || prevMatchId !== snapshot.matchId) {
       this.obsCamMode = 'none';
       this.droneInitialized = false;
       this.activeTraversal = null;
       this.reinforcedIds.clear();
+      this.destructibleHoles.clear();
+      this.destructibleHoleSig.clear();
+      for (const entry of this.arenaBuild.destructibleMeshes.values()) {
+        entry.updateHoles?.([]);
+      }
     }
     let destructiblesChanged = false;
     for (const d of snapshot.destructibles ?? []) {
@@ -1681,6 +1690,8 @@ export class LaserArenaEngine {
         if (newlyBroken) destructiblesChanged = true;
         this.brokenIds.add(d.id);
         this.reinforcedIds.delete(d.id);
+        this.destructibleHoles.delete(d.id);
+        this.destructibleHoleSig.delete(d.id);
         if (entry) {
           entry.group.visible = false;
           if (entry.reinforcedMesh) entry.reinforcedMesh.visible = false;
@@ -1689,13 +1700,18 @@ export class LaserArenaEngine {
             const cy = (entry.box.minY + entry.box.maxY) / 2;
             const cz = (entry.box.minZ + entry.box.maxZ) / 2;
             const dist = Math.hypot(cx - this.px, cy - (this.py + 1.4), cz - this.pz);
-            if (d.kind === 'glass') {
-              this.emitParticles(cx, cy, cz, 22, 0x7dd3fc);
+            if (d.kind === 'glass' || d.kind === 'light_prop') {
+              this.emitParticles(cx, cy, cz, d.kind === 'light_prop' ? 14 : 22, d.kind === 'light_prop' ? 0xfef08a : 0x7dd3fc);
               if (dist < 38) {
-                soundEngine.playGlassBreak(1.0, this.makeWorldSound(cx, cy, cz, 38));
+                soundEngine.playGlassBreak(d.kind === 'light_prop' ? 0.65 : 1.0, this.makeWorldSound(cx, cy, cz, 38));
+              }
+            } else if (d.kind === 'barricade' || d.kind === 'hatch') {
+              this.spawnDebrisAndDust(cx, cy, cz, 0xb48a5a, 24);
+              if (dist < 38) {
+                soundEngine.playWallChunkBreak(d.kind, this.makeWorldSound(cx, cy, cz, 38));
               }
             } else {
-              this.emitParticles(cx, cy, cz, 28, 0xf97316);
+              this.spawnDebrisAndDust(cx, cy, cz, 0xd6c7b2, 30);
             }
           }
         }
@@ -1713,6 +1729,17 @@ export class LaserArenaEngine {
           }
           if (entry.reinforcedMesh) {
             entry.reinforcedMesh.visible = isReinf;
+          }
+          const holes = d.holes ?? [];
+          const sig =
+            holes.length === 0
+              ? '0'
+              : `${holes.length}:${holes[holes.length - 1].id}`;
+          if (this.destructibleHoleSig.get(d.id) !== sig) {
+            this.destructibleHoleSig.set(d.id, sig);
+            this.destructibleHoles.set(d.id, holes);
+            entry.updateHoles?.(holes);
+            destructiblesChanged = true;
           }
         }
       }
@@ -2235,18 +2262,40 @@ export class LaserArenaEngine {
     }
 
     if (ev.x !== undefined && ev.y !== undefined && ev.z !== undefined) {
-      const burstColor =
-        ev.kind === 'detonated' || ev.label === 'Thermic Breach'
-          ? 0xf97316
-          : ev.kind === 'heal' || ev.kind === 'vest_pickup'
-            ? 0x10b981
-            : ev.kind === 'sonar_ping'
-              ? 0xf59e0b
-              : ev.team
-                ? TEAM_COLORS[ev.team].hex
-                : 0x38bdf8;
-      const count = ev.kind === 'detonated' || ev.label === 'Thermic Breach' ? 28 : 14;
-      this.emitParticles(ev.x, ev.y + 0.4, ev.z, count, burstColor);
+      if (
+        ev.kind === 'wall_hole' ||
+        ev.kind === 'hatch_break' ||
+        ev.kind === 'wall_breach' ||
+        ev.kind === 'impact_breach' ||
+        ev.kind === 'light_break'
+      ) {
+        const debrisColor =
+          ev.kind === 'light_break'
+            ? 0xfef08a
+            : ev.kind === 'hatch_break'
+              ? 0xb48a5a
+              : 0xd6c7b2;
+        const count =
+          ev.kind === 'wall_breach' || ev.kind === 'impact_breach'
+            ? 28
+            : ev.kind === 'hatch_break'
+              ? 22
+              : 10;
+        this.spawnDebrisAndDust(ev.x, ev.y + 0.15, ev.z, debrisColor, count);
+      } else {
+        const burstColor =
+          ev.kind === 'detonated' || ev.label === 'Thermic Breach'
+            ? 0xf97316
+            : ev.kind === 'heal' || ev.kind === 'vest_pickup'
+              ? 0x10b981
+              : ev.kind === 'sonar_ping'
+                ? 0xf59e0b
+                : ev.team
+                  ? TEAM_COLORS[ev.team].hex
+                  : 0x38bdf8;
+        const count = ev.kind === 'detonated' || ev.label === 'Thermic Breach' ? 28 : 14;
+        this.emitParticles(ev.x, ev.y + 0.4, ev.z, count, burstColor);
+      }
 
       // Dynamic expanding 3D sonar ring wave in world space
       if (ev.kind === 'sonar_ping') {
@@ -2262,6 +2311,38 @@ export class LaserArenaEngine {
         slot.ringMat.opacity = 0.82;
         slot.ring.visible = true;
       }
+    }
+  }
+
+  private spawnDebrisAndDust(
+    x: number,
+    y: number,
+    z: number,
+    debrisHex: number,
+    count: number
+  ): void {
+    // Tumbling plaster/wood debris chunks
+    this.emitParticles(x, y, z, Math.max(4, Math.floor(count * 0.65)), debrisHex);
+    // Lingering warm volumetric dust puffs
+    const dustCount = Math.max(3, Math.floor(count * 0.45));
+    _color.setHex(0xcbd5e1);
+    for (let i = 0; i < dustCount; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * 0.45;
+      p.y = y + (Math.random() - 0.5) * 0.35;
+      p.z = z + (Math.random() - 0.5) * 0.45;
+      p.vx = (Math.random() - 0.5) * 2.4;
+      p.vy = Math.random() * 1.6 + 0.25;
+      p.vz = (Math.random() - 0.5) * 2.4;
+      p.maxLife = 0.65 + Math.random() * 0.55;
+      p.life = p.maxLife;
+      p.rot = Math.random() * Math.PI * 2;
+      p.spin = (Math.random() - 0.5) * 3.5;
+      p.r = _color.r;
+      p.g = _color.g;
+      p.b = _color.b;
     }
   }
 
@@ -3187,10 +3268,10 @@ export class LaserArenaEngine {
             const droneSpeed = 6.8;
             const nx = this.droneX + (wx / wLen) * droneSpeed * dt;
             const nz = this.droneZ + (wz / wLen) * droneSpeed * dt;
-            const res = resolveHorizontalCollision(nx, this.droneY, nz, 0.26, mapDef.boxes, this.brokenIds, 0.45);
+            const res = resolveHorizontalCollision(nx, this.droneY, nz, 0.26, mapDef.boxes, this.brokenIds, 0.45, this.destructibleHoles);
             this.droneX = res.x;
             this.droneZ = res.z;
-            this.droneY = groundHeightAt(this.droneX, this.droneZ, this.droneY + 0.35, mapDef.boxes, mapDef.ramps);
+            this.droneY = groundHeightAt(this.droneX, this.droneZ, this.droneY + 0.35, mapDef.boxes, mapDef.ramps, this.brokenIds);
           }
         }
       } else if (this.activeTraversal) {
@@ -3445,7 +3526,8 @@ export class LaserArenaEngine {
               undefined,
               mapDef.boxes,
               this.brokenIds,
-              stanceH
+              stanceH,
+              this.destructibleHoles
             );
             clampedX = resolved.x;
             clampedZ = resolved.z;
@@ -3473,7 +3555,7 @@ export class LaserArenaEngine {
           this.py += this.vy * dt;
           const floorY = isRange
             ? 0
-            : groundHeightAt(this.px, this.pz, this.py, mapDef.boxes, mapDef.ramps);
+            : groundHeightAt(this.px, this.pz, this.py, mapDef.boxes, mapDef.ramps, this.brokenIds);
           if (this.py <= floorY) {
             if (!wasGrounded && prevVy < -3.5) {
               this.landingDip = Math.min(0.14, Math.abs(prevVy) * 0.011);
@@ -3691,10 +3773,22 @@ export class LaserArenaEngine {
         weapon: this.currentWeapon,
       });
 
-      // Layer Siege traversal weapon tuck & crisp CQB rifle-butt melee lunge swipe!
+      // Layer Siege traversal weapon tuck, utility channel holster & crisp CQB rifle-butt melee lunge swipe!
+      const localChannel = this.latestSnapshot?.tactical?.channelState;
+      const isChannelingUtility = Boolean(
+        localChannel &&
+          localChannel.playerId === this.localPlayerId &&
+          (localChannel.action === 'reinforce' || localChannel.action === 'barricade')
+      );
+      this.channelHolsterBlend = THREE.MathUtils.damp(
+        this.channelHolsterBlend,
+        isChannelingUtility ? 1 : 0,
+        10,
+        stepDt
+      );
       const meleeSwing = Math.sin(this.meleeAnim * Math.PI);
-      const tuckY = -this.traversalWeaponTuck * 0.22;
-      const tuckRotX = -this.traversalWeaponTuck * 0.52;
+      const tuckY = -this.traversalWeaponTuck * 0.22 - this.channelHolsterBlend * 0.28;
+      const tuckRotX = -this.traversalWeaponTuck * 0.52 - this.channelHolsterBlend * 0.65;
       this.blaster.root.position.set(
         vm.x - meleeSwing * 0.16,
         vm.y + tuckY + meleeSwing * 0.04,
@@ -3803,25 +3897,32 @@ export class LaserArenaEngine {
       }
 
       if ((tac.roundPhase === 'prep' || tac.roundPhase === 'action') && me.team === tac.defendingTeam) {
-        if (me.reinforcements > 0) {
+        const poolCount = tac.defenderReinforcementPool ?? me.reinforcements;
+        if (poolCount > 0) {
           for (const box of mapDef.boxes) {
-            if (box.kind !== 'soft_wall') continue;
+            if (box.kind !== 'soft_wall' && box.kind !== 'hatch') continue;
             if (this.brokenIds.has(box.id) || this.reinforcedIds.has(box.id)) continue;
-            if (this.py + 1.6 < box.minY || this.py > box.maxY + 0.5) continue;
+            if (box.kind === 'hatch') {
+              if (Math.abs(this.py - box.maxY) > 1.2) continue;
+            } else {
+              if (this.py + 1.6 < box.minY || this.py > box.maxY + 0.5) continue;
+            }
             const cx = Math.max(box.minX, Math.min(this.px, box.maxX));
             const cz = Math.max(box.minZ, Math.min(this.pz, box.maxZ));
             if (Math.hypot(this.px - cx, this.pz - cz) < 2.35) {
-              return `Hold [F] Reinforce Steel Wall (${me.reinforcements})`;
+              return box.kind === 'hatch'
+                ? `Hold [F] Reinforce Steel Hatch (Pool: ${poolCount}/10)`
+                : `Hold [F] Reinforce Steel Wall (Pool: ${poolCount}/10)`;
             }
           }
         }
         for (const box of mapDef.boxes) {
-          if (box.kind !== 'glass' || !this.brokenIds.has(box.id)) continue;
+          if ((box.kind !== 'glass' && box.kind !== 'barricade') || !this.brokenIds.has(box.id)) continue;
           if (this.py + 1.8 < box.minY - 1.2 || this.py > box.maxY + 0.5) continue;
           const cx = Math.max(box.minX, Math.min(this.px, box.maxX));
           const cz = Math.max(box.minZ, Math.min(this.pz, box.maxZ));
           if (Math.hypot(this.px - cx, this.pz - cz) < 2.3) {
-            return 'Hold [F] Barricade Window';
+            return box.kind === 'barricade' ? 'Hold [F] Barricade Doorway' : 'Hold [F] Barricade Window';
           }
         }
       }

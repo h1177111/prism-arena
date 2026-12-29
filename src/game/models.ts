@@ -4,7 +4,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ARENA_HALF_SIZE, type ArenaBox } from '../shared/arena.ts';
 import { getMapDefinition, type MapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
-import type { BotArchetype, GadgetKind, MapId, PickupKind, TeamId, WeaponId } from '../shared/types.ts';
+import type { BotArchetype, GadgetKind, MapId, PickupKind, TeamId, WallHole, WeaponId } from '../shared/types.ts';
+import { createHoleSpec, getSurfaceFrame } from '../shared/destruction.ts';
 import { getMapSecurityCameras } from '../shared/siegeCameras.ts';
 import {
   MAP_THEMES,
@@ -486,13 +487,131 @@ function createSiegeReinforcementTexture(maxAnisotropy: number): THREE.CanvasTex
   return tex;
 }
 
+export interface DestructibleMeshEntry {
+  group: THREE.Group;
+  box: ArenaBox;
+  reinforcedMesh?: THREE.Mesh;
+  updateHoles?: (holes: readonly WallHole[]) => void;
+}
+
 export interface ArenaBuildResult {
   root: THREE.Group;
   prismCore: THREE.Group;
   trussInst: THREE.InstancedMesh;
   wallMeshes: THREE.Object3D[];
-  destructibleMeshes: Map<string, { group: THREE.Group; box: ArenaBox; reinforcedMesh?: THREE.Mesh }>;
+  destructibleMeshes: Map<string, DestructibleMeshEntry>;
   dispose: () => void;
+}
+
+function alignBoxUVsToSurfaceFrame(geo: THREE.BoxGeometry, box: ArenaBox): void {
+  const frame = getSurfaceFrame(box);
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  if (!pos || !uv) return;
+  const w = Math.max(0.05, box.maxX - box.minX);
+  const h = Math.max(0.05, box.maxY - box.minY);
+  const d = Math.max(0.05, box.maxZ - box.minZ);
+  const spanU = Math.max(0.05, frame.spanU);
+  const spanV = Math.max(0.05, frame.spanV);
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const u = frame.axisU === 'x' ? (vx + w / 2) / spanU : (vz + d / 2) / spanU;
+    const v = frame.axisV === 'y' ? (vy + h / 2) / spanV : (vz + d / 2) / spanV;
+    uv.setXY(i, Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v)));
+  }
+  uv.needsUpdate = true;
+}
+
+function createHoleCutoutSurface(
+  baseMat: THREE.MeshStandardMaterial,
+  box: ArenaBox,
+  disposables: Array<{ dispose: () => void }>,
+  studs: Array<{ mesh: THREE.Mesh; uPos: number }> = []
+): { material: THREE.MeshStandardMaterial; updateHoles: (holes: readonly WallHole[]) => void } {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, size, size);
+
+  const alphaTex = new THREE.CanvasTexture(canvas);
+  alphaTex.minFilter = THREE.LinearFilter;
+  alphaTex.magFilter = THREE.LinearFilter;
+  alphaTex.generateMipmaps = false;
+  alphaTex.needsUpdate = true;
+
+  const material = baseMat.clone();
+  material.alphaMap = alphaTex;
+  material.alphaTest = 0.5;
+  material.side = THREE.DoubleSide;
+  material.needsUpdate = true;
+  disposables.push(alphaTex, material);
+
+  const frame = getSurfaceFrame(box);
+  const spanU = Math.max(0.05, frame.spanU);
+  const spanV = Math.max(0.05, frame.spanV);
+
+  const updateHoles = (holes: readonly WallHole[]) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#000000';
+
+    for (const hole of holes) {
+      const cx = (hole.u / spanU) * size;
+      const cy = (1 - hole.v / spanV) * size;
+      const rx = Math.max(2.2, (hole.radiusU / spanU) * size);
+      const ry = Math.max(2.2, (hole.radiusV / spanV) * size);
+
+      ctx.beginPath();
+      if (hole.shape === 'bullet') {
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      } else if (hole.shape === 'melee') {
+        // Jagged 6-point melee splinter hole
+        for (let k = 0; k < 6; k++) {
+          const ang = (k / 6) * Math.PI * 2 + 0.25;
+          const jitter = k % 2 === 0 ? 1.08 : 0.84;
+          const px = cx + Math.cos(ang) * rx * jitter;
+          const py = cy + Math.sin(ang) * ry * jitter;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      } else {
+        // Rough blast/shotgun/breach jagged edge
+        const verts = hole.shape === 'shotgun' ? 9 : 12;
+        for (let k = 0; k < verts; k++) {
+          const ang = (k / verts) * Math.PI * 2;
+          const jitter = 0.88 + (((k * 37 + Math.round(cx)) % 5) * 0.06);
+          const px = cx + Math.cos(ang) * rx * jitter;
+          const py = cy + Math.sin(ang) * ry * jitter;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      ctx.fill();
+    }
+    alphaTex.needsUpdate = true;
+
+    // Hide internal studs/joists destroyed by shotgun or explosive breaches
+    for (const stud of studs) {
+      let broken = false;
+      for (const hole of holes) {
+        if (!createHoleSpec(hole.shape).breaksStuds) continue;
+        if (Math.abs(stud.uPos - hole.u) <= hole.radiusU * 0.92) {
+          broken = true;
+          break;
+        }
+      }
+      stud.mesh.visible = !broken;
+    }
+  };
+
+  return { material, updateHoles };
 }
 
 export function buildArenaScene(
@@ -508,7 +627,7 @@ export function buildArenaScene(
   const disposables: Array<{ dispose: () => void }> = [];
   const pbrTasks: Array<Promise<void>> = [];
   const wallMeshes: THREE.Object3D[] = [];
-  const destructibleMeshes = new Map<string, { group: THREE.Group; box: ArenaBox; reinforcedMesh?: THREE.Mesh }>();
+  const destructibleMeshes = new Map<string, DestructibleMeshEntry>();
   const coverSlots: Array<{ group: THREE.Group; box: ArenaBox }> = [];
   const glassSlots: Array<{ box: ArenaBox; fallbackFrames: THREE.Object3D[] }> = [];
   let disposed = false;
@@ -874,9 +993,36 @@ export function buildArenaScene(
       const group = new THREE.Group();
       group.position.set(cx, cy, cz);
 
+      const frame = getSurfaceFrame(box);
+      const studMat = new THREE.MeshStandardMaterial({
+        color: 0x7c5838,
+        roughness: 0.9,
+        metalness: 0.04,
+      });
+      disposables.push(studMat);
+      const studs: Array<{ mesh: THREE.Mesh; uPos: number }> = [];
+      const studSpan = frame.spanU;
+      const studCount = Math.max(2, Math.floor(studSpan / 0.72));
+      const studThick = Math.max(0.04, Math.min(w, d) * 0.52);
+      const studGeo =
+        frame.axisU === 'x'
+          ? new THREE.BoxGeometry(0.075, Math.max(0.1, h - 0.16), studThick)
+          : new THREE.BoxGeometry(studThick, Math.max(0.1, h - 0.16), 0.075);
+      disposables.push(studGeo);
+      for (let i = 1; i < studCount; i++) {
+        const uPos = (studSpan * i) / studCount;
+        const localU = uPos - studSpan / 2;
+        const stud = new THREE.Mesh(studGeo, studMat);
+        if (frame.axisU === 'x') stud.position.set(localU, 0, 0);
+        else stud.position.set(0, 0, localU);
+        group.add(stud);
+        studs.push({ mesh: stud, uPos });
+      }
+
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
-      scaleBoxUVs(bodyGeo, w, h, d, 3.4);
-      const body = new THREE.Mesh(bodyGeo, softWallMat);
+      alignBoxUVsToSurfaceFrame(bodyGeo, box);
+      const cutout = createHoleCutoutSurface(softWallMat, box, disposables, studs);
+      const body = new THREE.Mesh(bodyGeo, cutout.material);
       body.castShadow = true;
       body.receiveShadow = true;
       group.add(body);
@@ -903,7 +1049,130 @@ export function buildArenaScene(
       group.add(reinforcedMesh);
       disposables.push(reinfGeo);
 
-      destructibleMeshes.set(box.id, { group, box, reinforcedMesh });
+      destructibleMeshes.set(box.id, { group, box, reinforcedMesh, updateHoles: cutout.updateHoles });
+      root.add(group);
+      continue;
+    }
+
+    if (box.kind === 'soft_floor') {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const frame = getSurfaceFrame(box);
+      const joistMat = new THREE.MeshStandardMaterial({
+        color: 0x6b4c32,
+        roughness: 0.9,
+        metalness: 0.05,
+      });
+      disposables.push(joistMat);
+      const joists: Array<{ mesh: THREE.Mesh; uPos: number }> = [];
+      const spanU = frame.spanU;
+      const joistCount = Math.max(2, Math.floor(spanU / 0.78));
+      const joistGeo = new THREE.BoxGeometry(0.09, Math.max(0.06, h * 0.55), Math.max(0.1, d - 0.12));
+      disposables.push(joistGeo);
+      for (let i = 1; i < joistCount; i++) {
+        const uPos = (spanU * i) / joistCount;
+        const joist = new THREE.Mesh(joistGeo, joistMat);
+        joist.position.set(uPos - spanU / 2, 0, 0);
+        group.add(joist);
+        joists.push({ mesh: joist, uPos });
+      }
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      alignBoxUVsToSurfaceFrame(bodyGeo, box);
+      const cutout = createHoleCutoutSurface(softWallMat, box, disposables, joists);
+      cutout.material.color.setHex(0x8d6e53);
+      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
+      destructibleMeshes.set(box.id, { group, box, updateHoles: cutout.updateHoles });
+      root.add(group);
+      continue;
+    }
+
+    if (box.kind === 'hatch') {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      alignBoxUVsToSurfaceFrame(bodyGeo, box);
+      const hatchBaseMat = barricadeMat ?? softWallMat;
+      const cutout = createHoleCutoutSurface(hatchBaseMat, box, disposables);
+      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
+      // Steel perimeter hatch lip
+      const rimGeo = new THREE.BoxGeometry(w + 0.08, h * 0.4, d + 0.08);
+      const rim = new THREE.Mesh(rimGeo, trimNeutralMat);
+      rim.position.y = h * 0.25;
+      group.add(rim);
+      disposables.push(rimGeo);
+
+      // Reinforced steel hatch plate
+      const reinfGeo = new THREE.BoxGeometry(w + 0.06, h + 0.04, d + 0.06);
+      scaleBoxUVs(reinfGeo, w + 0.06, h + 0.04, d + 0.06, 1.8);
+      const reinforcedMesh = new THREE.Mesh(reinfGeo, reinforcedWallMat);
+      reinforcedMesh.visible = false;
+      reinforcedMesh.castShadow = true;
+      reinforcedMesh.receiveShadow = true;
+      group.add(reinforcedMesh);
+      disposables.push(reinfGeo);
+
+      destructibleMeshes.set(box.id, { group, box, reinforcedMesh, updateHoles: cutout.updateHoles });
+      root.add(group);
+      continue;
+    }
+
+    if (box.kind === 'barricade') {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const bodyGeo = new THREE.BoxGeometry(w, h, d);
+      alignBoxUVsToSurfaceFrame(bodyGeo, box);
+      const cutout = createHoleCutoutSurface(barricadeMat ?? softWallMat, box, disposables);
+      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+      wallMeshes.push(body);
+      disposables.push(bodyGeo);
+
+      const barFrameGeo = new THREE.BoxGeometry(w + 0.06, 0.1, d + 0.06);
+      const topBar = new THREE.Mesh(barFrameGeo, plinthMat);
+      topBar.position.y = h / 2 - 0.05;
+      group.add(topBar);
+      disposables.push(barFrameGeo);
+
+      destructibleMeshes.set(box.id, { group, box, updateHoles: cutout.updateHoles });
+      root.add(group);
+      continue;
+    }
+
+    if (box.kind === 'light_prop') {
+      const group = new THREE.Group();
+      group.position.set(cx, cy, cz);
+
+      const housingGeo = new THREE.BoxGeometry(w, h, d);
+      const lightMat = new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        emissive: 0xfff3d1,
+        emissiveIntensity: 1.8,
+        roughness: 0.25,
+        metalness: 0.2,
+      });
+      const lightMesh = new THREE.Mesh(housingGeo, lightMat);
+      group.add(lightMesh);
+      disposables.push(housingGeo, lightMat);
+
+      destructibleMeshes.set(box.id, { group, box });
       root.add(group);
       continue;
     }

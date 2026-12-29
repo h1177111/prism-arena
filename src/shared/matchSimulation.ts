@@ -28,6 +28,14 @@ import {
   resolveHorizontalCollision,
   yawToForward,
 } from './arena.ts';
+import {
+  SOFT_PENETRATION_DAMAGE_MULT,
+  addHoleToSurface,
+  computeOpenAreaRatio,
+  isSoftDestructibleKind,
+  raycastWithDestruction,
+  worldPointToSurfaceUV,
+} from './destruction.ts';
 import { LagCompensationHistory, MAX_LAG_COMP_MS } from './lagCompensation.ts';
 import { getMapSecurityCameras } from './siegeCameras.ts';
 import { validateClientMessage } from './validation.ts';
@@ -91,7 +99,8 @@ export const TACTICAL_ROUND_END_MS = 4500;
 export const TACTICAL_DETONATE_MS = 45000;
 export const TACTICAL_PLANT_MS = 7000;
 export const TACTICAL_DEFUSE_MS = 7000;
-export const TACTICAL_REINFORCE_MS = 1500;
+export const TACTICAL_REINFORCE_MS = 4500;
+export const TACTICAL_REINFORCEMENT_POOL = 10;
 export const TACTICAL_BARRICADE_MS = 1000;
 export const TACTICAL_REVIVE_MS = 2000;
 export const TACTICAL_DBNO_BLEED_MS = 22000;
@@ -236,6 +245,7 @@ interface ActiveChannel {
   startedAt: number;
   anchorX: number;
   anchorZ: number;
+  reservedReinforcement?: boolean;
 }
 
 interface BotVoteSchedule {
@@ -308,6 +318,7 @@ export class ArenaSimulation {
   private plantPos: [number, number, number] | null = null;
   private detonateAt = 0;
   private activeChannel: ActiveChannel | null = null;
+  private defenderReinforcementPool = TACTICAL_REINFORCEMENT_POOL;
   private lastRoundOutcome: RoundOutcomeSnapshot | null = null;
   private roundHistory: RoundOutcomeSnapshot[] = [];
   private rematchVoters = new Set<string>();
@@ -365,7 +376,7 @@ export class ArenaSimulation {
     if (disconnected) {
       this.interactHeld.delete(playerId);
       if (this.activeChannel?.playerId === playerId) {
-        this.activeChannel = null;
+        this.cancelActiveChannel();
       }
     }
   }
@@ -520,6 +531,39 @@ export class ArenaSimulation {
     }
   }
 
+  private syncDefenderReinforcements(): void {
+    for (const p of this.players.values()) {
+      p.reinforcements =
+        this.mode === 'tactical' && p.team === this.defendingTeam
+          ? this.defenderReinforcementPool
+          : 0;
+    }
+  }
+
+  private cancelActiveChannel(): void {
+    if (!this.activeChannel) return;
+    if (this.activeChannel.reservedReinforcement) {
+      this.defenderReinforcementPool = Math.min(
+        TACTICAL_REINFORCEMENT_POOL,
+        this.defenderReinforcementPool + 1
+      );
+      this.syncDefenderReinforcements();
+    }
+    const actor = this.players.get(this.activeChannel.playerId);
+    if (actor?.bot) actor.bot.channelingObjective = false;
+    this.activeChannel = null;
+  }
+
+  private getDestructibleHolesMap(): Map<string, readonly import('./types.ts').WallHole[]> {
+    const out = new Map<string, readonly import('./types.ts').WallHole[]>();
+    for (const [id, st] of this.destructibles.entries()) {
+      if (!st.broken && !st.reinforced && st.holes && st.holes.length > 0) {
+        out.set(id, st.holes);
+      }
+    }
+    return out;
+  }
+
   private resetMapEntities(_now: number): void {
     const map = this.getMap();
     this.pickups = map.pickups.map((p) => ({
@@ -536,14 +580,32 @@ export class ArenaSimulation {
     this.sonarPulses = [];
     this.tacticalPings = [];
     this.activeChannel = null;
+    this.defenderReinforcementPool = TACTICAL_REINFORCEMENT_POOL;
     this.interactHeld.clear();
     this.lagHistory.clear();
 
     this.destructibles.clear();
     this.brokenIds.clear();
     for (const box of map.boxes) {
-      if (box.kind === 'glass' || box.kind === 'soft_wall') {
-        const maxHp = box.maxHp ?? (box.kind === 'glass' ? 30 : 140);
+      if (
+        box.kind === 'glass' ||
+        box.kind === 'soft_wall' ||
+        box.kind === 'soft_floor' ||
+        box.kind === 'hatch' ||
+        box.kind === 'barricade' ||
+        box.kind === 'light_prop'
+      ) {
+        const maxHp =
+          box.maxHp ??
+          (box.kind === 'glass'
+            ? 30
+            : box.kind === 'light_prop'
+              ? 15
+              : box.kind === 'hatch' || box.kind === 'barricade'
+                ? 90
+                : box.kind === 'soft_floor'
+                  ? 220
+                  : 140);
         this.destructibles.set(box.id, {
           id: box.id,
           kind: box.kind,
@@ -551,9 +613,12 @@ export class ArenaSimulation {
           maxHp,
           broken: false,
           reinforced: false,
+          holes: [],
+          meleeHits: 0,
         });
       }
     }
+    this.syncDefenderReinforcements();
   }
 
   private startMapVoteStage(now: number): void {
@@ -819,7 +884,7 @@ export class ArenaSimulation {
       slowedUntil: 0,
       vestArmor: false,
       resilienceUntil: 0,
-      reinforcements: this.mode === 'tactical' && team === this.defendingTeam ? 2 : 0,
+      reinforcements: this.mode === 'tactical' && team === this.defendingTeam ? this.defenderReinforcementPool : 0,
       downed: false,
       downedUntil: 0,
       lastFireAt: 0,
@@ -872,7 +937,7 @@ export class ArenaSimulation {
     this.rematchVoters.delete(playerId);
     this.lagHistory.delete(playerId);
     if (this.activeChannel?.playerId === playerId) {
-      this.activeChannel = null;
+      this.cancelActiveChannel();
     }
     if (this.players.delete(playerId)) {
       this.rebalanceBots();
@@ -1088,7 +1153,8 @@ export class ArenaSimulation {
           undefined,
           map.boxes,
           this.brokenIds,
-          stanceH
+          stanceH,
+          this.mode === 'tactical' ? this.getDestructibleHolesMap() : undefined
         );
         let nextX = resolved.x;
         let nextZ = resolved.z;
@@ -1114,7 +1180,7 @@ export class ArenaSimulation {
           }
         }
 
-        const floorY = groundHeightAt(nextX, nextZ, player.y, map.boxes, map.ramps);
+        const floorY = groundHeightAt(nextX, nextZ, player.y, map.boxes, map.ramps, this.brokenIds);
         if (player.y <= floorY + 0.12) {
           player.airborneSince = 0;
           player.jumpOriginY = floorY;
@@ -1224,7 +1290,7 @@ export class ArenaSimulation {
       if (msg.active) {
         this.tryVestCratePickup(player, now);
       } else if (this.activeChannel?.playerId === playerId) {
-        this.activeChannel = null;
+        this.cancelActiveChannel();
       }
     } else if (msg.type === 'restart') {
       this.matchId += 1;
@@ -1833,10 +1899,14 @@ export class ArenaSimulation {
     let bestId: string | null = null;
     let bestDist = 2.4;
     for (const box of map.boxes) {
-      if (box.kind !== 'soft_wall') continue;
+      if (box.kind !== 'soft_wall' && box.kind !== 'hatch') continue;
       const st = this.destructibles.get(box.id);
       if (!st || st.broken || st.reinforced) continue;
-      if (py + 1.6 < box.minY || py > box.maxY + 0.5) continue;
+      if (box.kind === 'hatch') {
+        if (Math.abs(py - box.maxY) > 0.75) continue;
+      } else if (py + 1.6 < box.minY || py > box.maxY + 0.5) {
+        continue;
+      }
       const cx = Math.max(box.minX, Math.min(px, box.maxX));
       const cz = Math.max(box.minZ, Math.min(pz, box.maxZ));
       const d = Math.hypot(px - cx, pz - cz);
@@ -1853,7 +1923,7 @@ export class ArenaSimulation {
     let bestId: string | null = null;
     let bestDist = 2.35;
     for (const box of map.boxes) {
-      if (box.kind !== 'glass') continue;
+      if (box.kind !== 'glass' && box.kind !== 'barricade') continue;
       const st = this.destructibles.get(box.id);
       if (!st || !st.broken) continue;
       if (py + 1.8 < box.minY - 1.2 || py > box.maxY + 0.5) continue;
@@ -1931,7 +2001,7 @@ export class ArenaSimulation {
         const st = ch.targetId ? this.destructibles.get(ch.targetId) : undefined;
         if (
           actor!.team !== this.defendingTeam ||
-          actor!.reinforcements <= 0 ||
+          (!ch.reservedReinforcement && this.defenderReinforcementPool <= 0) ||
           !st ||
           st.broken ||
           st.reinforced
@@ -1957,8 +2027,7 @@ export class ArenaSimulation {
       }
 
       if (!valid) {
-        if (actor?.bot) actor.bot.channelingObjective = false;
-        this.activeChannel = null;
+        this.cancelActiveChannel();
       } else {
         const duration = this.getChannelDurationMs(ch.action);
         if (now - ch.startedAt >= duration) {
@@ -2003,19 +2072,24 @@ export class ArenaSimulation {
             const st = this.destructibles.get(ch.targetId);
             if (st && !st.broken && !st.reinforced) {
               st.reinforced = true;
+              st.holes = [];
               st.hp = st.maxHp * 4;
-              actor!.reinforcements = Math.max(0, actor!.reinforcements - 1);
+              if (!ch.reservedReinforcement && this.defenderReinforcementPool > 0) {
+                this.defenderReinforcementPool -= 1;
+              }
+              this.syncDefenderReinforcements();
               actor!.score += 40;
               const box = map.boxes.find((b) => b.id === ch.targetId);
+              const isHatch = st.kind === 'hatch';
               this.sink.broadcast({
                 type: 'tactical_event',
-                kind: 'wall_reinforce',
+                kind: isHatch ? 'hatch_reinforce' : 'wall_reinforce',
                 team: actor!.team,
                 playerId: actor!.id,
                 x: box ? (box.minX + box.maxX) / 2 : actor!.x,
                 y: box ? (box.minY + box.maxY) / 2 : actor!.y + 1.2,
                 z: box ? (box.minZ + box.maxZ) / 2 : actor!.z,
-                label: 'Wall Reinforced',
+                label: isHatch ? 'Hatch Reinforced' : 'Wall Reinforced',
               });
             }
             if (actor!.bot) actor!.bot.channelingObjective = false;
@@ -2025,6 +2099,8 @@ export class ArenaSimulation {
             if (st && st.broken) {
               st.broken = false;
               st.hp = st.maxHp;
+              st.holes = [];
+              st.meleeHits = 0;
               this.brokenIds.delete(ch.targetId);
               actor!.score += 25;
               const box = map.boxes.find((b) => b.id === ch.targetId);
@@ -2036,7 +2112,7 @@ export class ArenaSimulation {
                 x: box ? (box.minX + box.maxX) / 2 : actor!.x,
                 y: box ? (box.minY + box.maxY) / 2 : actor!.y + 1.2,
                 z: box ? (box.minZ + box.maxZ) / 2 : actor!.z,
-                label: 'Window Barricaded',
+                label: st.kind === 'barricade' ? 'Doorway Barricaded' : 'Window Barricaded',
               });
             }
             if (actor!.bot) actor!.bot.channelingObjective = false;
@@ -2132,18 +2208,22 @@ export class ArenaSimulation {
         break;
       }
 
-      // Priority 3: Defender Steel Wall Reinforcement (Prep or Action)
-      if (player.team === this.defendingTeam && player.reinforcements > 0) {
+      // Priority 3: Defender Steel Wall/Hatch Reinforcement from Shared Pool of 10 (Prep or Action)
+      if (player.team === this.defendingTeam && this.defenderReinforcementPool > 0) {
         const wallId = this.findNearbySoftWallForReinforce(player.x, player.y, player.z);
         if (wallId) {
+          const st = this.destructibles.get(wallId);
+          this.defenderReinforcementPool -= 1;
+          this.syncDefenderReinforcements();
           this.activeChannel = {
             action: 'reinforce',
             playerId: player.id,
-            siteId: 'STEEL WALL',
+            siteId: st?.kind === 'hatch' ? 'STEEL HATCH' : 'STEEL WALL',
             targetId: wallId,
             startedAt: now,
             anchorX: player.x,
             anchorZ: player.z,
+            reservedReinforcement: true,
           };
           break;
         }
@@ -2313,6 +2393,89 @@ export class ArenaSimulation {
     this.gadgets = remaining;
   }
 
+  private punchHoleOnDestructible(
+    box: import('./maps.ts').ArenaBox,
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    shape: import('./types.ts').HoleShape,
+    actor: InternalPlayer | null
+  ): boolean {
+    const st = this.destructibles.get(box.id);
+    if (!st || st.broken) return false;
+    if (st.reinforced && shape !== 'hard_breach') {
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'wall_reinforced_block',
+        team: actor?.team,
+        playerId: actor?.id,
+        x: hitX,
+        y: hitY,
+        z: hitZ,
+        label: 'Reinforced Steel Blocked',
+      });
+      return false;
+    }
+
+    const { u, v } = worldPointToSurfaceUV(box, hitX, hitY, hitZ);
+    st.holes = addHoleToSurface(st.holes, u, v, shape, `hole-${this.nextEntitySeq++}`);
+
+    this.sink.broadcast({
+      type: 'tactical_event',
+      kind: 'wall_hole',
+      team: actor?.team,
+      playerId: actor?.id,
+      x: Number(hitX.toFixed(2)),
+      y: Number(hitY.toFixed(2)),
+      z: Number(hitZ.toFixed(2)),
+      label: shape === 'impact' ? 'Rotation Hole' : undefined,
+    });
+
+    if (st.kind === 'hatch') {
+      const heavyHits = st.holes.filter((h) => h.shape !== 'bullet').length;
+      if (shape === 'impact' || shape === 'breach' || shape === 'hard_breach' || heavyHits >= 2) {
+        st.broken = true;
+        st.reinforced = false;
+        this.brokenIds.add(box.id);
+        if (actor) actor.score += 30;
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'hatch_break',
+          team: actor?.team,
+          playerId: actor?.id,
+          x: (box.minX + box.maxX) / 2,
+          y: (box.minY + box.maxY) / 2,
+          z: (box.minZ + box.maxZ) / 2,
+          label: 'Hatch Breached',
+        });
+        return true;
+      }
+      return false;
+    }
+
+    if (st.kind === 'soft_wall' || st.kind === 'barricade') {
+      const ratio = computeOpenAreaRatio(box, st.holes);
+      if (ratio >= 0.72) {
+        st.broken = true;
+        st.reinforced = false;
+        this.brokenIds.add(box.id);
+        if (actor) actor.score += st.kind === 'soft_wall' ? 35 : 15;
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'wall_breach',
+          team: actor?.team,
+          playerId: actor?.id,
+          x: (box.minX + box.maxX) / 2,
+          y: (box.minY + box.maxY) / 2,
+          z: (box.minZ + box.maxZ) / 2,
+          label: st.kind === 'soft_wall' ? 'Wall Breached' : 'Barricade Broken',
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
   private damageDestructible(
     boxId: string,
     amount: number,
@@ -2329,18 +2492,31 @@ export class ArenaSimulation {
       state.broken = true;
       state.reinforced = false;
       this.brokenIds.add(boxId);
-      if (actor) actor.score += state.kind === 'soft_wall' ? 35 : 10;
+      if (actor) actor.score += state.kind === 'soft_wall' ? 35 : state.kind === 'hatch' ? 30 : 10;
       const box = this.getMap().boxes.find((b) => b.id === boxId);
       if (box) {
+        const eventKind =
+          state.kind === 'glass'
+            ? 'glass_break'
+            : state.kind === 'hatch'
+              ? 'hatch_break'
+              : state.kind === 'light_prop'
+                ? 'light_break'
+                : 'wall_breach';
         this.sink.broadcast({
           type: 'tactical_event',
-          kind: state.kind === 'glass' ? 'glass_break' : 'wall_breach',
+          kind: eventKind,
           team: actor?.team,
           playerId: actor?.id,
           x: (box.minX + box.maxX) / 2,
           y: (box.minY + box.maxY) / 2,
           z: (box.minZ + box.maxZ) / 2,
-          label: state.kind === 'soft_wall' ? 'Wall Breached' : undefined,
+          label:
+            state.kind === 'soft_wall'
+              ? 'Wall Breached'
+              : state.kind === 'hatch'
+                ? 'Hatch Breached'
+                : undefined,
         });
       }
       return true;
@@ -2354,7 +2530,7 @@ export class ArenaSimulation {
     z: number,
     radius: number,
     owner: InternalPlayer | null,
-    kind: 'breach' | 'thermic' | 'charge',
+    kind: 'breach' | 'thermic' | 'charge' | 'impact',
     now = Date.now(),
     ignoreGadgetId?: string,
     teamOverride?: TeamId
@@ -2378,9 +2554,18 @@ export class ArenaSimulation {
       },
     });
 
-    // Shatter destructible soft walls & glass inside blast sphere (reinforced walls require Thermic/Hard Breach!)
+    // Shatter/carve destructibles inside blast sphere (reinforced walls & hatches require Thermic/Hard Breach!)
     for (const box of map.boxes) {
-      if (box.kind !== 'glass' && box.kind !== 'soft_wall') continue;
+      if (
+        box.kind !== 'glass' &&
+        box.kind !== 'soft_wall' &&
+        box.kind !== 'soft_floor' &&
+        box.kind !== 'hatch' &&
+        box.kind !== 'barricade' &&
+        box.kind !== 'light_prop'
+      ) {
+        continue;
+      }
       const state = this.destructibles.get(box.id);
       if (!state || state.broken) continue;
 
@@ -2400,7 +2585,21 @@ export class ArenaSimulation {
             z: cz,
             label: 'Reinforced Steel Blocked Breach',
           });
+        } else if (kind === 'impact' && box.kind === 'soft_wall') {
+          this.punchHoleOnDestructible(box, cx, cy, cz, 'impact', owner);
+        } else if (box.kind === 'soft_floor') {
+          this.punchHoleOnDestructible(
+            box,
+            cx,
+            box.maxY,
+            cz,
+            kind === 'impact' ? 'impact' : isHardBreach ? 'hard_breach' : 'breach',
+            owner
+          );
         } else {
+          if (box.kind === 'soft_wall') {
+            this.punchHoleOnDestructible(box, cx, cy, cz, isHardBreach ? 'hard_breach' : 'breach', owner);
+          }
           this.damageDestructible(box.id, state.maxHp * 5, owner, isHardBreach);
         }
       }
@@ -2503,6 +2702,94 @@ export class ArenaSimulation {
 
     actor.breachCharges -= 1;
     actor.breachCooldownUntil = now + 2200;
+
+    if (actor.secondaryGadget === 'impact_charge' && this.mode === 'tactical') {
+      this.triggerExplosion(
+        safeOrigin[0] + dx * Math.min(5.5, hit.dist),
+        Math.max(0.2, safeOrigin[1] + dy * Math.min(5.5, hit.dist) - 0.6),
+        safeOrigin[2] + dz * Math.min(5.5, hit.dist),
+        2.4,
+        actor,
+        'impact',
+        now
+      );
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'impact_breach',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Impact Rotation Opened',
+      });
+      return;
+    }
+
+    if (actor.secondaryGadget === 'hard_breach_charge' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'thermic_charge',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 3.4,
+        hp: 30,
+        maxHp: 30,
+        chargesLeft: 1,
+        armAt: now + 3200,
+        expiresAt: now + 6500,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Hard Breach Cutting Steel',
+      });
+      return;
+    }
+
+    if (actor.secondaryGadget === 'smoke_canister' && this.mode === 'tactical') {
+      this.gadgets.push({
+        id: `gadget-${this.nextEntitySeq++}`,
+        kind: 'smoke_cloud',
+        operatorId: actor.operatorId,
+        ownerId: actor.id,
+        team: actor.team,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        yaw: actor.yaw,
+        radius: 5.0,
+        hp: 999,
+        maxHp: 999,
+        chargesLeft: 1,
+        armAt: now,
+        expiresAt: now + 10000,
+        nextTriggerAt: 0,
+      });
+      this.sink.broadcast({
+        type: 'tactical_event',
+        kind: 'gadget_deploy',
+        team: actor.team,
+        playerId: actor.id,
+        x: resolved.x,
+        y: py,
+        z: resolved.z,
+        label: 'Smoke Canister Deployed',
+      });
+      return;
+    }
+
     this.gadgets.push({
       id: `gadget-${this.nextEntitySeq++}`,
       kind: 'breach_charge',
@@ -3243,7 +3530,7 @@ export class ArenaSimulation {
             slowedUntil: 0,
             vestArmor: false,
             resilienceUntil: 0,
-            reinforcements: this.mode === 'tactical' && team === this.defendingTeam ? 2 : 0,
+            reinforcements: this.mode === 'tactical' && team === this.defendingTeam ? this.defenderReinforcementPool : 0,
             downed: false,
             downedUntil: 0,
             lastFireAt: 0,
@@ -3384,7 +3671,7 @@ export class ArenaSimulation {
     player.slowedUntil = 0;
     player.vestArmor = false;
     player.resilienceUntil = 0;
-    player.reinforcements = this.mode === 'tactical' && player.team === this.defendingTeam ? 2 : 0;
+    player.reinforcements = this.mode === 'tactical' && player.team === this.defendingTeam ? this.defenderReinforcementPool : 0;
     player.downed = false;
     player.downedUntil = 0;
     player.lastMeleeAt = 0;
@@ -3584,23 +3871,41 @@ export class ArenaSimulation {
       const dy = (baseDy + spreadY) / rLen;
       const dz = (baseDz + spreadZ) / rLen;
 
-      const wallHit = raycastArenaWallsWithHit(
-        ox,
-        oy,
-        oz,
-        dx,
-        dy,
-        dz,
-        spec.range,
-        map.boxes,
-        this.brokenIds
-      );
+      const destRay =
+        this.mode === 'tactical'
+          ? raycastWithDestruction(
+              ox,
+              oy,
+              oz,
+              dx,
+              dy,
+              dz,
+              spec.range,
+              map.boxes,
+              this.brokenIds,
+              this.destructibles
+            )
+          : null;
+      const wallHit = destRay
+        ? { dist: destRay.stopDist, hitBox: destRay.hits[destRay.hits.length - 1]?.box ?? null }
+        : raycastArenaWallsWithHit(
+            ox,
+            oy,
+            oz,
+            dx,
+            dy,
+            dz,
+            spec.range,
+            map.boxes,
+            this.brokenIds
+          );
       let bestDist = wallHit.dist;
       let hitTarget: InternalPlayer | null = null;
       let hitGadget: InternalGadget | null = null;
-      let hitDestructibleBox = wallHit.hitBox && (wallHit.hitBox.kind === 'glass' || wallHit.hitBox.kind === 'soft_wall')
-        ? wallHit.hitBox
-        : null;
+      let hitDestructibleBox =
+        !destRay && wallHit.hitBox && (wallHit.hitBox.kind === 'glass' || wallHit.hitBox.kind === 'soft_wall')
+          ? wallHit.hitBox
+          : null;
 
       for (const g of this.gadgets) {
         if (g.team === shooter.team || g.hp <= 0 || g.expiresAt <= now) continue;
@@ -3679,8 +3984,42 @@ export class ArenaSimulation {
         },
       });
 
+      // Tactical Breach: process soft-surface bullet penetration, see-through holes, glass, lights & steel blocks!
+      let penetrationDamageMult = 1.0;
+      let penetratedSoftLayers = 0;
+      if (destRay) {
+        for (const h of destRay.hits) {
+          if (h.dist > bestDist + 0.02) break;
+          if (h.reinforced) {
+            this.sink.broadcast({
+              type: 'tactical_event',
+              kind: 'wall_reinforced_block',
+              team: shooter.team,
+              playerId: shooter.id,
+              x: h.hitX,
+              y: h.hitY,
+              z: h.hitZ,
+            });
+            break;
+          }
+          if (h.box.kind === 'light_prop') {
+            this.damageDestructible(h.box.id, 999, shooter);
+          } else if (h.box.kind === 'glass') {
+            this.damageDestructible(h.box.id, spec.damage * 2.5, shooter);
+            penetrationDamageMult *= 0.95;
+          } else if (isSoftDestructibleKind(h.box.kind)) {
+            const holeShape = spec.id === 'scatter' ? 'shotgun' : 'bullet';
+            this.punchHoleOnDestructible(h.box, h.hitX, h.hitY, h.hitZ, holeShape, shooter);
+            if (h.dist < bestDist) {
+              penetrationDamageMult *= SOFT_PENETRATION_DAMAGE_MULT;
+              penetratedSoftLayers += 1;
+            }
+          }
+        }
+      }
+
       if (hitGadget) {
-        hitGadget.hp = Math.max(0, hitGadget.hp - spec.damage);
+        hitGadget.hp = Math.max(0, hitGadget.hp - Math.round(spec.damage * penetrationDamageMult));
         if (hitGadget.hp <= 0) {
           hitGadget.expiresAt = now;
           shooter.score += 25;
@@ -3704,7 +4043,10 @@ export class ArenaSimulation {
               : Math.round(spec.damage * 0.45);
         this.damageDestructible(hitDestructibleBox.id, structDmg, shooter);
       } else if (hitTarget) {
-        this.applyWeaponHit(hitTarget, shooter, spec.damage, spec.id, ox, oz, now, hitHeadshot);
+        const effDamage = Math.max(1, Math.round(spec.damage * penetrationDamageMult));
+        // Headshots remain lethal through 1 soft layer; attenuated through 2+ layers
+        const keepOneTapHeadshot = hitHeadshot && penetratedSoftLayers <= 1;
+        this.applyWeaponHit(hitTarget, shooter, effDamage, spec.id, ox, oz, now, keepOneTapHeadshot);
       }
     }
   }
@@ -3771,10 +4113,25 @@ export class ArenaSimulation {
 
     if (hitEnemy) {
       this.applyDirectDamage(hitEnemy, actor, MELEE_DAMAGE, actor.weapon, now, { instantFinish: true });
-    } else if (wallHit.hitBox?.kind === 'glass') {
+    } else if (wallHit.hitBox?.kind === 'glass' || wallHit.hitBox?.kind === 'light_prop') {
       this.damageDestructible(wallHit.hitBox.id, 999, actor);
-    } else if (wallHit.hitBox?.kind === 'soft_wall') {
-      this.damageDestructible(wallHit.hitBox.id, 45, actor);
+    } else if (wallHit.hitBox?.kind === 'barricade') {
+      const hitX = ox + dx * wallHit.dist;
+      const hitY = oy + dy * wallHit.dist;
+      const hitZ = oz + dz * wallHit.dist;
+      const st = this.destructibles.get(wallHit.hitBox.id);
+      if (st && !st.broken) {
+        st.meleeHits = (st.meleeHits ?? 0) + 1;
+        this.punchHoleOnDestructible(wallHit.hitBox, hitX, hitY, hitZ, 'melee', actor);
+        if (st.meleeHits >= 3) {
+          this.damageDestructible(wallHit.hitBox.id, st.maxHp * 2, actor);
+        }
+      }
+    } else if (wallHit.hitBox?.kind === 'soft_wall' || wallHit.hitBox?.kind === 'hatch') {
+      const hitX = ox + dx * wallHit.dist;
+      const hitY = oy + dy * wallHit.dist;
+      const hitZ = oz + dz * wallHit.dist;
+      this.punchHoleOnDestructible(wallHit.hitBox, hitX, hitY, hitZ, 'melee', actor);
     }
   }
 
@@ -3982,8 +4339,7 @@ export class ArenaSimulation {
 
     // Taking damage interrupts active plant/defuse/reinforce/revive channel with 0% progress saved
     if (this.activeChannel && this.activeChannel.playerId === target.id) {
-      if (target.bot) target.bot.channelingObjective = false;
-      this.activeChannel = null;
+      this.cancelActiveChannel();
     }
 
     // R6 Siege DBNO: non-headshot lethal hits in Tactical Breach put the victim into Down-But-Not-Out
@@ -4454,8 +4810,13 @@ export class ArenaSimulation {
     const isPrep = this.mode === 'tactical' && this.roundPhase === 'prep';
     const isAction = this.mode === 'classic' || this.roundPhase === 'action';
 
-    // Defender Prep Phase: autonomously reinforce nearby un-reinforced soft walls!
-    if (isPrep && !isAttacker && botPlayer.reinforcements > 0) {
+    // Defender Prep Phase: autonomously reinforce nearby un-reinforced soft walls & hatches from shared pool of 10!
+    // Leave at least 2 charges in the pool if a human defender is on the team.
+    const hasHumanDefender = Array.from(this.players.values()).some(
+      (p) => !p.isBot && p.team === this.defendingTeam
+    );
+    const botMinPoolReserve = hasHumanDefender ? 2 : 0;
+    if (isPrep && !isAttacker && this.defenderReinforcementPool > botMinPoolReserve) {
       if (this.activeChannel?.playerId === botPlayer.id && this.activeChannel.action === 'reinforce') {
         brain.channelingObjective = true;
         botPlayer.vx = 0;
@@ -5152,7 +5513,8 @@ export class ArenaSimulation {
         undefined,
         map.boxes,
         this.brokenIds,
-        stanceH
+        stanceH,
+        this.mode === 'tactical' ? this.getDestructibleHolesMap() : undefined
       );
       let clampedX = resolved.x;
       let clampedZ = resolved.z;
@@ -5199,7 +5561,7 @@ export class ArenaSimulation {
       botPlayer.vx = 0;
       botPlayer.vz = 0;
     }
-    botPlayer.y = groundHeightAt(botPlayer.x, botPlayer.z, botPlayer.y, map.boxes, map.ramps);
+    botPlayer.y = groundHeightAt(botPlayer.x, botPlayer.z, botPlayer.y, map.boxes, map.ramps, this.brokenIds);
 
     // Firing logic: deliberate Siege bursts, fair crowd token cap, and proactive enemy gadget clearing!
     if (
@@ -5484,6 +5846,7 @@ export class ArenaSimulation {
         defenderRunoutIds: Array.from(this.players.values())
           .filter((p) => p.outsideDetected && !p.eliminated && p.deadUntil <= now)
           .map((p) => p.id),
+        defenderReinforcementPool: this.defenderReinforcementPool,
         sonarPulses: this.sonarPulses.filter((s) => s.expiresAt > now),
         pings: this.tacticalPings.filter((p) => p.expiresAt > now),
       };
@@ -5500,7 +5863,10 @@ export class ArenaSimulation {
       players,
       pickups: this.pickups.map((p) => ({ ...p })),
       gadgets,
-      destructibles: Array.from(this.destructibles.values()).map((d) => ({ ...d })),
+      destructibles: Array.from(this.destructibles.values()).map((d) => ({
+        ...d,
+        holes: d.holes ? d.holes.map((h) => ({ ...h })) : undefined,
+      })),
       lobby: {
         stage: this.lobbyStage,
         stageTimeRemainingSec:

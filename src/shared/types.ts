@@ -63,7 +63,12 @@ export type TacticalEventKind =
   | 'defender_runout'
   | 'side_swap'
   | 'overtime'
-  | 'rematch_start';
+  | 'rematch_start'
+  | 'wall_hole'
+  | 'hatch_break'
+  | 'hatch_reinforce'
+  | 'light_break'
+  | 'impact_breach';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -195,13 +200,26 @@ export interface PickupState {
   respawnAt: number;
 }
 
+export type HoleShape = 'bullet' | 'melee' | 'shotgun' | 'impact' | 'breach' | 'hard_breach';
+
+export interface WallHole {
+  id: string;
+  u: number;
+  v: number;
+  radiusU: number;
+  radiusV: number;
+  shape: HoleShape;
+}
+
 export interface DestructibleState {
   id: string;
-  kind: 'glass' | 'soft_wall';
+  kind: 'glass' | 'soft_wall' | 'soft_floor' | 'hatch' | 'barricade' | 'light_prop';
   hp: number;
   maxHp: number;
   broken: boolean;
   reinforced?: boolean;
+  holes?: WallHole[];
+  meleeHits?: number;
 }
 
 export interface DeployedGadgetState {
@@ -302,6 +320,7 @@ export interface TacticalStateSnapshot {
     voterIds: string[];
   };
   defenderRunoutIds: string[];
+  defenderReinforcementPool: number;
   sonarPulses: SonarPingSnapshot[];
   pings: TacticalPingSnapshot[];
 }
@@ -354,7 +373,7 @@ export interface ExplosionEvent {
   z: number;
   radius: number;
   team: TeamId;
-  kind: 'breach' | 'thermic' | 'charge';
+  kind: 'breach' | 'thermic' | 'charge' | 'impact';
   timestamp: number;
 }
 

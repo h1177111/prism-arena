@@ -97,7 +97,8 @@ test('steel wall reinforcement blocks standard breach charge but Thermic hard-br
   assert.equal(wallState.reinforced, true, 'soft wall should be steel-reinforced');
   assert.equal(wallState.broken, false);
   const defSnap = afterReinf.players.find((p) => p.id === defId)!;
-  assert.equal(defSnap.reinforcements, 1, 'defender should consume 1 of 2 reinforcements');
+  assert.equal(defSnap.reinforcements, 9, 'defender should consume 1 of 10 shared reinforcements');
+  assert.equal(afterReinf.tactical?.defenderReinforcementPool, 9, 'shared defender reinforcement pool should decrement to 9');
 
   // Standard breach charge explosion MUST NOT break a reinforced steel wall
   sim.triggerExplosion(wallCenterX, softWall.minY + 0.5, wallCenterZ, 3.2, null, 'breach', baseNow + 5000);

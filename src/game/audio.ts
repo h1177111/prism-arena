@@ -1080,12 +1080,20 @@ class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    if (kind === 'glass_break') {
-      this.playGlassBreak(volumeScale, worldPos);
+    if (kind === 'glass_break' || kind === 'light_break') {
+      this.playGlassBreak(kind === 'light_break' ? volumeScale * 0.65 : volumeScale, worldPos);
       return;
     }
-    if (kind === 'wall_breach') {
-      this.playExplosion(volumeScale * 0.92, worldPos);
+    if (kind === 'wall_breach' || kind === 'impact_breach') {
+      this.playExplosion(volumeScale * (kind === 'impact_breach' ? 0.86 : 0.94), worldPos);
+      return;
+    }
+    if (kind === 'wall_hole') {
+      this.playSoftImpact(worldPos);
+      return;
+    }
+    if (kind === 'hatch_break') {
+      this.playWallChunkBreak('hatch', worldPos);
       return;
     }
     if (kind === 'rappel') {
@@ -1096,12 +1104,12 @@ class SoundEngine {
       this.playExplosion(volumeScale * 1.15, worldPos);
       return;
     }
-    if (kind === 'wall_reinforce' || kind === 'barricade_deploy') {
+    if (kind === 'wall_reinforce' || kind === 'hatch_reinforce' || kind === 'barricade_deploy') {
       this.playReinforce(kind === 'barricade_deploy', worldPos);
       return;
     }
     if (kind === 'wall_reinforced_block') {
-      this.playReinforce(false, worldPos);
+      this.playSteelRicochet(worldPos);
       return;
     }
     if (kind === 'melee') {
@@ -1668,52 +1676,178 @@ class SoundEngine {
     });
   }
 
-  /** Crisp metallic steel-bolting or wooden hammer-nail lock for wall reinforcements & barricades. */
+  /** Crisp 3-stage steel-bolting or wooden hammer-nail lock for reinforcements & barricades. */
   public playReinforce(isWood = false, worldPos?: WorldSoundOrigin): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.24, maxDistance: 32 });
     if (isWood) {
-      [0, 0.09].forEach((offset) => {
+      [0, 0.085, 0.17].forEach((offset, idx) => {
         this.playNoiseBurst(ctx, bus, {
           start: now + offset,
-          duration: 0.04,
-          gain: 0.18,
+          duration: 0.038,
+          gain: 0.17 - idx * 0.015,
           filterType: 'bandpass',
-          freqStart: 620,
-          freqEnd: 280,
+          freqStart: 640 + idx * 50,
+          freqEnd: 270,
           q: 2.2,
         });
       });
     } else {
-      // Heavy metallic hydraulic lock + steel bolt clank
+      // Stage 1: Heavy steel plate pull-up clack
       this.playNoiseBurst(ctx, bus, {
         start: now,
-        duration: 0.07,
-        gain: 0.2,
+        duration: 0.065,
+        gain: 0.18,
         filterType: 'bandpass',
-        freqStart: 1850,
-        freqEnd: 920,
-        q: 2.8,
+        freqStart: 1650,
+        freqEnd: 880,
+        q: 2.4,
       });
+      // Stage 2: Vertical slide rattle
+      this.playNoiseBurst(ctx, bus, {
+        start: now + 0.08,
+        duration: 0.12,
+        gain: 0.12,
+        filterType: 'bandpass',
+        freqStart: 1200,
+        freqEnd: 1950,
+        q: 3.2,
+      });
+      // Stage 3: Hydraulic steel bolt-slam lock
       this.playTone(ctx, bus, {
         type: 'triangle',
-        start: now + 0.02,
-        duration: 0.16,
-        freqStart: 280,
-        freqEnd: 95,
-        gain: 0.18,
+        start: now + 0.18,
+        duration: 0.18,
+        freqStart: 295,
+        freqEnd: 88,
+        gain: 0.21,
       });
       this.playNoiseBurst(ctx, bus, {
-        start: now + 0.11,
-        duration: 0.032,
-        gain: 0.16,
+        start: now + 0.19,
+        duration: 0.036,
+        gain: 0.19,
         filterType: 'bandpass',
-        freqStart: 3200,
-        q: 4.0,
+        freqStart: 3250,
+        q: 4.2,
       });
     }
+  }
+
+  /** Dry plaster/drywall punch when a bullet or melee chip opens a soft-wall hole. */
+  public playSoftImpact(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.18, maxDistance: 28 });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.055,
+      gain: 0.15,
+      filterType: 'bandpass',
+      freqStart: 920,
+      freqEnd: 340,
+      q: 1.8,
+      pink: true,
+    });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: 0.055,
+      freqStart: 155,
+      freqEnd: 62,
+      gain: 0.14,
+    });
+  }
+
+  /** Timber splinter + plaster chunk collapse for shotgun blasts, melee breaks, hatches, and barricades. */
+  public playWallChunkBreak(
+    kind: 'shotgun' | 'melee' | 'hatch' | 'barricade',
+    worldPos?: WorldSoundOrigin
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.26, maxDistance: 36 });
+    const baseGain = kind === 'hatch' ? 0.26 : kind === 'barricade' ? 0.22 : 0.2;
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.14,
+      gain: baseGain,
+      filterType: 'bandpass',
+      freqStart: kind === 'barricade' ? 1450 : 980,
+      freqEnd: 240,
+      q: 1.3,
+      pink: true,
+    });
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now,
+      duration: 0.14,
+      freqStart: kind === 'hatch' ? 140 : 190,
+      freqEnd: 46,
+      gain: baseGain * 0.85,
+    });
+    // Secondary wood/plaster tumble rattle
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.09,
+      duration: 0.11,
+      gain: baseGain * 0.55,
+      filterType: 'bandpass',
+      freqStart: 1900,
+      freqEnd: 620,
+      q: 2.0,
+    });
+  }
+
+  /** Sharp metallic ping + ring when shots or soft charges bounce off reinforced steel. */
+  public playSteelRicochet(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.22, maxDistance: 34 });
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now,
+      duration: 0.16,
+      freqStart: 2480,
+      freqEnd: 1720,
+      gain: 0.14,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.028,
+      gain: 0.16,
+      filterType: 'bandpass',
+      freqStart: 3600,
+      q: 4.5,
+    });
+  }
+
+  /** Sizzling thermic spark burn for hard-breach charges. */
+  public playThermicBurn(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.2, maxDistance: 34 });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.42,
+      gain: 0.14,
+      filterType: 'highpass',
+      freqStart: 2600,
+      freqEnd: 4200,
+      q: 1.6,
+    });
+    this.playTone(ctx, bus, {
+      type: 'sawtooth',
+      start: now,
+      duration: 0.35,
+      freqStart: 118,
+      freqEnd: 88,
+      gain: 0.06,
+    });
   }
 
   /** CQB rifle-butt bash whoosh + solid thud. */

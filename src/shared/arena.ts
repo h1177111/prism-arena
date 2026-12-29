@@ -1,4 +1,5 @@
-import type { GameMode, TeamId } from './types.ts';
+import type { DestructibleState, GameMode, TeamId, WallHole } from './types.ts';
+import { canPassThroughHoles, raycastWithDestruction } from './destruction.ts';
 import {
   type ArenaBox,
   type ArenaRamp,
@@ -170,7 +171,8 @@ export function groundHeightAt(
   z: number,
   currentFootY = 0,
   boxes: ArenaBox[] = ARENA_BOXES,
-  ramps: ArenaRamp[] = ARENA_RAMPS
+  ramps: ArenaRamp[] = ARENA_RAMPS,
+  brokenIds?: ReadonlySet<string>
 ): number {
   let height = 0;
 
@@ -192,6 +194,7 @@ export function groundHeightAt(
   const walkables = getWalkableBoxes(boxes);
   for (let i = 0; i < walkables.length; i++) {
     const box = walkables[i];
+    if (brokenIds && brokenIds.has(box.id)) continue;
     if (
       x >= box.minX - PLAYER_RADIUS * 0.6 &&
       x <= box.maxX + PLAYER_RADIUS * 0.6 &&
@@ -214,7 +217,8 @@ export function resolveHorizontalCollision(
   radius = PLAYER_RADIUS,
   boxes: ArenaBox[] = ARENA_BOXES,
   brokenIds?: ReadonlySet<string>,
-  stanceHeight = PLAYER_HEIGHT
+  stanceHeight = PLAYER_HEIGHT,
+  destructibleHoles?: ReadonlyMap<string, readonly WallHole[]>
 ): { x: number; z: number } {
   let outX = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, x));
   let outZ = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, z));
@@ -222,8 +226,15 @@ export function resolveHorizontalCollision(
   for (let pass = 0; pass < 2; pass++) {
     for (const box of boxes) {
       if (brokenIds && brokenIds.has(box.id)) continue;
+      if (box.kind === 'light_prop') continue;
       if (y + stanceHeight <= box.minY + 0.05) continue;
       if (y >= box.maxY - (box.walkableTop ? 0.35 : 0.05)) continue;
+      if (destructibleHoles) {
+        const holes = destructibleHoles.get(box.id);
+        if (holes && canPassThroughHoles(box, outX, y, outZ, stanceHeight, holes)) {
+          continue;
+        }
+      }
 
       const closestX = Math.max(box.minX, Math.min(outX, box.maxX));
       const closestZ = Math.max(box.minZ, Math.min(outZ, box.maxZ));
@@ -418,6 +429,39 @@ export function hasLineOfSight(
     brokenIds
   );
   return hitWallDist >= dist - 0.1;
+}
+
+export function hasLineOfSightWithHoles(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  boxes: ArenaBox[],
+  brokenIds: ReadonlySet<string>,
+  destructibles: ReadonlyMap<string, DestructibleState>
+): boolean {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const vz = bz - az;
+  const dist = Math.hypot(vx, vy, vz);
+  if (dist < 1e-4) return true;
+  const inv = 1 / dist;
+  const res = raycastWithDestruction(
+    ax,
+    ay,
+    az,
+    vx * inv,
+    vy * inv,
+    vz * inv,
+    dist,
+    boxes,
+    brokenIds,
+    destructibles
+  );
+  // Clear sightline only if NO intact surface blocks it (passes cleanly through carved holes)
+  return res.hits.length === 0;
 }
 
 export function yawToForward(yaw: number): { x: number; z: number } {
