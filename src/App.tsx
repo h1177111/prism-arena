@@ -105,6 +105,12 @@ const INITIAL_HUD: EngineHudFrame = {
   obsCamIndex: 0,
   obsCamCount: 4,
   obsScanCooldownSec: 0,
+  obsCamKind: 'none',
+  obsCamDestroyed: false,
+  droneJumpCooldownFrac: 1,
+  droneJammed: false,
+  droneCharges: 0,
+  placeableCameras: 0,
   carryingDefuser: false,
 };
 
@@ -448,6 +454,15 @@ export default function App() {
       },
       onCamScanCommand: (targetIds, camId, camPos) => {
         sendMessage({ type: 'cam_scan', targetIds, camId, camPos });
+      },
+      onDroneDeployCommand: () => {
+        sendMessage({ type: 'drone_deploy' });
+      },
+      onDroneInputCommand: (input) => {
+        sendMessage({ type: 'drone_input', ...input });
+      },
+      onPlaceCameraCommand: (origin, dir) => {
+        sendMessage({ type: 'place_camera', origin, dir });
       },
       onDropDefuserCommand: () => {
         sendMessage({ type: 'drop_defuser' });

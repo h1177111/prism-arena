@@ -1,4 +1,4 @@
-import type { MapId, PickupKind, TeamId } from './types.ts';
+import type { DroneVent, MapId, PickupKind, TeamId } from './types.ts';
 
 export type ArenaBoxKind =
   | 'wall'
@@ -130,6 +130,7 @@ export interface MapDefinition {
   accentHex: string;
   prepBarrierAbsX: number;
   buildingBounds?: BuildingBounds;
+  droneVents?: DroneVent[];
   boxes: ArenaBox[];
   ramps: ArenaRamp[];
   objectiveSites: ObjectiveSite[];
@@ -507,6 +508,10 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     accentHex: '#f59e0b',
     prepBarrierAbsX: 22,
     buildingBounds: { minX: -20, maxX: 20, minZ: -18, maxZ: 18 },
+    droneVents: [
+      { id: 'anx-vent-w', minX: -21.2, maxX: -18.8, minZ: -4.6, maxZ: -3.4, y: 0 },
+      { id: 'anx-vent-n', minX: -0.6, maxX: 0.6, minZ: -19.2, maxZ: -16.8, y: 0 },
+    ],
     boxes: ANNEX_BOXES,
     ramps: ANNEX_RAMPS,
     objectiveSites: [
@@ -617,6 +622,10 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     accentHex: '#06b6d4',
     prepBarrierAbsX: 24,
     buildingBounds: { minX: -22, maxX: 22, minZ: -19, maxZ: 19 },
+    droneVents: [
+      { id: 'fnd-vent-w', minX: -23.2, maxX: -20.8, minZ: -4.6, maxZ: -3.4, y: 0 },
+      { id: 'fnd-vent-s', minX: -0.6, maxX: 0.6, minZ: 17.8, maxZ: 20.2, y: 0 },
+    ],
     boxes: FOUNDRY_BOXES,
     ramps: FOUNDRY_RAMPS,
     objectiveSites: [
@@ -719,6 +728,10 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     accentHex: '#10b981',
     prepBarrierAbsX: 20,
     buildingBounds: { minX: -18, maxX: 18, minZ: -16, maxZ: 16 },
+    droneVents: [
+      { id: 'est-vent-w', minX: -19.2, maxX: -16.8, minZ: -3.6, maxZ: -2.4, y: 0 },
+      { id: 'est-vent-n', minX: -0.6, maxX: 0.6, minZ: -17.2, maxZ: -14.8, y: 0 },
+    ],
     boxes: ESTATE_BOXES,
     ramps: ESTATE_RAMPS,
     objectiveSites: [
@@ -816,6 +829,10 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     accentHex: '#22d3ee',
     prepBarrierAbsX: 21,
     boxes: LABYRINTH_BOXES,
+    droneVents: [
+      { id: 'lab-vent-w', minX: -16.5, maxX: -14.5, minZ: -2.6, maxZ: -1.4, y: 0 },
+      { id: 'lab-vent-e', minX: 14.5, maxX: 16.5, minZ: 1.4, maxZ: 2.6, y: 0 },
+    ],
     ramps: LABYRINTH_RAMPS,
     objectiveSites: [
       { id: 'site-a', code: 'A', label: 'Site A · Prism Core', x: 0, y: 0.7, z: 0, radius: 5.0 },

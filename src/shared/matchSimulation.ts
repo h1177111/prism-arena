@@ -19,6 +19,7 @@ import {
   getTeamSpawnPool,
   groundHeightAt,
   hasLineOfSight,
+  hasLineOfSightWithHoles,
   rayIntersectsBox,
   rayIntersectsOrientedBarricade,
   rayIntersectsPlayerHitbox,
@@ -49,6 +50,16 @@ import {
   type HitZone,
   type WeaponAttachments,
 } from './gunplay.ts';
+import {
+  DRONE_JUMP_COOLDOWN_MS,
+  DRONE_MAX_HP,
+  FIXED_CAM_MAX_HP,
+  PLACEABLE_CAM_MAX_HP,
+  stepDronePhysics,
+  type CameraState,
+  type DroneControlInput,
+  type DroneState,
+} from './intel.ts';
 import { LagCompensationHistory, MAX_LAG_COMP_MS } from './lagCompensation.ts';
 import { getMapSecurityCameras } from './siegeCameras.ts';
 import { validateClientMessage } from './validation.ts';
@@ -242,6 +253,8 @@ interface InternalPlayer extends PlayerState {
   sprinting: boolean;
   sprintEndedAt: number;
   stanching: boolean;
+  droneCharges: number;
+  placeableCameras: number;
   bot?: BotBrain;
   spawnIndex: number;
   pendingOperatorId?: OperatorId;
@@ -308,6 +321,13 @@ export class ArenaSimulation {
   private gadgets: InternalGadget[] = [];
   private destructibles = new Map<string, DestructibleState>();
   private brokenIds = new Set<string>();
+  private drones: DroneState[] = [];
+  private droneInputs = new Map<string, DroneControlInput>();
+  private cameras: CameraState[] = [];
+  private identifiedByTeam: Record<TeamId, Set<string>> = {
+    cobalt: new Set(),
+    crimson: new Set(),
+  };
   private sonarPulses: SonarPingSnapshot[] = [];
   private interactHeld = new Map<string, boolean>();
 
@@ -617,6 +637,26 @@ export class ArenaSimulation {
 
     this.destructibles.clear();
     this.brokenIds.clear();
+    this.drones = [];
+    this.droneInputs.clear();
+    this.identifiedByTeam.cobalt.clear();
+    this.identifiedByTeam.crimson.clear();
+    this.cameras = getMapSecurityCameras(this.mapId).map((c) => ({
+      id: c.id,
+      kind: 'fixed',
+      team: this.defendingTeam,
+      label: c.label,
+      floor: c.floor,
+      x: c.x,
+      y: c.y,
+      z: c.z,
+      yaw: c.baseYaw,
+      pitch: c.basePitch,
+      hp: FIXED_CAM_MAX_HP,
+      maxHp: FIXED_CAM_MAX_HP,
+      destroyed: false,
+      activeViewerIds: [],
+    }));
     for (const box of map.boxes) {
       if (
         box.kind === 'glass' ||
@@ -940,6 +980,8 @@ export class ArenaSimulation {
       sprinting: false,
       sprintEndedAt: 0,
       stanching: false,
+      droneCharges: this.mode === 'tactical' && team === this.attackingTeam ? 2 : 0,
+      placeableCameras: this.mode === 'tactical' && team === this.defendingTeam ? 1 : 0,
       spawnIndex: 0,
     };
     this.respawnPlayer(player, 0, now);
@@ -954,6 +996,14 @@ export class ArenaSimulation {
       (!currentCarrier || currentCarrier.isBot)
     ) {
       this.defuserCarrierId = id;
+    }
+    if (
+      this.mode === 'tactical' &&
+      team === this.attackingTeam &&
+      player.droneCharges > 0 &&
+      !this.drones.some((d) => d.ownerId === id && !d.destroyed)
+    ) {
+      this.spawnDroneForPlayer(player, now);
     }
 
     this.sink.sendToPlayer(id, {
@@ -1122,6 +1172,50 @@ export class ArenaSimulation {
     if (msg.type === 'rappel_action') {
       if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
       this.handleRappelAction(player, msg.action, msg.targetAnchorId, msg.windowId, now);
+      return;
+    }
+
+    if (msg.type === 'drone_deploy') {
+      if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
+      if (player.team !== this.attackingTeam || player.droneCharges <= 0) return;
+      this.spawnDroneForPlayer(player, now);
+      return;
+    }
+
+    if (msg.type === 'drone_input') {
+      if (this.mode !== 'tactical' || this.lobbyStage !== 'live') return;
+      const targetDrone =
+        (msg.droneId
+          ? this.drones.find((d) => d.id === msg.droneId && !d.destroyed && d.team === player.team)
+          : undefined) ??
+        this.drones.find((d) => d.ownerId === player.id && !d.destroyed) ??
+        this.drones.find((d) => d.team === player.team && !d.destroyed);
+      if (!targetDrone) return;
+      if (!msg.active) {
+        if (targetDrone.activePilotId === player.id) {
+          targetDrone.activePilotId = null;
+          this.droneInputs.delete(targetDrone.id);
+        }
+        return;
+      }
+      // Only the drone's owner (when alive) can drive it; dead teammates may spectate/ping/scan it
+      if (!player.eliminated && player.deadUntil <= now && targetDrone.ownerId === player.id) {
+        targetDrone.activePilotId = player.id;
+        this.droneInputs.set(targetDrone.id, {
+          moveFwd: msg.moveFwd,
+          moveRight: msg.moveRight,
+          yaw: msg.yaw,
+          pitch: msg.pitch,
+          jump: msg.jump,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'place_camera') {
+      if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
+      if (player.team !== this.defendingTeam || player.placeableCameras <= 0) return;
+      this.handlePlaceCamera(player, msg.origin, msg.dir, now);
       return;
     }
 
@@ -1386,9 +1480,11 @@ export class ArenaSimulation {
       this.handleMelee(player, msg.origin, msg.dir, now);
     } else if (msg.type === 'ping') {
       if (this.lobbyStage !== 'live') return;
+      // Dead/eliminated teammates in Tactical Breach can still ping from cameras/drones!
       this.handlePing(player, msg.x, msg.y, msg.z, msg.kind ?? 'yellow', msg.label, now);
     } else if (msg.type === 'cam_scan') {
       if (this.lobbyStage !== 'live') return;
+      // Dead/eliminated teammates in Tactical Breach can still scan on live team cameras/drones!
       this.handleCamScan(player, msg.targetIds, now, msg.camId, msg.camPos);
     } else if (msg.type === 'interact') {
       this.interactHeld.set(playerId, msg.active);
@@ -1548,6 +1644,8 @@ export class ArenaSimulation {
   }
 
   private stepTactical(dt: number, now: number): void {
+    this.stepDronesAndIntel(dt, now);
+
     if (this.roundPhase === 'prep') {
       if (now >= this.phaseEndsAt) {
         this.roundPhase = 'action';
@@ -1710,6 +1808,8 @@ export class ArenaSimulation {
     if (this.tacticalPings.length > 0) {
       this.tacticalPings = this.tacticalPings.filter((p) => p.expiresAt > now);
     }
+
+    this.stepDronesAndIntel(dt, now);
 
     if (this.roundPhase === 'prep') {
       this.stepObjectiveChanneling(now);
@@ -2054,6 +2154,13 @@ export class ArenaSimulation {
     }
 
     this.assignDefuserCarrier();
+
+    // Spawn 1 initial live Recon Drone for each human attacker at Prep start (leaving 1 spare for Action)
+    for (const player of this.players.values()) {
+      if (!player.isBot && player.team === this.attackingTeam && player.droneCharges > 0) {
+        this.spawnDroneForPlayer(player, now);
+      }
+    }
 
     this.sink.broadcast({
       type: 'tactical_event',
@@ -3862,6 +3969,8 @@ export class ArenaSimulation {
             sprinting: false,
             sprintEndedAt: 0,
             stanching: false,
+            droneCharges: this.mode === 'tactical' && isAttacker ? 2 : 0,
+            placeableCameras: this.mode === 'tactical' && !isAttacker ? 1 : 0,
             spawnIndex: spawnIdx,
             bot: {
               archetype: spec.archetype,
@@ -3966,6 +4075,8 @@ export class ArenaSimulation {
     player.sprintEndedAt = 0;
     player.stanching = false;
     player.friendlyDamageDealt = 0;
+    player.droneCharges = this.mode === 'tactical' && player.team === this.attackingTeam ? 2 : 0;
+    player.placeableCameras = this.mode === 'tactical' && player.team === this.defendingTeam ? 1 : 0;
     player.maxHp = spec.maxHp;
     player.hp = spec.maxHp;
     player.maxShield = spec.baseShield;
@@ -4235,10 +4346,38 @@ export class ArenaSimulation {
       let bestDist = wallHit.dist;
       let hitTarget: InternalPlayer | null = null;
       let hitGadget: InternalGadget | null = null;
+      let hitDrone: DroneState | null = null;
+      let hitCamera: CameraState | null = null;
       let hitDestructibleBox =
         !destRay && wallHit.hitBox && (wallHit.hitBox.kind === 'glass' || wallHit.hitBox.kind === 'soft_wall')
           ? wallHit.hitBox
           : null;
+
+      // Tactical Breach: drones (10 HP) and cameras (10/15 HP) are physical shootable world entities!
+      if (this.mode === 'tactical') {
+        for (const d of this.drones) {
+          if (d.destroyed) continue;
+          const t = rayIntersectsSphere(ox, oy, oz, dx, dy, dz, d.x, d.y + 0.14, d.z, 0.34, bestDist);
+          if (t !== null && t < bestDist) {
+            bestDist = t;
+            hitDrone = d;
+            hitCamera = null;
+            hitGadget = null;
+            hitDestructibleBox = null;
+          }
+        }
+        for (const c of this.cameras) {
+          if (c.destroyed) continue;
+          const t = rayIntersectsSphere(ox, oy, oz, dx, dy, dz, c.x, c.y, c.z, 0.34, bestDist);
+          if (t !== null && t < bestDist) {
+            bestDist = t;
+            hitCamera = c;
+            hitDrone = null;
+            hitGadget = null;
+            hitDestructibleBox = null;
+          }
+        }
+      }
 
       for (const g of this.gadgets) {
         if (g.team === shooter.team || g.hp <= 0 || g.expiresAt <= now) continue;
@@ -4364,7 +4503,42 @@ export class ArenaSimulation {
         }
       }
 
-      if (hitGadget) {
+      if (hitDrone) {
+        hitDrone.hp = Math.max(0, hitDrone.hp - Math.max(10, Math.round(spec.damage)));
+        if (hitDrone.hp <= 0) {
+          hitDrone.destroyed = true;
+          hitDrone.activePilotId = null;
+          this.droneInputs.delete(hitDrone.id);
+          if (hitDrone.team !== shooter.team) shooter.score += 10;
+          this.sink.broadcast({
+            type: 'tactical_event',
+            kind: 'drone_destroyed',
+            team: shooter.team,
+            playerId: shooter.id,
+            x: hitDrone.x,
+            y: hitDrone.y + 0.2,
+            z: hitDrone.z,
+            label: 'Drone Destroyed',
+          });
+        }
+      } else if (hitCamera) {
+        hitCamera.hp = Math.max(0, hitCamera.hp - Math.max(10, Math.round(spec.damage)));
+        if (hitCamera.hp <= 0) {
+          hitCamera.destroyed = true;
+          hitCamera.activeViewerIds = [];
+          if (hitCamera.team !== shooter.team) shooter.score += 10;
+          this.sink.broadcast({
+            type: 'tactical_event',
+            kind: 'camera_destroyed',
+            team: shooter.team,
+            playerId: shooter.id,
+            x: hitCamera.x,
+            y: hitCamera.y,
+            z: hitCamera.z,
+            label: 'Camera Destroyed',
+          });
+        }
+      } else if (hitGadget) {
         hitGadget.hp = Math.max(0, hitGadget.hp - Math.round(spec.damage * penetrationDamageMult));
         if (hitGadget.hp <= 0) {
           hitGadget.expiresAt = now;
@@ -4575,6 +4749,188 @@ export class ArenaSimulation {
     });
   }
 
+  private spawnDroneForPlayer(player: InternalPlayer, now: number): DroneState | null {
+    if (player.droneCharges <= 0) return null;
+    player.droneCharges -= 1;
+    const map = this.getMap();
+    const fwd = yawToForward(player.yaw);
+    const sx = player.x + fwd.x * 1.1;
+    const sz = player.z + fwd.z * 1.1;
+    const sy = groundHeightAt(sx, sz, player.y + 0.35, map.boxes, map.ramps, this.brokenIds);
+    const drone: DroneState = {
+      id: `drone-${this.nextEntitySeq++}`,
+      ownerId: player.id,
+      team: player.team,
+      x: sx,
+      y: sy,
+      z: sz,
+      yaw: player.yaw,
+      pitch: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      hp: DRONE_MAX_HP,
+      maxHp: DRONE_MAX_HP,
+      destroyed: false,
+      activePilotId: null,
+      lastJumpAt: now - DRONE_JUMP_COOLDOWN_MS,
+      jumpCooldownMs: DRONE_JUMP_COOLDOWN_MS,
+      jammedUntil: 0,
+    };
+    this.drones.push(drone);
+    return drone;
+  }
+
+  private handlePlaceCamera(
+    player: InternalPlayer,
+    origin: [number, number, number],
+    dir: [number, number, number],
+    _now: number
+  ): void {
+    if (player.placeableCameras <= 0) return;
+    const map = this.getMap();
+    const [ox, oy, oz] = this.resolveSafeOrigin(player, origin, map);
+    const len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    const dx = dir[0] / len;
+    const dy = dir[1] / len;
+    const dz = dir[2] / len;
+    const hit = raycastArenaWallsWithHit(ox, oy, oz, dx, dy, dz, 4.4, map.boxes, this.brokenIds);
+    let placeDist = hit.hitBox && hit.dist < 4.35 ? hit.dist : -1;
+    if (placeDist < 0 && dy < -0.15) {
+      const floorT = -oy / dy;
+      if (floorT > 0.1 && floorT <= 4.35) {
+        placeDist = floorT;
+      }
+    }
+    if (placeDist < 0) return;
+
+    const px = ox + dx * Math.max(0.25, placeDist - 0.14);
+    const py = Math.max(0.14, oy + dy * Math.max(0.25, placeDist - 0.14));
+    const pz = oz + dz * Math.max(0.25, placeDist - 0.14);
+    player.placeableCameras -= 1;
+
+    const cam: CameraState = {
+      id: `pcam-${this.nextEntitySeq++}`,
+      kind: 'placeable',
+      ownerId: player.id,
+      team: player.team,
+      label: `TACTICAL CAM · ${player.name.toUpperCase()}`,
+      floor: py >= 2.2 ? '2F' : '1F',
+      x: px,
+      y: py,
+      z: pz,
+      yaw: Math.atan2(dx, dz),
+      pitch: -0.18,
+      hp: PLACEABLE_CAM_MAX_HP,
+      maxHp: PLACEABLE_CAM_MAX_HP,
+      destroyed: false,
+      activeViewerIds: [],
+    };
+    this.cameras.push(cam);
+    this.sink.broadcast({
+      type: 'tactical_event',
+      kind: 'camera_placed',
+      team: player.team,
+      playerId: player.id,
+      x: px,
+      y: py,
+      z: pz,
+      label: 'Tactical Camera Deployed',
+    });
+  }
+
+  private stepDronesAndIntel(dt: number, now: number): void {
+    const map = this.getMap();
+    const activeSites = this.getActiveObjectiveSites();
+
+    for (const d of this.drones) {
+      if (d.destroyed) continue;
+
+      // Disruptor Nodes jam approaching enemy drones
+      for (const g of this.gadgets) {
+        if (g.kind !== 'disruptor_node' || g.team === d.team || g.hp <= 0 || g.expiresAt <= now) continue;
+        if (Math.hypot(d.x - g.x, d.z - g.z) <= g.radius && Math.abs(d.y - g.y) <= 2.4) {
+          d.jammedUntil = Math.max(d.jammedUntil, now + 500);
+        }
+      }
+
+      const input = this.droneInputs.get(d.id) ?? null;
+      stepDronePhysics(d, input, dt, map.boxes, map.ramps, this.brokenIds, map.droneVents, now);
+      // Clear single-shot jump flag once processed
+      if (input?.jump) {
+        input.jump = false;
+      }
+
+      if (d.jammedUntil > now) continue;
+
+      // Passive drone LOS discovers bomb sites!
+      if (!this.objectivesDiscovered && d.team === this.attackingTeam) {
+        for (const site of activeSites) {
+          const dist = Math.hypot(d.x - site.x, d.z - site.z);
+          if (
+            dist <= site.radius + 8 &&
+            Math.abs(d.y - site.y) <= 2.5 &&
+            (dist <= site.radius ||
+              hasLineOfSightWithHoles(
+                d.x,
+                d.y + 0.2,
+                d.z,
+                site.x,
+                site.y + 1.1,
+                site.z,
+                map.boxes,
+                this.brokenIds,
+                this.destructibles
+              ))
+          ) {
+            this.objectivesDiscovered = true;
+            this.sink.broadcast({
+              type: 'tactical_event',
+              kind: 'sites_discovered',
+              team: this.attackingTeam,
+              x: site.x,
+              y: site.y + 1.0,
+              z: site.z,
+              label: `Bomb Sites Discovered (${this.getActiveSitePair().label})`,
+            });
+            break;
+          }
+        }
+      }
+
+      // Passive drone LOS identifies enemy operators for the attacker team!
+      for (const target of this.players.values()) {
+        if (target.team === d.team || target.eliminated || target.deadUntil > now) continue;
+        if (this.identifiedByTeam[d.team].has(target.id)) continue;
+        const dist = Math.hypot(target.x - d.x, target.z - d.z);
+        if (
+          dist <= 18 &&
+          Math.abs(target.y - d.y) <= 2.4 &&
+          hasLineOfSightWithHoles(
+            d.x,
+            d.y + 0.2,
+            d.z,
+            target.x,
+            target.y + 1.1,
+            target.z,
+            map.boxes,
+            this.brokenIds,
+            this.destructibles
+          )
+        ) {
+          this.identifiedByTeam[d.team].add(target.id);
+          this.sink.broadcast({
+            type: 'tactical_event',
+            kind: 'opponent_identified',
+            team: d.team,
+            playerId: d.ownerId,
+            label: `Identified ${OPERATORS[target.operatorId].codename}`,
+          });
+        }
+      }
+    }
+  }
+
   private handleCamScan(
     actor: InternalPlayer,
     targetIds: string[],
@@ -4589,9 +4945,21 @@ export class ArenaSimulation {
     let scanOrigin: [number, number, number] = this.computeAuthoritativeEye(actor, map);
 
     if (camId) {
-      const camSpec = getMapSecurityCameras(this.mapId).find((c) => c.id === camId);
-      if (camSpec) {
-        scanOrigin = [camSpec.x, camSpec.y, camSpec.z];
+      const liveCam = this.cameras.find((c) => c.id === camId);
+      if (liveCam) {
+        if (liveCam.destroyed) return;
+        scanOrigin = [liveCam.x, liveCam.y, liveCam.z];
+      } else {
+        const liveDrone = this.drones.find((d) => d.id === camId);
+        if (liveDrone) {
+          if (liveDrone.destroyed || liveDrone.jammedUntil > now) return;
+          scanOrigin = [liveDrone.x, liveDrone.y + 0.2, liveDrone.z];
+        } else {
+          const camSpec = getMapSecurityCameras(this.mapId).find((c) => c.id === camId);
+          if (camSpec) {
+            scanOrigin = [camSpec.x, camSpec.y, camSpec.z];
+          }
+        }
       }
     } else if (camPos && actor.team === this.attackingTeam) {
       scanOrigin = [
@@ -4614,7 +4982,7 @@ export class ArenaSimulation {
       );
       if (dist > 38) continue;
       if (
-        !hasLineOfSight(
+        !hasLineOfSightWithHoles(
           scanOrigin[0],
           scanOrigin[1],
           scanOrigin[2],
@@ -4622,13 +4990,25 @@ export class ArenaSimulation {
           targetEyeY,
           target.z,
           map.boxes,
-          this.brokenIds
+          this.brokenIds,
+          this.destructibles
         )
       ) {
         continue;
       }
       target.revealedUntil = Math.max(target.revealedUntil, now + 4500);
-      this.handlePing(actor, target.x, target.y + 1.55, target.z, 'red', target.name, now);
+      const opName = OPERATORS[target.operatorId]?.codename ?? target.name;
+      if (!this.identifiedByTeam[actor.team].has(target.id)) {
+        this.identifiedByTeam[actor.team].add(target.id);
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: 'opponent_identified',
+          team: actor.team,
+          playerId: actor.id,
+          label: `Identified ${opName}`,
+        });
+      }
+      this.handlePing(actor, target.x, target.y + 1.55, target.z, 'red', `SCAN · ${opName}`, now);
       this.shareTeamCallout(actor.team, target.x, target.y, target.z, target.id, now, 30);
       scannedCount += 1;
     }
@@ -6142,6 +6522,8 @@ export class ArenaSimulation {
           this.mode === 'tactical'
             ? p.energy > TACTICAL_WEAPON_PROFILES[p.weapon].magSize
             : undefined,
+        droneCharges: this.mode === 'tactical' ? p.droneCharges : undefined,
+        placeableCameras: this.mode === 'tactical' ? p.placeableCameras : undefined,
       });
     }
 
@@ -6262,6 +6644,9 @@ export class ArenaSimulation {
           .filter((p) => p.outsideDetected && !p.eliminated && p.deadUntil <= now)
           .map((p) => p.id),
         defenderReinforcementPool: this.defenderReinforcementPool,
+        drones: this.drones.map((d) => ({ ...d })),
+        cameras: this.cameras.map((c) => ({ ...c, activeViewerIds: [...c.activeViewerIds] })),
+        identifiedEnemyIds: Array.from(this.identifiedByTeam[this.attackingTeam]),
         sonarPulses: this.sonarPulses.filter((s) => s.expiresAt > now),
         pings: this.tacticalPings.filter((p) => p.expiresAt > now),
       };
@@ -6416,6 +6801,7 @@ export class ArenaSimulation {
       ? {
           ...full.tactical,
           activeSites: hideSitesFromAttacker ? [] : full.tactical.activeSites,
+          identifiedEnemyIds: Array.from(this.identifiedByTeam[viewer.team]),
           pings: full.tactical.pings.filter((pg) => pg.team === viewer.team),
           sonarPulses: full.tactical.sonarPulses.filter((sp) => sp.team === viewer.team),
         }

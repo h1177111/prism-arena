@@ -1,7 +1,9 @@
 import type { OperatorId } from './operators.ts';
 import type { BarrelId, GripId, HitZone, SightId, WeaponAttachments } from './gunplay.ts';
+import type { CameraState, DroneState, DroneVent, SurfaceMaterial } from './intel.ts';
 
 export type { BarrelId, GripId, HitZone, SightId, WeaponAttachments } from './gunplay.ts';
+export type { CameraState, DroneState, DroneVent, SurfaceMaterial } from './intel.ts';
 
 export type TeamId = 'cobalt' | 'crimson';
 export type WeaponId = 'pulse' | 'scatter' | 'rail' | 'sidearm';
@@ -74,7 +76,11 @@ export type TacticalEventKind =
   | 'impact_breach'
   | 'friendly_fire_penalty'
   | 'rappel_window_entry'
-  | 'self_revive';
+  | 'self_revive'
+  | 'drone_destroyed'
+  | 'camera_destroyed'
+  | 'camera_placed'
+  | 'opponent_identified';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -213,6 +219,8 @@ export interface PlayerState {
   reverseFriendlyFire?: boolean;
   stanching?: boolean;
   chambered?: boolean;
+  droneCharges?: number;
+  placeableCameras?: number;
 }
 
 export interface PickupState {
@@ -346,6 +354,9 @@ export interface TacticalStateSnapshot {
   };
   defenderRunoutIds: string[];
   defenderReinforcementPool: number;
+  drones: DroneState[];
+  cameras: CameraState[];
+  identifiedEnemyIds: string[];
   sonarPulses: SonarPingSnapshot[];
   pings: TacticalPingSnapshot[];
 }
@@ -575,6 +586,24 @@ export type ClientMessage =
       x?: number;
       y?: number;
       z?: number;
+    }
+  | {
+      type: 'drone_deploy';
+    }
+  | {
+      type: 'drone_input';
+      droneId?: string;
+      moveFwd: number;
+      moveRight: number;
+      yaw: number;
+      pitch: number;
+      jump?: boolean;
+      active: boolean;
+    }
+  | {
+      type: 'place_camera';
+      origin: [number, number, number];
+      dir: [number, number, number];
     }
   | {
       type: 'restart';

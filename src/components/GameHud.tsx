@@ -267,6 +267,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         />
       )}
 
+      {hud.eliminated && isTactical && hud.obsCamMode === 'none' && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 sci-panel sci-chamfer-sm border border-cyan-500/70 text-[11px] font-mono-num text-cyan-200">
+          ELIMINATED · PRESS [5] TO SUPPORT TEAM ON CAMS/DRONES · [B] PING · [F] SCAN
+        </div>
+      )}
+
       {/* TOP-LEFT: Corner Radar Minimap */}
       <div className="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-col gap-1">
         <div className="relative w-[62px] h-[62px] sm:w-[136px] sm:h-[136px] sci-panel sci-chamfer-sm overflow-hidden">
@@ -777,12 +783,39 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
       {hud.obsCamMode !== 'none' && (
         <div
           data-testid="obs-cam-overlay"
-          className="fixed inset-0 z-14 pointer-events-none"
+          className={`fixed inset-0 z-14 pointer-events-none ${
+            hud.obsCamKind === 'fixed_cam' ? 'backdrop-grayscale' : ''
+          }`}
           style={{
             backgroundImage:
-              'repeating-linear-gradient(0deg, rgba(15, 23, 42, 0.22) 0px, rgba(15, 23, 42, 0.22) 1px, transparent 1px, transparent 3px), radial-gradient(circle at center, transparent 58%, rgba(4, 8, 18, 0.62) 100%)',
+              hud.obsCamKind === 'placeable_cam'
+                ? 'repeating-linear-gradient(0deg, rgba(14, 165, 233, 0.14) 0px, rgba(14, 165, 233, 0.14) 1px, transparent 1px, transparent 3px), radial-gradient(circle at center, transparent 54%, rgba(6, 28, 48, 0.68) 100%)'
+                : 'repeating-linear-gradient(0deg, rgba(15, 23, 42, 0.22) 0px, rgba(15, 23, 42, 0.22) 1px, transparent 1px, transparent 3px), radial-gradient(circle at center, transparent 58%, rgba(4, 8, 18, 0.62) 100%)',
           }}
         >
+          {/* Drone Jump Cooldown Refill Bar directly below reticle */}
+          {hud.obsCamMode === 'drone' && !hud.obsCamDestroyed && (
+            <div className="absolute top-[55%] left-1/2 -translate-x-1/2 flex flex-col items-center gap-1">
+              <div className="w-24 h-1 rounded-full bg-slate-900/80 border border-slate-600/60 overflow-hidden">
+                <div
+                  className="h-full bg-amber-300 transition-[width] duration-75"
+                  style={{ width: `${Math.round(hud.droneJumpCooldownFrac * 100)}%` }}
+                />
+              </div>
+              <span className="text-[9px] font-mono-num uppercase text-slate-300/80">
+                [SPACE] JUMP
+              </span>
+            </div>
+          )}
+
+          {/* Jammer Static / Signal Lost Overlays */}
+          {(hud.droneJammed || hud.obsCamDestroyed) && (
+            <div className="absolute inset-0 flex items-center justify-center bg-slate-950/65">
+              <div className="px-4 py-2 border border-rose-500/80 bg-rose-950/90 text-xs font-mono-num uppercase tracking-widest text-rose-200">
+                {hud.obsCamDestroyed ? 'SIGNAL LOST — FEED DESTROYED' : 'SIGNAL JAMMED — DISRUPTOR NEARBY'}
+              </div>
+            </div>
+          )}
           {/* Corner Camera Reticle Brackets */}
           <div className="absolute top-16 left-6 w-8 h-8 border-t-2 border-l-2 border-cyan-400/75" />
           <div className="absolute top-16 right-6 w-8 h-8 border-t-2 border-r-2 border-cyan-400/75" />
@@ -1408,8 +1441,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               )}
               <span>[V] BASH</span>
               <span className={hud.obsCamMode !== 'none' ? 'text-cyan-300 font-bold' : ''}>
-                [5] {isAttacker ? 'DRONE' : 'CAMS'}
+                [5] {isAttacker ? `DRONE (${hud.droneCharges})` : `CAMS (${hud.placeableCameras})`}
               </span>
+              <span>[6] {isAttacker ? 'THROW' : 'CAM'}</span>
               <span>[B] PING</span>
             </div>
           </div>

@@ -35,6 +35,7 @@ import {
   sampleWeaponRecoil,
   type WeaponAttachments,
 } from '../shared/gunplay.ts';
+import { computeAudioOcclusion, resolveSurfaceMaterial } from '../shared/intel.ts';
 import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import { findVisibleCameraTargets, getMapSecurityCameras } from '../shared/siegeCameras.ts';
@@ -81,7 +82,9 @@ import {
   applyCombatantHitFlash,
   buildArenaScene,
   buildBlasterViewModel,
+  buildCameraVisual,
   buildCombatantRig,
+  buildDroneVisual,
   buildFiringRangeScene,
   buildGadgetVisual,
   buildPickupRig,
@@ -267,6 +270,12 @@ export interface EngineHudFrame {
   obsCamIndex: number;
   obsCamCount: number;
   obsScanCooldownSec: number;
+  obsCamKind: 'none' | 'drone' | 'fixed_cam' | 'placeable_cam';
+  obsCamDestroyed: boolean;
+  droneJumpCooldownFrac: number;
+  droneJammed: boolean;
+  droneCharges: number;
+  placeableCameras: number;
   carryingDefuser: boolean;
 }
 
@@ -311,6 +320,17 @@ export interface EngineCallbacks {
   onMeleeCommand?: (origin: [number, number, number], dir: [number, number, number]) => void;
   onPingCommand?: (x: number, y: number, z: number, kind?: 'yellow' | 'red', label?: string) => void;
   onCamScanCommand?: (targetIds: string[], camId?: string, camPos?: [number, number, number]) => void;
+  onDroneDeployCommand?: () => void;
+  onDroneInputCommand?: (input: {
+    droneId?: string;
+    moveFwd: number;
+    moveRight: number;
+    yaw: number;
+    pitch: number;
+    jump?: boolean;
+    active: boolean;
+  }) => void;
+  onPlaceCameraCommand?: (origin: [number, number, number], dir: [number, number, number]) => void;
   onDropDefuserCommand?: () => void;
   onContextLoss?: (lost: boolean) => void;
 }
@@ -349,6 +369,10 @@ export class LaserArenaEngine {
   private pickupMeshes = new Map<string, THREE.Group>();
   private gadgetMeshes = new Map<string, { group: THREE.Group; kind: string; team: TeamId; spawnAt: number }>();
   private pingMeshes = new Map<string, { group: THREE.Group; mat: THREE.MeshBasicMaterial; kind: 'yellow' | 'red' }>();
+  private droneMeshes = new Map<string, { group: THREE.Group; lensMat: THREE.MeshStandardMaterial }>();
+  private cameraMeshes = new Map<string, { group: THREE.Group; ledMat: THREE.MeshStandardMaterial }>();
+  private pendingDroneJump = false;
+  private lastDroneSyncAt = 0;
   private activeTraversal: ActiveTraversal | null = null;
   private traversalCandidate: TraversalCandidate | null = null;
   private traversalCamPitch = 0;
@@ -911,9 +935,33 @@ export class LaserArenaEngine {
       this.toggleObsCamera();
       return;
     }
+    if (e.code === 'Digit6' && !e.repeat && this.phase === 'playing') {
+      e.preventDefault();
+      const me6 = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+      const tac6 = this.latestSnapshot?.tactical;
+      if (me6 && tac6 && !me6.eliminated && !me6.downed) {
+        if (me6.team === tac6.attackingTeam) {
+          this.callbacks.onDroneDeployCommand?.();
+        } else {
+          _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+          _v1.set(0, 0, -1).applyEuler(_euler).normalize();
+          const eyeH = getEyeHeightForStance(this.crouching, this.prone);
+          this.callbacks.onPlaceCameraCommand?.(this.getPeekedEyeOrigin(eyeH), [_v1.x, _v1.y, _v1.z]);
+        }
+      }
+      return;
+    }
 
     if (this.obsCamMode !== 'none') {
       if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        if (this.obsCamMode === 'drone') {
+          this.pendingDroneJump = true;
+          soundEngine.playDroneJump();
+        } else {
+          this.triggerObsScan();
+        }
+      } else if (e.code === 'KeyF' && !e.repeat) {
         e.preventDefault();
         this.triggerObsScan();
       } else if (this.obsCamMode === 'cctv' && (e.code === 'KeyA' || e.code === 'KeyQ' || e.code === 'ArrowLeft') && !e.repeat) {
@@ -1030,6 +1078,15 @@ export class LaserArenaEngine {
   public toggleObsCamera(): void {
     if (this.phase !== 'playing' || !this.latestSnapshot) return;
     if (this.obsCamMode !== 'none') {
+      if (this.obsCamMode === 'drone') {
+        this.callbacks.onDroneInputCommand?.({
+          moveFwd: 0,
+          moveRight: 0,
+          yaw: this.droneYaw,
+          pitch: this.dronePitch,
+          active: false,
+        });
+      }
       this.obsCamMode = 'none';
       this.camera.fov = 74;
       this.camera.updateProjectionMatrix();
@@ -1044,7 +1101,8 @@ export class LaserArenaEngine {
       return;
     }
     const me = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
-    if (!me || me.eliminated || me.downed || me.deadUntil > Date.now()) return;
+    if (!me || me.downed) return;
+    if (this.latestSnapshot.mode !== 'tactical' && (me.eliminated || me.deadUntil > Date.now())) return;
     if (this.activeTraversal || this.rappelling) return;
 
     this.adsHeld = false;
@@ -1408,19 +1466,32 @@ export class LaserArenaEngine {
 
   private makeWorldSound(x: number, y: number, z: number, maxDistance: number): WorldSoundOrigin {
     const boxes = this.phase === 'range' ? [] : getMapDefinition(this.currentMapId).boxes;
-    const occluded =
-      boxes.length > 0 &&
-      !hasLineOfSight(
-        this.camera.position.x,
-        this.camera.position.y,
-        this.camera.position.z,
-        x,
-        y,
-        z,
-        boxes,
-        this.brokenIds
-      );
-    return { x, y, z, occluded, maxDistance };
+    if (boxes.length === 0) {
+      return { x, y, z, occluded: false, maxDistance };
+    }
+    const destMap = new Map(
+      (this.latestSnapshot?.destructibles ?? []).map((d) => [d.id, d])
+    );
+    const occ = computeAudioOcclusion(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      x,
+      y,
+      z,
+      boxes,
+      this.brokenIds,
+      destMap
+    );
+    return {
+      x,
+      y,
+      z,
+      occluded: occ.occluded,
+      attenuationDb: occ.attenuationDb,
+      lowpassHz: occ.lowpassHz,
+      maxDistance,
+    };
   }
 
   public setPhase(phase: GamePhase): void {
@@ -1832,6 +1903,51 @@ export class LaserArenaEngine {
         this.scene.remove(entry.group);
         disposeObject3D(entry.group);
         this.pingMeshes.delete(pid);
+      }
+    }
+
+    // Reconcile physical 3D server-simulated Attacker Drones (visible & shootable!)
+    const activeDroneIds = new Set<string>();
+    for (const d of snapshot.tactical?.drones ?? []) {
+      if (d.destroyed) continue;
+      activeDroneIds.add(d.id);
+      let entry = this.droneMeshes.get(d.id);
+      if (!entry) {
+        entry = buildDroneVisual(d.team);
+        this.scene.add(entry.group);
+        this.droneMeshes.set(d.id, entry);
+      }
+      entry.group.position.set(d.x, d.y, d.z);
+      entry.group.rotation.y = d.yaw;
+      entry.lensMat.emissiveIntensity = d.activePilotId ? 2.2 : 0.65;
+    }
+    for (const [did, entry] of this.droneMeshes.entries()) {
+      if (!activeDroneIds.has(did)) {
+        this.scene.remove(entry.group);
+        disposeObject3D(entry.group);
+        this.droneMeshes.delete(did);
+      }
+    }
+
+    // Reconcile physical 3D Fixed & Placeable Destructible Cameras
+    const activeCamIds = new Set<string>();
+    for (const c of snapshot.tactical?.cameras ?? []) {
+      if (c.destroyed) continue;
+      activeCamIds.add(c.id);
+      let entry = this.cameraMeshes.get(c.id);
+      if (!entry) {
+        entry = buildCameraVisual(c.kind);
+        this.scene.add(entry.group);
+        this.cameraMeshes.set(c.id, entry);
+      }
+      entry.group.position.set(c.x, c.y, c.z);
+      entry.group.rotation.y = c.yaw;
+    }
+    for (const [cid, entry] of this.cameraMeshes.entries()) {
+      if (!activeCamIds.has(cid)) {
+        this.scene.remove(entry.group);
+        disposeObject3D(entry.group);
+        this.cameraMeshes.delete(cid);
       }
     }
 
@@ -3313,21 +3429,50 @@ export class LaserArenaEngine {
           if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) dFwd -= 1;
           if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) dRight += 1;
           if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) dRight -= 1;
-          const fx = -Math.sin(this.droneYaw);
-          const fz = -Math.cos(this.droneYaw);
-          const rx = Math.cos(this.droneYaw);
-          const rz = -Math.sin(this.droneYaw);
-          const wx = fx * dFwd + rx * dRight;
-          const wz = fz * dFwd + rz * dRight;
-          const wLen = Math.hypot(wx, wz);
-          if (wLen > 0.01) {
-            const droneSpeed = 6.8;
-            const nx = this.droneX + (wx / wLen) * droneSpeed * dt;
-            const nz = this.droneZ + (wz / wLen) * droneSpeed * dt;
-            const res = resolveHorizontalCollision(nx, this.droneY, nz, 0.26, mapDef.boxes, this.brokenIds, 0.45, this.destructibleHoles);
-            this.droneX = res.x;
-            this.droneZ = res.z;
-            this.droneY = groundHeightAt(this.droneX, this.droneZ, this.droneY + 0.35, mapDef.boxes, mapDef.ramps, this.brokenIds);
+
+          const myTeam = me?.team ?? 'cobalt';
+          const srvDrone =
+            this.latestSnapshot?.tactical?.drones?.find(
+              (d) => !d.destroyed && d.ownerId === this.localPlayerId
+            ) ??
+            this.latestSnapshot?.tactical?.drones?.find(
+              (d) => !d.destroyed && d.team === myTeam
+            );
+
+          if (srvDrone) {
+            this.droneX = THREE.MathUtils.damp(this.droneX, srvDrone.x, 18, dt);
+            this.droneY = THREE.MathUtils.damp(this.droneY, srvDrone.y, 18, dt);
+            this.droneZ = THREE.MathUtils.damp(this.droneZ, srvDrone.z, 18, dt);
+            if (now - this.lastDroneSyncAt > 50 || this.pendingDroneJump) {
+              this.lastDroneSyncAt = now;
+              this.callbacks.onDroneInputCommand?.({
+                droneId: srvDrone.id,
+                moveFwd: dFwd,
+                moveRight: dRight,
+                yaw: this.droneYaw,
+                pitch: this.dronePitch,
+                jump: this.pendingDroneJump,
+                active: true,
+              });
+              this.pendingDroneJump = false;
+            }
+          } else {
+            const fx = -Math.sin(this.droneYaw);
+            const fz = -Math.cos(this.droneYaw);
+            const rx = Math.cos(this.droneYaw);
+            const rz = -Math.sin(this.droneYaw);
+            const wx = fx * dFwd + rx * dRight;
+            const wz = fz * dFwd + rz * dRight;
+            const wLen = Math.hypot(wx, wz);
+            if (wLen > 0.01) {
+              const droneSpeed = 4.8;
+              const nx = this.droneX + (wx / wLen) * droneSpeed * dt;
+              const nz = this.droneZ + (wz / wLen) * droneSpeed * dt;
+              const res = resolveHorizontalCollision(nx, this.droneY, nz, 0.26, mapDef.boxes, this.brokenIds, 0.45, this.destructibleHoles);
+              this.droneX = res.x;
+              this.droneZ = res.z;
+              this.droneY = groundHeightAt(this.droneX, this.droneZ, this.droneY + 0.35, mapDef.boxes, mapDef.ramps, this.brokenIds);
+            }
           }
         }
       } else if (this.activeTraversal) {
@@ -3715,7 +3860,16 @@ export class LaserArenaEngine {
             this.localWalkDist += movedDist;
             if (this.localWalkDist - this.lastFootstepDist > 2.25) {
               this.lastFootstepDist = this.localWalkDist;
-              soundEngine.playFootstep(sprinting && moveFwd > 0.25);
+              const surface = resolveSurfaceMaterial(
+                this.currentMapId,
+                this.px,
+                this.py,
+                this.pz,
+                mapDef.boxes,
+                this.brokenIds,
+                mapDef.buildingBounds
+              );
+              soundEngine.playFootstep(sprinting && moveFwd > 0.25, undefined, surface);
             }
           }
         }
@@ -4151,6 +4305,30 @@ export class LaserArenaEngine {
           : null;
     const scanRemMs = Math.max(0, 2500 - (performance.now() - this.lastCamScanAt));
 
+    const myDrone =
+      this.latestSnapshot?.tactical?.drones?.find(
+        (d) => !d.destroyed && d.ownerId === this.localPlayerId
+      ) ??
+      this.latestSnapshot?.tactical?.drones?.find(
+        (d) => !d.destroyed && d.team === (me?.team ?? 'cobalt')
+      );
+    const liveCams = this.latestSnapshot?.tactical?.cameras ?? [];
+    const activeLiveCam =
+      this.obsCamMode === 'cctv' && liveCams.length > 0
+        ? liveCams[this.obsCamIndex % liveCams.length]
+        : undefined;
+    const obsCamKind: 'none' | 'drone' | 'fixed_cam' | 'placeable_cam' =
+      this.obsCamMode === 'drone'
+        ? 'drone'
+        : this.obsCamMode === 'cctv'
+          ? activeLiveCam?.kind === 'placeable'
+            ? 'placeable_cam'
+            : 'fixed_cam'
+          : 'none';
+    const droneJumpCooldownFrac = myDrone
+      ? Math.min(1, Math.max(0, (nowEpoch - myDrone.lastJumpAt) / Math.max(100, myDrone.jumpCooldownMs)))
+      : 1;
+
     this.callbacks.onHudUpdate({
       mapId: this.currentMapId,
       hp: isRange ? opSpec.maxHp : me?.hp ?? 100,
@@ -4234,8 +4412,17 @@ export class LaserArenaEngine {
       obsCamMode: this.obsCamMode,
       obsCamLabel,
       obsCamIndex: this.obsCamIndex,
-      obsCamCount: cams.length,
+      obsCamCount: liveCams.length > 0 ? liveCams.length : cams.length,
       obsScanCooldownSec: Number((scanRemMs / 1000).toFixed(1)),
+      obsCamKind,
+      obsCamDestroyed: Boolean(
+        (this.obsCamMode === 'cctv' && activeLiveCam?.destroyed) ||
+          (this.obsCamMode === 'drone' && !myDrone)
+      ),
+      droneJumpCooldownFrac,
+      droneJammed: Boolean(myDrone && myDrone.jammedUntil > nowEpoch),
+      droneCharges: isRange ? 0 : me?.droneCharges ?? 0,
+      placeableCameras: isRange ? 0 : me?.placeableCameras ?? 0,
       carryingDefuser: Boolean(
         !isRange &&
           this.localPlayerId &&

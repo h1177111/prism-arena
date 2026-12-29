@@ -3648,3 +3648,92 @@ export function buildFiringRangeScene(
 
   return api;
 }
+
+/**
+ * Compact 2-wheeled tactical recon drone visual (visible & shootable in world space).
+ */
+export function buildDroneVisual(team: TeamId): {
+  group: THREE.Group;
+  lensMat: THREE.MeshStandardMaterial;
+} {
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.45,
+    metalness: 0.55,
+  });
+  const wheelMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.85,
+    metalness: 0.15,
+  });
+  const lensMat = new THREE.MeshStandardMaterial({
+    color: TEAM_COLORS[team].hex,
+    emissive: TEAM_COLORS[team].emissive,
+    emissiveIntensity: 0.8,
+    roughness: 0.2,
+    metalness: 0.4,
+  });
+
+  const chassis = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.22, 12), bodyMat);
+  chassis.rotation.z = Math.PI / 2;
+  chassis.position.y = 0.12;
+  group.add(chassis);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.135, 0.135, 0.045, 14);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const leftW = new THREE.Mesh(wheelGeo, wheelMat);
+  leftW.position.set(-0.13, 0.135, 0);
+  const rightW = new THREE.Mesh(wheelGeo, wheelMat);
+  rightW.position.set(0.13, 0.135, 0);
+  group.add(leftW, rightW);
+
+  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), lensMat);
+  lens.position.set(0, 0.13, -0.1);
+  group.add(lens);
+
+  const antGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.16, 6);
+  const antL = new THREE.Mesh(antGeo, bodyMat);
+  antL.position.set(-0.06, 0.24, 0.05);
+  antL.rotation.x = 0.22;
+  const antR = new THREE.Mesh(antGeo, bodyMat);
+  antR.position.set(0.06, 0.24, 0.05);
+  antR.rotation.x = 0.22;
+  group.add(antL, antR);
+
+  return { group, lensMat };
+}
+
+/**
+ * Destructible fixed CCTV dome or placeable tactical sticky camera visual.
+ */
+export function buildCameraVisual(kind: 'fixed' | 'placeable'): {
+  group: THREE.Group;
+  ledMat: THREE.MeshStandardMaterial;
+} {
+  const group = new THREE.Group();
+  const housingMat = new THREE.MeshStandardMaterial({
+    color: kind === 'fixed' ? 0x334155 : 0x0f172a,
+    roughness: 0.4,
+    metalness: 0.65,
+  });
+  const ledMat = new THREE.MeshStandardMaterial({
+    color: kind === 'fixed' ? 0xf43f5e : 0x38bdf8,
+    emissive: kind === 'fixed' ? 0xf43f5e : 0x0ea5e9,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+    metalness: 0.3,
+  });
+
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(kind === 'fixed' ? 0.16 : 0.12, 12, 12),
+    housingMat
+  );
+  group.add(dome);
+
+  const led = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), ledMat);
+  led.position.set(0, -0.05, 0.12);
+  group.add(led);
+
+  return { group, ledMat };
+}

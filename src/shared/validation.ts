@@ -365,6 +365,45 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
       };
     }
 
+    case 'drone_deploy': {
+      return { type: 'drone_deploy' };
+    }
+
+    case 'drone_input': {
+      if (
+        !isFiniteNumber(msg.moveFwd) ||
+        !isFiniteNumber(msg.moveRight) ||
+        !isFiniteNumber(msg.yaw) ||
+        !isFiniteNumber(msg.pitch) ||
+        typeof msg.active !== 'boolean'
+      ) {
+        return null;
+      }
+      if (msg.jump !== undefined && typeof msg.jump !== 'boolean') return null;
+      if (msg.droneId !== undefined && (typeof msg.droneId !== 'string' || msg.droneId.length > 48)) {
+        return null;
+      }
+      return {
+        type: 'drone_input',
+        droneId: msg.droneId,
+        moveFwd: Math.max(-1, Math.min(1, msg.moveFwd)),
+        moveRight: Math.max(-1, Math.min(1, msg.moveRight)),
+        yaw: msg.yaw,
+        pitch: msg.pitch,
+        jump: msg.jump,
+        active: msg.active,
+      };
+    }
+
+    case 'place_camera': {
+      if (!isFiniteVec3(msg.origin) || !isNonZeroVec3(msg.dir)) return null;
+      return {
+        type: 'place_camera',
+        origin: [msg.origin[0], msg.origin[1], msg.origin[2]],
+        dir: [msg.dir[0], msg.dir[1], msg.dir[2]],
+      };
+    }
+
     case 'restart': {
       if (msg.mode !== undefined && (typeof msg.mode !== 'string' || !VALID_MODES.has(msg.mode))) {
         return null;

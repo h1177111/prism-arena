@@ -1,4 +1,4 @@
-import type { PickupKind, TacticalEventKind, WeaponId } from '../shared/types.ts';
+import type { PickupKind, SurfaceMaterial, TacticalEventKind, WeaponId } from '../shared/types.ts';
 import type { HitmarkerKind } from './hitFeedback.ts';
 
 export interface SpatialAudioParams {
@@ -16,6 +16,10 @@ export interface WorldSoundOrigin {
   occluded?: boolean;
   /** Optional override for distance attenuation range (meters) */
   maxDistance?: number;
+  /** Optional wall/hole occlusion attenuation in dB (e.g. -8 dB soft wall vs -1 dB open hole) */
+  attenuationDb?: number;
+  /** Optional low-pass cutoff frequency in Hz from wall/hole occlusion */
+  lowpassHz?: number;
 }
 
 export interface OcclusionFilterProfile {
@@ -351,15 +355,23 @@ class SoundEngine {
       );
       const distNorm = clamp(dist / Math.max(1, maxD), 0, 1);
       const acoustic = computeAcousticProfile(distNorm, Boolean(wp.occluded));
+      const gainScale =
+        wp.attenuationDb !== undefined
+          ? Math.min(acoustic.gainScale, Math.pow(10, wp.attenuationDb / 20))
+          : acoustic.gainScale;
+      const effectiveLpHz =
+        wp.lowpassHz !== undefined
+          ? Math.min(acoustic.lowpassHz, wp.lowpassHz)
+          : acoustic.lowpassHz;
 
-      if (acoustic.gainScale < 0.99) {
-        input.gain.value = acoustic.gainScale;
+      if (gainScale < 0.99) {
+        input.gain.value = gainScale;
       }
 
-      if (acoustic.lowpassHz < 17000) {
+      if (effectiveLpHz < 17000) {
         const lp = ctx.createBiquadFilter();
         lp.type = 'lowpass';
-        lp.frequency.value = acoustic.lowpassHz;
+        lp.frequency.value = effectiveLpHz;
         lp.Q.value = wp.occluded ? 0.65 : 0.5;
         tail.connect(lp);
         tail = lp;
@@ -1197,6 +1209,18 @@ class SoundEngine {
       this.playWallChunkBreak('hatch', worldPos);
       return;
     }
+    if (kind === 'drone_destroyed' || kind === 'camera_destroyed') {
+      this.playGlassBreak(volumeScale * 0.72, worldPos);
+      return;
+    }
+    if (kind === 'camera_placed') {
+      this.playCamSwitch();
+      return;
+    }
+    if (kind === 'opponent_identified') {
+      this.playPing(false);
+      return;
+    }
     if (kind === 'rappel' || kind === 'rappel_window_entry') {
       if (kind === 'rappel_window_entry') {
         this.playWallChunkBreak('barricade', worldPos);
@@ -1560,10 +1584,14 @@ class SoundEngine {
   }
 
   /**
-   * Concrete tactical boot footsteps—works both for local player AND 3D HRTF enemy bots
-   * (with wall/floor occlusion so enemies above on 2F sound genuinely muffled through the ceiling!).
+   * Surface-typed tactical boot footsteps (concrete, wood, metal, glass_debris, gravel)
+   * with 3D HRTF and dynamic wall/open-hole acoustic occlusion.
    */
-  public playFootstep(sprinting = false, worldPos?: WorldSoundOrigin): void {
+  public playFootstep(
+    sprinting = false,
+    worldPos?: WorldSoundOrigin,
+    surface: SurfaceMaterial = 'concrete'
+  ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -1580,25 +1608,46 @@ class SoundEngine {
       rolloff: 1.45,
     });
 
-    // Heel strike concrete thud
+    const thudFreq =
+      surface === 'wood'
+        ? 148
+        : surface === 'metal'
+          ? 240
+          : surface === 'gravel'
+            ? 95
+            : 112;
+    const gritFreq =
+      surface === 'glass_debris'
+        ? 3400
+        : surface === 'metal'
+          ? 2200
+          : surface === 'gravel'
+            ? 1750
+            : surface === 'wood'
+              ? 880
+              : sprinting
+                ? 1450
+                : 1020;
+
+    // Heel strike surface thud
     this.playTone(ctx, bus, {
-      type: 'sine',
+      type: surface === 'metal' ? 'triangle' : 'sine',
       start: now,
-      duration: 0.055,
-      freqStart: 112 * pitch,
-      freqEnd: 36,
-      gain: 0.085 * v,
+      duration: surface === 'wood' ? 0.075 : 0.055,
+      freqStart: thudFreq * pitch,
+      freqEnd: surface === 'metal' ? 110 : 36,
+      gain: (surface === 'metal' ? 0.095 : 0.085) * v,
     });
-    // Sole tread grit & scuff on concrete floor
+    // Sole tread grit / debris crunch
     this.playNoiseBurst(ctx, bus, {
       start: now,
-      duration: 0.052,
-      gain: 0.085 * v,
+      duration: surface === 'glass_debris' || surface === 'gravel' ? 0.072 : 0.052,
+      gain: (surface === 'glass_debris' ? 0.115 : 0.085) * v,
       filterType: 'bandpass',
-      freqStart: (sprinting ? 1450 : 1020) * pitch,
-      freqEnd: 340,
-      q: 1.1,
-      pink: true,
+      freqStart: gritFreq * pitch,
+      freqEnd: surface === 'glass_debris' ? 1600 : 340,
+      q: surface === 'glass_debris' ? 2.2 : 1.1,
+      pink: surface !== 'glass_debris',
     });
     // Subtle toe-off micro-scuff 28ms later
     this.playNoiseBurst(ctx, bus, {
@@ -1606,9 +1655,57 @@ class SoundEngine {
       duration: 0.032,
       gain: 0.042 * v,
       filterType: 'bandpass',
-      freqStart: 1900 * pitch,
+      freqStart: (surface === 'metal' ? 2600 : 1900) * pitch,
       freqEnd: 750,
       q: 1.4,
+    });
+  }
+
+  public playDroneJump(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.16, maxDistance: 16 });
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now,
+      duration: 0.08,
+      freqStart: 240,
+      freqEnd: 620,
+      gain: 0.14,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.05,
+      gain: 0.1,
+      filterType: 'bandpass',
+      freqStart: 1800,
+      freqEnd: 900,
+      q: 2.0,
+    });
+  }
+
+  public playCamSwitch(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.08 });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.028,
+      gain: 0.14,
+      filterType: 'bandpass',
+      freqStart: 2600,
+      freqEnd: 1100,
+      q: 2.2,
+    });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now + 0.02,
+      duration: 0.045,
+      freqStart: 980,
+      freqEnd: 1240,
+      gain: 0.07,
     });
   }
 
