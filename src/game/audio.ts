@@ -1800,6 +1800,134 @@ class SoundEngine {
       });
     }
   }
+
+  /** Original mechanical latch + rising tone on defuser pickup. */
+  public playDefuserPickup(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.08 });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.045,
+      gain: 0.14,
+      filterType: 'bandpass',
+      freqStart: 1900,
+      freqEnd: 1100,
+      q: 2.0,
+    });
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now + 0.03,
+      duration: 0.11,
+      freqStart: 620,
+      freqEnd: 940,
+      gain: 0.1,
+    });
+  }
+
+  /** Original metallic thud on dropping the defuser case. */
+  public playDefuserDrop(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.14 });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: 0.09,
+      freqStart: 155,
+      freqEnd: 58,
+      gain: 0.16,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.015,
+      duration: 0.06,
+      gain: 0.12,
+      filterType: 'bandpass',
+      freqStart: 1100,
+      freqEnd: 480,
+      q: 1.5,
+    });
+  }
+
+  /** Rhythmic post-plant defuser beacon pulse (accelerates in final 10s). */
+  public playDefuserBeep(urgent = false, worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { worldPos, reverbMix: 0.2, maxDistance: 36 });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: urgent ? 0.065 : 0.09,
+      freqStart: urgent ? 1980 : 1480,
+      freqEnd: urgent ? 1860 : 1420,
+      gain: urgent ? 0.13 : 0.09,
+    });
+  }
+
+  /** Crisp intel lock-on chime when attackers locate hidden bomb sites. */
+  public playSitesDiscovered(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.12 });
+    [740, 1110, 1480].forEach((freq, idx) => {
+      this.playTone(ctx, bus, {
+        type: 'triangle',
+        start: now + idx * 0.075,
+        duration: 0.12,
+        freqStart: freq,
+        freqEnd: freq * 1.02,
+        gain: 0.09,
+      });
+    });
+  }
+
+  /** Original round end musical sting (victory chord vs defeat drop). */
+  public playRoundSting(won: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.28 });
+    const notes = won ? [330, 440, 659] : [293, 246, 196];
+    notes.forEach((freq, idx) => {
+      this.playTone(ctx, bus, {
+        type: 'triangle',
+        start: now + idx * 0.09,
+        duration: 0.32,
+        freqStart: freq,
+        freqEnd: won ? freq * 1.01 : freq * 0.97,
+        gain: 0.11,
+      });
+    });
+  }
+
+  /** Operator ban lock-in thud. */
+  public playBanLock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.18 });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: 0.18,
+      freqStart: 130,
+      freqEnd: 48,
+      gain: 0.22,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.055,
+      gain: 0.16,
+      filterType: 'bandpass',
+      freqStart: 2200,
+      freqEnd: 900,
+      q: 2.2,
+    });
+  }
 }
 
 export const soundEngine = new SoundEngine();

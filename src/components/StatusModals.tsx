@@ -162,6 +162,7 @@ interface GameOverModalProps {
   snapshot: MatchSnapshot;
   localPlayerId: string | null;
   onPlayAgain: () => void;
+  onVoteRematch?: () => void;
   onExitTitle: () => void;
 }
 
@@ -169,6 +170,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   snapshot,
   localPlayerId,
   onPlayAgain,
+  onVoteRematch,
   onExitTitle,
 }) => {
   const me = snapshot.players.find((p) => p.id === localPlayerId);
@@ -177,6 +179,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const draw = snapshot.winner === 'draw';
   const mvp = [...snapshot.players].sort((a, b) => b.score - a.score)[0];
   const isTactical = snapshot.mode === 'tactical';
+  const tac = snapshot.tactical;
+  const hasVotedRematch = Boolean(localPlayerId && tac?.rematchVotes?.voterIds.includes(localPlayerId));
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060911]/90 p-4 anim-modal-backdrop">
@@ -218,13 +222,60 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         </div>
 
         {mvp && (
-          <div className="text-xs text-slate-300 border-t border-slate-800 pt-3">
-            Match MVP: <span className="font-semibold text-amber-300">{mvp.name}</span> (
-            {OPERATORS[mvp.operatorId]?.codename ?? mvp.operatorId}) · {mvp.kills} Tags · {mvp.score} pts
+          <div className="p-3 bg-[#090e19] border border-amber-400/50 sci-chamfer-sm text-xs text-slate-300 space-y-1">
+            <div className="text-[10px] font-mono-num uppercase tracking-wider text-amber-300">
+              Match MVP Spotlight
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-display font-bold text-sm text-slate-100">
+                {mvp.name} · {OPERATORS[mvp.operatorId]?.codename ?? mvp.operatorId}
+              </span>
+              <span className="font-mono-num text-amber-300 font-bold">{mvp.score} pts</span>
+            </div>
+            <div className="text-[11px] font-mono-num text-slate-400">
+              {mvp.kills} K / {mvp.deaths} D
+              {isTactical ? ` · ${mvp.plants ?? 0} Plants · ${mvp.defuses ?? 0} Defuses` : ''}
+            </div>
           </div>
         )}
 
-        <div className="flex gap-3">
+        {isTactical && tac?.roundHistory && tac.roundHistory.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-[10px] font-mono-num uppercase tracking-wider text-slate-400">
+              Round Breakdown
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {tac.roundHistory.map((rh) => (
+                <span
+                  key={rh.roundNumber}
+                  className={`px-1.5 py-0.5 text-[10px] font-mono-num border ${
+                    rh.winnerTeam === 'cobalt'
+                      ? 'border-cyan-500/60 bg-cyan-950/50 text-cyan-200'
+                      : 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+                  }`}
+                >
+                  R{rh.roundNumber} {rh.reason.replace('_', ' ')}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          {isTactical && onVoteRematch && (
+            <button
+              type="button"
+              data-testid="rematch-vote-btn"
+              onClick={onVoteRematch}
+              className={`flex-1 py-2.5 px-3 text-xs sm:text-sm font-display font-extrabold uppercase tracking-wider sci-chamfer-sm border transition-all duration-150 cursor-pointer ${
+                hasVotedRematch
+                  ? 'border-emerald-400 bg-emerald-950/60 text-emerald-200'
+                  : 'border-amber-400 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+              }`}
+            >
+              Rematch ({tac?.rematchVotes?.yes ?? 0}/{tac?.rematchVotes?.needed ?? 1})
+            </button>
+          )}
           <button
             type="button"
             data-start="true"

@@ -251,6 +251,7 @@ export interface EngineHudFrame {
   obsCamIndex: number;
   obsCamCount: number;
   obsScanCooldownSec: number;
+  carryingDefuser: boolean;
 }
 
 export interface EngineCallbacks {
@@ -285,6 +286,7 @@ export interface EngineCallbacks {
   onMeleeCommand?: (origin: [number, number, number], dir: [number, number, number]) => void;
   onPingCommand?: (x: number, y: number, z: number, kind?: 'yellow' | 'red', label?: string) => void;
   onCamScanCommand?: (targetIds: string[], camId?: string, camPos?: [number, number, number]) => void;
+  onDropDefuserCommand?: () => void;
   onContextLoss?: (lost: boolean) => void;
 }
 
@@ -919,6 +921,8 @@ export class LaserArenaEngine {
       this.triggerMelee();
     } else if (e.code === 'KeyB' && !e.repeat) {
       this.triggerPing();
+    } else if (e.code === 'KeyU' && !e.repeat) {
+      this.callbacks.onDropDefuserCommand?.();
     } else if (e.code === 'KeyF' && !e.repeat) {
       this.setInteractHeld(true);
     }
@@ -1538,6 +1542,7 @@ export class LaserArenaEngine {
   }
 
   private estimatedLagMs = 0;
+  private lastDefuserBeepAt = 0;
 
   public setEstimatedLagMs(ms: number): void {
     this.estimatedLagMs = Math.max(0, Math.min(250, ms));
@@ -1773,6 +1778,35 @@ export class LaserArenaEngine {
         );
       } else {
         this.tacticalWorld.plantedCharge.visible = false;
+      }
+
+      // Sync hidden/discovered active bomb site pair markers
+      const activeSites = snapshot.tactical.activeSites ?? [];
+      for (let i = 0; i < this.tacticalWorld.siteRings.length; i++) {
+        const sr = this.tacticalWorld.siteRings[i];
+        const site = activeSites[i];
+        if (site) {
+          sr.id = site.id;
+          sr.baseY = site.y + 2.6;
+          sr.ring.visible = true;
+          sr.ring.position.set(site.x, site.y + 0.048, site.z);
+          sr.beacon.position.set(site.x, sr.baseY, site.z);
+        } else {
+          sr.ring.visible = false;
+          sr.beacon.visible = false;
+        }
+      }
+
+      // Sync dropped defuser briefcase visual
+      if (snapshot.tactical.droppedDefuserPos) {
+        this.tacticalWorld.droppedDefuser.visible = true;
+        this.tacticalWorld.droppedDefuser.position.set(
+          snapshot.tactical.droppedDefuserPos[0],
+          snapshot.tactical.droppedDefuserPos[1],
+          snapshot.tactical.droppedDefuserPos[2]
+        );
+      } else {
+        this.tacticalWorld.droppedDefuser.visible = false;
       }
     }
 
@@ -2168,13 +2202,23 @@ export class LaserArenaEngine {
   }): void {
     if (this.phase === 'range' || this.phase === 'operators') return;
     const isLocalActor = ev.playerId === this.localPlayerId;
-    if (
+    if (ev.kind === 'defuser_dropped') {
+      soundEngine.playDefuserDrop();
+    } else if (ev.kind === 'defuser_picked_up') {
+      soundEngine.playDefuserPickup();
+    } else if (ev.kind === 'sites_discovered') {
+      soundEngine.playSitesDiscovered();
+    } else if (ev.kind === 'operator_banned') {
+      soundEngine.playBanLock();
+    } else if (ev.kind === 'round_end') {
+      const myTeam = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId)?.team : undefined;
+      soundEngine.playRoundSting(Boolean(myTeam && ev.team === myTeam));
+    } else if (
       ev.kind === 'round_start' ||
       ev.kind === 'action_start' ||
       ev.kind === 'planted' ||
       ev.kind === 'defused' ||
       ev.kind === 'detonated' ||
-      ev.kind === 'round_end' ||
       isLocalActor
     ) {
       soundEngine.playTacticalCue(ev.kind, 1.0);
@@ -2669,6 +2713,18 @@ export class LaserArenaEngine {
           if (ring) {
             const r = 1 + ((now * 0.0025) % 1) * 0.9;
             ring.scale.setScalar(r);
+          }
+          const tac = this.latestSnapshot?.tactical;
+          if (this.phase === 'playing' && tac?.plantedSiteId && tac.plantPos) {
+            const urgent = tac.detonateRemainingSec <= 10;
+            const intervalMs = urgent ? 450 : 1000;
+            if (now - this.lastDefuserBeepAt >= intervalMs) {
+              this.lastDefuserBeepAt = now;
+              soundEngine.playDefuserBeep(
+                urgent,
+                this.makeWorldSound(tac.plantPos[0], tac.plantPos[1] + 0.4, tac.plantPos[2], 36)
+              );
+            }
           }
         }
       }
@@ -3717,17 +3773,31 @@ export class LaserArenaEngine {
     if (this.latestSnapshot.mode === 'tactical' && this.latestSnapshot.tactical) {
       const tac = this.latestSnapshot.tactical;
       if (tac.roundPhase === 'action') {
+        if (tac.droppedDefuserPos && !tac.plantedSiteId && me.team === tac.attackingTeam) {
+          const dDrop = Math.hypot(
+            this.px - tac.droppedDefuserPos[0],
+            this.pz - tac.droppedDefuserPos[2]
+          );
+          if (dDrop <= 2.3 && Math.abs(this.py - tac.droppedDefuserPos[1]) <= 1.6) {
+            return '[F] Pick Up Defuser';
+          }
+        }
         if (!tac.plantedSiteId && me.team === tac.attackingTeam) {
-          const site = findObjectiveSiteAt(this.px, this.py, this.pz, mapDef.objectiveSites);
+          const activeSites = tac.activeSites.length > 0 ? tac.activeSites : mapDef.objectiveSites;
+          const site = findObjectiveSiteAt(this.px, this.py, this.pz, activeSites);
           if (site) {
-            return me.jammedUntil > nowEpoch
-              ? 'JAMMED — Clear Disruptor Node'
-              : `Hold [F] Plant Breach Charge (${site.label})`;
+            if (me.jammedUntil > nowEpoch) return 'JAMMED — Clear Disruptor Node';
+            if (tac.defuserCarrierId === me.id) {
+              return `Hold [F] Plant Defuser (${site.label})`;
+            }
+            return tac.droppedDefuserPos
+              ? 'Retrieve Dropped Defuser to Plant'
+              : 'Defuser Held by Teammate';
           }
         } else if (tac.plantedSiteId && tac.plantPos && me.team === tac.defendingTeam) {
           const d = Math.hypot(this.px - tac.plantPos[0], this.pz - tac.plantPos[2]);
           if (d <= 3.8 && Math.abs(this.py - tac.plantPos[1]) <= 1.8) {
-            return 'Hold [F] Defuse Breach Charge';
+            return 'Hold [F] Defuse Bomb';
           }
         }
       }
@@ -3888,6 +3958,11 @@ export class LaserArenaEngine {
       obsCamIndex: this.obsCamIndex,
       obsCamCount: cams.length,
       obsScanCooldownSec: Number((scanRemMs / 1000).toFixed(1)),
+      carryingDefuser: Boolean(
+        !isRange &&
+          this.localPlayerId &&
+          this.latestSnapshot?.tactical?.defuserCarrierId === this.localPlayerId
+      ),
     });
   }
 

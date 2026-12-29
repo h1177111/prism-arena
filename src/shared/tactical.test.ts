@@ -160,14 +160,15 @@ test('Tactical Breach transitions Prep -> Action -> Plant -> Detonate -> Side Sw
   snap = sim.buildSnapshot(actionAt);
   assert.equal(snap.tactical?.roundPhase, 'action');
 
-  // Walk attacker legally through North Door onto Annex Site A (0, 0, -14) and hold interact to plant
+  // Walk attacker legally through North Door onto Annex Site A cover corner (-3.5, 0, -14) and hold interact to plant
   const onSiteAt = walkWaypoints(
     sim,
     pId,
     [
       [-34, -24],
       [0, -24],
-      [0, -14],
+      [0, -15],
+      [-3.5, -14],
     ],
     actionAt + 50
   );
@@ -191,13 +192,13 @@ test('Tactical Breach transitions Prep -> Action -> Plant -> Detonate -> Side Sw
   assert.equal(snap.tactical?.roundPhase, 'round_end');
   assert.equal(snap.tactical?.lastRoundOutcome?.reason, 'detonated');
 
-  // Advance past round_end -> Round 2 starts and sides swap (crimson attacks)
+  // Advance past round_end -> Round 2 starts (sides stay cobalt ATK until after Round 3 halftime)
   const round2At = detonatedAt + TACTICAL_ROUND_END_MS + 100;
   sim.step(round2At);
   snap = sim.buildSnapshot(round2At);
   assert.equal(snap.tactical?.roundNumber, 2);
-  assert.equal(snap.tactical?.attackingTeam, 'crimson');
-  assert.equal(snap.tactical?.defendingTeam, 'cobalt');
+  assert.equal(snap.tactical?.attackingTeam, 'cobalt');
+  assert.equal(snap.tactical?.defendingTeam, 'crimson');
   assert.equal(snap.tactical?.roundPhase, 'prep');
 });
 
@@ -210,14 +211,15 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   const actionAt = baseNow + TACTICAL_PREP_MS + 100;
   sim.step(actionAt);
 
-  // Attacker walks legally through North Door onto Annex Site A (0, 0, -14) and plants
+  // Attacker walks legally through North Door onto Annex Site A (-3.5, 0, -14) and plants
   const onSiteAt = walkWaypoints(
     sim,
     atkId,
     [
       [-34, -24],
       [0, -24],
-      [0, -14],
+      [0, -15],
+      [-3.5, -14],
     ],
     actionAt + 20
   );
@@ -228,7 +230,7 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   assert.equal(sim.buildSnapshot(plantedAt).tactical?.plantedSiteId, 'site-a');
 
   // Defender is already in 1F Archive (0, 0, -14) — step next to planted charge & defuse
-  const defOnSiteAt = walkWaypoints(sim, defId, [[0.8, -14]], plantedAt + 20);
+  const defOnSiteAt = walkWaypoints(sim, defId, [[-2.5, -14]], plantedAt + 20);
   sim.handleClientMessage(defId, { type: 'interact', active: true }, defOnSiteAt + 20);
   sim.step(defOnSiteAt + 50);
   const defusedAt = defOnSiteAt + 50 + TACTICAL_DEFUSE_MS + 50;
@@ -238,7 +240,7 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   assert.equal(snap.tactical?.roundScores.crimson, 1);
   assert.equal(snap.tactical?.lastRoundOutcome?.reason, 'defused');
 
-  // Round 2: let Action timer expire unplanted -> Defenders (now cobalt) win on time_expired
+  // Round 2: let Action timer expire unplanted -> Defenders (crimson, before Round 4 swap) win on time_expired
   const r2Start = defusedAt + TACTICAL_ROUND_END_MS + 100;
   sim.step(r2Start);
   const r2Action = r2Start + TACTICAL_PREP_MS + 100;
@@ -247,7 +249,7 @@ test('Defender defuse wins round and unplanted time expiry wins for Defenders', 
   sim.step(r2Expire);
 
   const snap2 = sim.buildSnapshot(r2Expire);
-  assert.equal(snap2.tactical?.roundScores.cobalt, 1);
+  assert.equal(snap2.tactical?.roundScores.crimson, 2);
   assert.equal(snap2.tactical?.lastRoundOutcome?.reason, 'time_expired');
 });
 
@@ -504,10 +506,13 @@ test('Siege lobby flows Map Vote -> Blueprint Spawn Select -> Live and syncs ext
   const totalBotVotes = (snap.lobby?.votes ?? []).reduce((sum, v) => sum + v.votes, 0);
   assert.ok(totalBotVotes > 0, 'Bots should cast map votes over time');
 
-  // Cast vote and lock immediately -> enters deploy_select on winningMapId
+  // Cast vote and lock immediately -> enters operator_ban -> lock ban -> enters deploy_select on winningMapId
   sim.handleClientMessage(pId, { type: 'vote_map', mapId: 'labyrinth', lockNow: true }, t0 + 50);
   snap = sim.buildSnapshot(t0 + 60);
   assert.equal(snap.mapId, snap.lobby?.winningMapId);
+  assert.equal(snap.lobby?.stage, 'operator_ban');
+  sim.handleClientMessage(pId, { type: 'ban_operator', operatorId: 'static', lockNow: true }, t0 + 65);
+  snap = sim.buildSnapshot(t0 + 70);
   assert.equal(snap.lobby?.stage, 'deploy_select');
 
   // Select a valid spawn for cobalt on the active map and deploy

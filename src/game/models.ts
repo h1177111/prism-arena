@@ -2513,6 +2513,7 @@ export interface TacticalWorldVisuals {
   prepBarrierWest: THREE.Mesh;
   prepBarrierEast: THREE.Mesh;
   plantedCharge: THREE.Group;
+  droppedDefuser: THREE.Group;
   siteRings: Array<{ id: string; baseY: number; ring: THREE.Mesh; beacon: THREE.Mesh }>;
   dispose: () => void;
 }
@@ -2621,6 +2622,37 @@ export function buildTacticalWorldVisuals(
   root.add(plantedCharge);
   disposables.push(baseGeo, baseMat, coreGeo, coreMat, pulseRingGeo, pulseRingMat);
 
+  // Dropped Tactical Defuser Case visual (amber pulsing pickup)
+  const droppedDefuser = new THREE.Group();
+  const caseGeo = new THREE.BoxGeometry(0.48, 0.16, 0.34);
+  const caseMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.4,
+    metalness: 0.65,
+  });
+  const caseMesh = new THREE.Mesh(caseGeo, caseMat);
+  caseMesh.position.y = 0.09;
+  droppedDefuser.add(caseMesh);
+  const caseTrimGeo = new THREE.BoxGeometry(0.5, 0.05, 0.36);
+  const caseTrimMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const caseTrim = new THREE.Mesh(caseTrimGeo, caseTrimMat);
+  caseTrim.position.y = 0.16;
+  droppedDefuser.add(caseTrim);
+  const dropRingGeo = new THREE.RingGeometry(0.45, 0.56, 20);
+  const dropRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.78,
+  });
+  const dropRing = new THREE.Mesh(dropRingGeo, dropRingMat);
+  dropRing.rotation.x = -Math.PI / 2;
+  dropRing.position.y = 0.03;
+  droppedDefuser.add(dropRing);
+  droppedDefuser.visible = false;
+  root.add(droppedDefuser);
+  disposables.push(caseGeo, caseMat, caseTrimGeo, caseTrimMat, dropRingGeo, dropRingMat);
+
   let disposed = false;
   void loadModel(MODEL_FILES.objectiveCharge).then((template) => {
     if (!template || disposed) return;
@@ -2650,6 +2682,7 @@ export function buildTacticalWorldVisuals(
     prepBarrierWest,
     prepBarrierEast,
     plantedCharge,
+    droppedDefuser,
     siteRings,
     dispose: () => {
       disposed = true;

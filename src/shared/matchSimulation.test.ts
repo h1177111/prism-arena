@@ -5,12 +5,15 @@ import type { ServerMessage } from './types.ts';
 
 test('ArenaSimulation spawns 16 combatants (8v8), handles shooting, and resets cleanly', () => {
   const sent: ServerMessage[] = [];
-  const sim = new ArenaSimulation({
-    sendToPlayer: (_id, msg) => sent.push(msg),
-    broadcast: (msg) => sent.push(msg),
-  });
+  const sim = new ArenaSimulation(
+    {
+      sendToPlayer: (_id, msg) => sent.push(msg),
+      broadcast: (msg) => sent.push(msg),
+    },
+    'classic'
+  );
 
-  const playerId = sim.joinPlayer(null, 'MobileTester', 'cobalt');
+  const playerId = sim.joinPlayer(null, 'MobileTester', 'cobalt', 'classic');
   const welcome = sent.find((m) => m.type === 'welcome');
   assert.ok(welcome && welcome.type === 'welcome');
   assert.equal(welcome.snapshot.players.length, TARGET_TEAM_SIZE * 2);

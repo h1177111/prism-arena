@@ -10,7 +10,14 @@ export type GameMode = 'tactical' | 'classic';
 export type TacticalSide = 'attackers' | 'defenders';
 export type RoundPhase = 'prep' | 'action' | 'round_end';
 export type RoundWinReason = 'elimination' | 'detonated' | 'defused' | 'time_expired';
-export type LobbyStage = 'map_vote' | 'deploy_select' | 'live';
+export type LobbyStage = 'map_vote' | 'operator_ban' | 'deploy_select' | 'live';
+export type SecondaryGadgetId =
+  | 'breach_charge'
+  | 'hard_breach_charge'
+  | 'smoke_canister'
+  | 'impact_charge'
+  | 'barbed_wire'
+  | 'deploy_shield';
 
 export type MapId = 'annex' | 'foundry' | 'estate' | 'labyrinth';
 
@@ -48,7 +55,15 @@ export type TacticalEventKind =
   | 'downed'
   | 'revive'
   | 'ping'
-  | 'cam_scan';
+  | 'cam_scan'
+  | 'operator_banned'
+  | 'sites_discovered'
+  | 'defuser_dropped'
+  | 'defuser_picked_up'
+  | 'defender_runout'
+  | 'side_swap'
+  | 'overtime'
+  | 'rematch_start';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -164,6 +179,10 @@ export interface PlayerState {
   downedUntil: number;
   hidden?: boolean;
   disconnected?: boolean;
+  secondaryGadget?: SecondaryGadgetId;
+  plants?: number;
+  defuses?: number;
+  outsideDetected?: boolean;
 }
 
 export interface PickupState {
@@ -236,11 +255,27 @@ export interface RoundOutcomeSnapshot {
   winnerTeam: TeamId;
   winnerSide: TacticalSide;
   reason: RoundWinReason;
+  isSideSwapNext?: boolean;
+  isOvertimeNext?: boolean;
+  isMatchPoint?: boolean;
+  roundMvpName?: string;
+}
+
+export interface TacticalSiteSnapshot {
+  id: string;
+  code: 'A' | 'B';
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
 }
 
 export interface TacticalStateSnapshot {
   roundNumber: number;
   targetRounds: number;
+  winTargetRounds: number;
+  overtime: boolean;
   roundScores: {
     cobalt: number;
     crimson: number;
@@ -249,11 +284,24 @@ export interface TacticalStateSnapshot {
   defendingTeam: TeamId;
   roundPhase: RoundPhase;
   phaseTimeRemainingSec: number;
+  activeSitePairId: string;
+  activeSites: TacticalSiteSnapshot[];
+  objectivesDiscovered: boolean;
+  defuserCarrierId: string | null;
+  droppedDefuserPos: [number, number, number] | null;
+  repickLocked: boolean;
   plantedSiteId: string | null;
   plantPos: [number, number, number] | null;
   detonateRemainingSec: number;
   channelState: TacticalChannelSnapshot | null;
   lastRoundOutcome: RoundOutcomeSnapshot | null;
+  roundHistory: RoundOutcomeSnapshot[];
+  rematchVotes: {
+    yes: number;
+    needed: number;
+    voterIds: string[];
+  };
+  defenderRunoutIds: string[];
   sonarPulses: SonarPingSnapshot[];
   pings: TacticalPingSnapshot[];
 }
@@ -264,12 +312,28 @@ export interface MapVoteTally {
   voterNames: string[];
 }
 
+export interface SiteVoteTally {
+  pairId: string;
+  label: string;
+  floorLabel: string;
+  votes: number;
+  locked: boolean;
+}
+
 export interface LobbyStateSnapshot {
   stage: LobbyStage;
   stageTimeRemainingSec: number;
   winningMapId: MapId;
   votes: MapVoteTally[];
   humanVoteMapId: MapId | null;
+  bannedOperators: OperatorId[];
+  banVotes: {
+    attacker: Record<string, number>;
+    defender: Record<string, number>;
+  };
+  humanBanVote: OperatorId | null;
+  siteVotes: SiteVoteTally[];
+  selectedSitePairId: string;
 }
 
 export interface BeamEvent {
@@ -361,6 +425,27 @@ export type ClientMessage =
       type: 'vote_map';
       mapId: MapId;
       lockNow?: boolean;
+    }
+  | {
+      type: 'ban_operator';
+      operatorId: OperatorId;
+      lockNow?: boolean;
+    }
+  | {
+      type: 'select_site';
+      pairId: string;
+    }
+  | {
+      type: 'select_loadout';
+      weapon?: WeaponId;
+      secondaryGadget?: SecondaryGadgetId;
+    }
+  | {
+      type: 'drop_defuser';
+    }
+  | {
+      type: 'rematch_vote';
+      vote: boolean;
     }
   | {
       type: 'select_spawn';

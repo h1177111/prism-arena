@@ -4,17 +4,28 @@ import { MAP_LIST, getMapDefinition, type MapDefinition, type NamedSpawnPoint } 
 import {
   OPERATOR_LIST,
   OPERATORS,
+  getOperatorPrimaryOptions,
+  getSecondaryGadgetOptions,
   type OperatorId,
   type OperatorRole,
 } from '../shared/operators.ts';
-import { WEAPONS, type MapId, type MatchSnapshot } from '../shared/types.ts';
+import {
+  WEAPONS,
+  type MapId,
+  type MatchSnapshot,
+  type SecondaryGadgetId,
+  type WeaponId,
+} from '../shared/types.ts';
 
 interface SiegeLobbyModalProps {
   snapshot: MatchSnapshot;
   localPlayerId: string | null;
   selectedOperatorId: OperatorId;
   onVoteMap: (mapId: MapId, lockNow?: boolean) => void;
+  onBanOperator?: (operatorId: OperatorId, lockNow?: boolean) => void;
   onSelectOperator: (operatorId: OperatorId) => void;
+  onSelectSite?: (pairId: string) => void;
+  onSelectLoadout?: (weapon?: WeaponId, secondaryGadget?: SecondaryGadgetId) => void;
   onSelectSpawn: (spawnId: string) => void;
   onReadyDeploy: () => void;
   onBackToTitle: () => void;
@@ -209,7 +220,10 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
   localPlayerId,
   selectedOperatorId,
   onVoteMap,
+  onBanOperator,
   onSelectOperator,
+  onSelectSite,
+  onSelectLoadout,
   onSelectSpawn,
   onReadyDeploy,
   onBackToTitle,
@@ -433,7 +447,85 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
     );
   }
 
-  // Stage 2: Operator + Architectural Blueprint Spawn Selection
+  // Stage 2 (Tactical): Operator Ban Phase
+  if (lobby.stage === 'operator_ban') {
+    const targetRole = isAttacker ? 'defender' : 'attacker';
+    const candidates = OPERATOR_LIST.filter((op) => op.role === targetRole || op.role === 'flex');
+    const voteMap = targetRole === 'attacker' ? lobby.banVotes?.attacker ?? {} : lobby.banVotes?.defender ?? {};
+    const myBanVote = lobby.humanBanVote;
+
+    return (
+      <div
+        data-testid="siege-operator-ban"
+        className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+        style={{ background: 'rgba(6, 9, 17, 0.92)' }}
+      >
+        <div className="w-full max-w-4xl sci-panel sci-chamfer sci-grid-bg sci-corner-brackets p-4 sm:p-6 space-y-4 my-auto anim-modal-card">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-500/25 pb-3">
+            <div>
+              <div className="text-[11px] font-mono-num uppercase tracking-wider text-rose-300">
+                {activeMap.name} · Operator Ban Phase · {myTeam.toUpperCase()} ({isAttacker ? 'ATTACKING' : 'DEFENDING'})
+              </div>
+              <h2 className="text-xl sm:text-2xl font-display font-extrabold text-slate-100">
+                Vote to Ban {targetRole === 'defender' ? 'Defender' : 'Attacker'} Operator
+              </h2>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <div className="text-[10px] font-mono-num uppercase text-slate-400">Ban Locks In</div>
+                <div className="text-lg font-mono-num font-bold text-rose-300 tabular-nums">
+                  {lobby.stageTimeRemainingSec}s
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="lock-operator-ban"
+                onClick={() => onBanOperator?.(myBanVote ?? candidates[0].id, true)}
+                className="px-4 py-2 sci-chamfer-sm sci-btn-primary text-xs sm:text-sm font-display font-extrabold uppercase tracking-wide cursor-pointer"
+              >
+                Confirm Ban
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+            {candidates.map((op) => {
+              const votes = voteMap[op.id] ?? 0;
+              const selected = myBanVote === op.id;
+              return (
+                <button
+                  key={op.id}
+                  type="button"
+                  data-ban-operator={op.id}
+                  onClick={() => onBanOperator?.(op.id, false)}
+                  className={`p-2.5 sci-chamfer-sm border text-left transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-rose-400 bg-rose-950/40 text-rose-100'
+                      : 'border-slate-700/80 bg-[#0d1424] text-slate-200 hover:border-rose-400/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-display font-bold truncate">{op.codename}</span>
+                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 bg-slate-800 text-rose-300">
+                      {votes}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Stage 3: Operator + Loadout + Site/Spawn Selection
+  const bannedSet = new Set(lobby.bannedOperators ?? []);
+  const primaryOptions = getOperatorPrimaryOptions(currentOpId);
+  const secondaryOptions = getSecondaryGadgetOptions(isAttacker);
+  const activeWeapon = me?.weapon ?? selectedOp.defaultWeapon;
+  const activeSecondary = me?.secondaryGadget ?? secondaryOptions[0];
   return (
     <div
       data-testid="siege-deploy-select"
@@ -505,6 +597,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-[320px] overflow-y-auto pr-0.5">
               {filteredOperators.map((op) => {
                 const selected = op.id === currentOpId;
+                const banned = isTactical && bannedSet.has(op.id);
                 const roleColor =
                   op.role === 'attacker'
                     ? 'text-orange-300'
@@ -515,20 +608,23 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                   <button
                     key={op.id}
                     type="button"
+                    disabled={banned}
                     data-operator={op.id}
                     onClick={() => onSelectOperator(op.id)}
-                    className={`px-2 py-1.5 rounded border text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-amber-400 bg-[#172235]'
-                        : 'border-slate-700/80 bg-[#101725] hover:border-slate-500'
+                    className={`px-2 py-1.5 rounded border text-left transition-colors ${
+                      banned
+                        ? 'border-rose-900/70 bg-rose-950/20 opacity-45 cursor-not-allowed'
+                        : selected
+                          ? 'border-amber-400 bg-[#172235] cursor-pointer'
+                          : 'border-slate-700/80 bg-[#101725] hover:border-slate-500 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs font-display font-bold text-slate-100 truncate">
                         {op.codename}
                       </span>
-                      <span className={`text-[9px] font-mono-num uppercase ${roleColor}`}>
-                        {op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
+                      <span className={`text-[9px] font-mono-num uppercase ${banned ? 'text-rose-400 font-bold' : roleColor}`}>
+                        {banned ? 'BANNED' : op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
                       </span>
                     </div>
                     <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
@@ -536,6 +632,50 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                 );
               })}
             </div>
+
+            {/* Loadout Selector (Primary Weapon & Secondary Gadget) */}
+            {onSelectLoadout && (
+              <div className="grid grid-cols-2 gap-2 rounded border border-slate-700/80 bg-[#0d1424] p-2">
+                <div>
+                  <div className="text-[9px] font-mono-num uppercase text-slate-400 mb-1">Primary</div>
+                  <div className="flex flex-wrap gap-1">
+                    {primaryOptions.map((wid) => (
+                      <button
+                        key={wid}
+                        type="button"
+                        onClick={() => onSelectLoadout(wid, undefined)}
+                        className={`px-2 py-0.5 text-[10px] font-mono-num border cursor-pointer ${
+                          activeWeapon === wid
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        {WEAPONS[wid].name.split(' ')[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[9px] font-mono-num uppercase text-slate-400 mb-1">Secondary Gadget</div>
+                  <div className="flex flex-wrap gap-1">
+                    {secondaryOptions.map((sg) => (
+                      <button
+                        key={sg}
+                        type="button"
+                        onClick={() => onSelectLoadout(undefined, sg)}
+                        className={`px-1.5 py-0.5 text-[10px] font-mono-num border cursor-pointer ${
+                          activeSecondary === sg
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        {sg.replace(/_/g, ' ').replace('charge', '').trim()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div
               data-testid="lobby-operator-card"
@@ -583,6 +723,39 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               />
             </div>
 
+            {isTactical && !isAttacker && lobby.siteVotes && lobby.siteVotes.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono-num uppercase text-cyan-300">
+                  Vote Bomb Site Pair (Defence)
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {lobby.siteVotes.map((sv) => {
+                    const active = sv.pairId === lobby.selectedSitePairId;
+                    return (
+                      <button
+                        key={sv.pairId}
+                        type="button"
+                        disabled={sv.locked}
+                        data-site-pair={sv.pairId}
+                        onClick={() => onSelectSite?.(sv.pairId)}
+                        className={`px-2.5 py-2 rounded border text-left transition-colors flex items-center justify-between gap-2 ${
+                          sv.locked
+                            ? 'border-slate-800 bg-slate-900/40 text-slate-500 cursor-not-allowed'
+                            : active
+                              ? 'border-cyan-400 bg-[#122436] text-cyan-100 cursor-pointer'
+                              : 'border-slate-700/80 bg-[#101725] text-slate-300 hover:border-slate-500 cursor-pointer'
+                        }`}
+                      >
+                        <span className="text-xs font-semibold truncate">{sv.label}</span>
+                        <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 shrink-0">
+                          {sv.locked ? 'WON · LOCKED' : `${sv.votes} VOTES`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 gap-1.5">
               {spawnOptions.map((sp) => {
                 const active = sp.id === activeSpawnId;
@@ -606,6 +779,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
         </div>
       </div>

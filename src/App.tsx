@@ -25,6 +25,7 @@ import type {
   GamePhase,
   MapId,
   MatchSnapshot,
+  SecondaryGadgetId,
   ServerMessage,
   TeamId,
   WeaponId,
@@ -98,6 +99,7 @@ const INITIAL_HUD: EngineHudFrame = {
   obsCamIndex: 0,
   obsCamCount: 4,
   obsScanCooldownSec: 0,
+  carryingDefuser: false,
 };
 
 const INITIAL_RANGE_STATS: RangeHudStats = {
@@ -341,6 +343,31 @@ export default function App() {
     [sendMessage]
   );
 
+  const handleBanOperator = useCallback(
+    (id: OperatorId, lockNow = false) => {
+      sendMessage({ type: 'ban_operator', operatorId: id, lockNow });
+    },
+    [sendMessage]
+  );
+
+  const handleSelectSite = useCallback(
+    (pairId: string) => {
+      sendMessage({ type: 'select_site', pairId });
+    },
+    [sendMessage]
+  );
+
+  const handleSelectLoadout = useCallback(
+    (weapon?: WeaponId, secondaryGadget?: SecondaryGadgetId) => {
+      sendMessage({ type: 'select_loadout', weapon, secondaryGadget });
+    },
+    [sendMessage]
+  );
+
+  const handleVoteRematch = useCallback(() => {
+    sendMessage({ type: 'rematch_vote', vote: true });
+  }, [sendMessage]);
+
   const handleSelectLobbyOperator = useCallback(
     (id: OperatorId) => {
       setOperatorId(id);
@@ -408,6 +435,9 @@ export default function App() {
       },
       onCamScanCommand: (targetIds, camId, camPos) => {
         sendMessage({ type: 'cam_scan', targetIds, camId, camPos });
+      },
+      onDropDefuserCommand: () => {
+        sendMessage({ type: 'drop_defuser' });
       },
       onContextLoss: (lost) => setContextLost(lost),
     });
@@ -766,7 +796,10 @@ export default function App() {
           localPlayerId={localPlayerId}
           selectedOperatorId={operatorId}
           onVoteMap={handleVoteMap}
+          onBanOperator={handleBanOperator}
           onSelectOperator={handleSelectLobbyOperator}
+          onSelectSite={handleSelectSite}
+          onSelectLoadout={handleSelectLoadout}
           onSelectSpawn={handleSelectSpawn}
           onReadyDeploy={handleReadyDeploy}
           onBackToTitle={() => setPhase('title')}
@@ -824,6 +857,7 @@ export default function App() {
           snapshot={snapshot}
           localPlayerId={localPlayerId}
           onPlayAgain={handleRestartMatch}
+          onVoteRematch={handleVoteRematch}
           onExitTitle={() => setPhase('title')}
         />
       )}

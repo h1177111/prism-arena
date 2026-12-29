@@ -103,6 +103,21 @@ export interface RoomAnnotation {
   floor: '1F' | '2F' | 'EXT';
 }
 
+export interface ObjectiveSitePair {
+  id: string;
+  label: string;
+  floorLabel: string;
+  sites: [ObjectiveSite, ObjectiveSite];
+  defenderSpawns: NamedSpawnPoint[];
+}
+
+export interface BuildingBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export interface MapDefinition {
   id: MapId;
   name: string;
@@ -110,9 +125,11 @@ export interface MapDefinition {
   environmentTag: string;
   accentHex: string;
   prepBarrierAbsX: number;
+  buildingBounds?: BuildingBounds;
   boxes: ArenaBox[];
   ramps: ArenaRamp[];
   objectiveSites: ObjectiveSite[];
+  sitePairs: ObjectiveSitePair[];
   cobaltSpawns: NamedSpawnPoint[];
   crimsonSpawns: NamedSpawnPoint[];
   rappels: RappelAnchor[];
@@ -432,11 +449,42 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     environmentTag: '2F COMPOUND',
     accentHex: '#f59e0b',
     prepBarrierAbsX: 22,
+    buildingBounds: { minX: -20, maxX: 20, minZ: -18, maxZ: 18 },
     boxes: ANNEX_BOXES,
     ramps: ANNEX_RAMPS,
     objectiveSites: [
       { id: 'site-a', code: 'A', label: 'Site A · 1F Archive', x: 0, y: 0, z: -12, radius: 5.0 },
       { id: 'site-b', code: 'B', label: 'Site B · 2F Executive', x: 0, y: 3.8, z: 0, radius: 5.0 },
+    ],
+    sitePairs: [
+      {
+        id: 'anx-pair-1f',
+        label: '1F Archive & Central Atrium',
+        floorLabel: '1F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · 1F Archive', x: 0, y: 0, z: -12, radius: 5.0 },
+          { id: 'site-b', code: 'B', label: 'Site B · 1F Atrium', x: 0, y: 0, z: 0, radius: 4.8 },
+        ],
+        defenderSpawns: [
+          { id: 'anx-r-archive', label: '1F Archive Vault', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -14, yaw: Math.PI / 2 },
+          { id: 'anx-r-atrium', label: '1F Central Atrium', side: 'crimson', floorLabel: '1F', x: 3.5, y: 0, z: 2, yaw: Math.PI / 2 },
+          { id: 'anx-r-east', label: 'East Security Hall', side: 'crimson', floorLabel: '1F', x: 16, y: 0, z: 0, yaw: Math.PI / 2 },
+        ],
+      },
+      {
+        id: 'anx-pair-2f',
+        label: '2F Executive & East Office',
+        floorLabel: '2F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · 2F Executive', x: 0, y: 3.8, z: 0, radius: 5.0 },
+          { id: 'site-b', code: 'B', label: 'Site B · 2F East Office', x: 13.5, y: 3.8, z: -4, radius: 4.6 },
+        ],
+        defenderSpawns: [
+          { id: 'anx-r-exec', label: '2F Executive', side: 'crimson', floorLabel: '2F', x: 0, y: 3.8, z: 0, yaw: Math.PI / 2 },
+          { id: 'anx-r-east-2f', label: '2F East Office', side: 'crimson', floorLabel: '2F', x: 13.5, y: 3.8, z: -4, yaw: Math.PI / 2 },
+          { id: 'anx-r-west-2f', label: '2F West Office', side: 'crimson', floorLabel: '2F', x: -13.5, y: 3.8, z: -4, yaw: Math.PI / 2 },
+        ],
+      },
     ],
     cobaltSpawns: [
       { id: 'anx-c-west', label: 'West Courtyard', side: 'cobalt', floorLabel: 'EXT', x: -34, y: 0, z: 0, yaw: -Math.PI / 2 },
@@ -511,11 +559,40 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     environmentTag: '2F PLANT',
     accentHex: '#06b6d4',
     prepBarrierAbsX: 24,
+    buildingBounds: { minX: -22, maxX: 22, minZ: -19, maxZ: 19 },
     boxes: FOUNDRY_BOXES,
     ramps: FOUNDRY_RAMPS,
     objectiveSites: [
       { id: 'site-a', code: 'A', label: 'Site A · Turbine Core', x: 0, y: 0, z: 0, radius: 5.2 },
       { id: 'site-b', code: 'B', label: 'Site B · 2F Overlook', x: 0, y: 3.8, z: -11, radius: 4.8 },
+    ],
+    sitePairs: [
+      {
+        id: 'fnd-pair-1f',
+        label: '1F Turbine Core & North Loading',
+        floorLabel: '1F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · Turbine Core', x: 0, y: 0, z: 0, radius: 5.2 },
+          { id: 'site-b', code: 'B', label: 'Site B · North Loading', x: 0, y: 0, z: -13, radius: 4.8 },
+        ],
+        defenderSpawns: [
+          { id: 'fnd-r-core', label: '1F Turbine Core', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: 1, yaw: Math.PI / 2 },
+          { id: 'fnd-r-load', label: '1F North Loading', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -13, yaw: Math.PI / 2 },
+        ],
+      },
+      {
+        id: 'fnd-pair-2f',
+        label: '2F Overlook & West Catwalk',
+        floorLabel: '2F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · 2F Overlook', x: 0, y: 3.8, z: -11, radius: 4.8 },
+          { id: 'site-b', code: 'B', label: 'Site B · 2F West Catwalk', x: -16.5, y: 3.8, z: -2, radius: 4.4 },
+        ],
+        defenderSpawns: [
+          { id: 'fnd-r-ctrl', label: '2F Control Deck', side: 'crimson', floorLabel: '2F', x: 0, y: 3.8, z: -11, yaw: Math.PI / 2 },
+          { id: 'fnd-r-cat', label: '2F East Catwalk', side: 'crimson', floorLabel: '2F', x: 16.5, y: 3.8, z: -2, yaw: Math.PI / 2 },
+        ],
+      },
     ],
     cobaltSpawns: [
       { id: 'fnd-c-west', label: 'West Loading Yard', side: 'cobalt', floorLabel: 'EXT', x: -35, y: 0, z: 0, yaw: -Math.PI / 2 },
@@ -584,11 +661,40 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     environmentTag: 'CQB MANOR',
     accentHex: '#10b981',
     prepBarrierAbsX: 20,
+    buildingBounds: { minX: -18, maxX: 18, minZ: -16, maxZ: 16 },
     boxes: ESTATE_BOXES,
     ramps: ESTATE_RAMPS,
     objectiveSites: [
       { id: 'site-a', code: 'A', label: 'Site A · 1F Parlor', x: -11, y: 0, z: 0, radius: 4.8 },
       { id: 'site-b', code: 'B', label: 'Site B · 2F Gallery', x: 8, y: 3.8, z: -6, radius: 4.8 },
+    ],
+    sitePairs: [
+      {
+        id: 'est-pair-1f',
+        label: '1F Parlor & East Dining',
+        floorLabel: '1F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · 1F Parlor', x: -11, y: 0, z: 0, radius: 4.8 },
+          { id: 'site-b', code: 'B', label: 'Site B · 1F East Dining', x: 11, y: 0, z: -2, radius: 4.6 },
+        ],
+        defenderSpawns: [
+          { id: 'est-r-parlor', label: '1F Parlor', side: 'crimson', floorLabel: '1F', x: -11, y: 0, z: 0, yaw: Math.PI / 2 },
+          { id: 'est-r-dining', label: '1F East Dining', side: 'crimson', floorLabel: '1F', x: 11, y: 0, z: -2, yaw: Math.PI / 2 },
+        ],
+      },
+      {
+        id: 'est-pair-2f',
+        label: '2F Gallery & Master Study',
+        floorLabel: '2F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · 2F Gallery', x: 8, y: 3.8, z: -6, radius: 4.8 },
+          { id: 'site-b', code: 'B', label: 'Site B · 2F Master Study', x: -9, y: 3.8, z: -6, radius: 4.6 },
+        ],
+        defenderSpawns: [
+          { id: 'est-r-gallery', label: '2F Gallery', side: 'crimson', floorLabel: '2F', x: 8, y: 3.8, z: -6, yaw: Math.PI / 2 },
+          { id: 'est-r-study', label: '2F Master Study', side: 'crimson', floorLabel: '2F', x: -9, y: 3.8, z: -6, yaw: Math.PI / 2 },
+        ],
+      },
     ],
     cobaltSpawns: [
       { id: 'est-c-west', label: 'West Veranda', side: 'cobalt', floorLabel: 'EXT', x: -33, y: 0, z: 0, yaw: -Math.PI / 2 },
@@ -657,6 +763,34 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     objectiveSites: [
       { id: 'site-a', code: 'A', label: 'Site A · Prism Core', x: 0, y: 0.7, z: 0, radius: 5.0 },
       { id: 'site-b', code: 'B', label: 'Site B · North Deck', x: 0, y: 2.6, z: -26, radius: 4.8 },
+    ],
+    sitePairs: [
+      {
+        id: 'lab-pair-core',
+        label: '1F Prism Core & North Deck',
+        floorLabel: '1F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · Prism Core', x: 0, y: 0.7, z: 0, radius: 5.0 },
+          { id: 'site-b', code: 'B', label: 'Site B · North Deck', x: 0, y: 2.6, z: -26, radius: 4.8 },
+        ],
+        defenderSpawns: [
+          { id: 'lab-r-mid', label: 'East Airlock', side: 'crimson', floorLabel: '1F', x: 34, y: 0, z: 0, yaw: Math.PI / 2 },
+          { id: 'lab-r-n', label: 'North-East Wing', side: 'crimson', floorLabel: '1F', x: 33, y: 0, z: -18, yaw: Math.PI / 2 - 0.15 },
+        ],
+      },
+      {
+        id: 'lab-pair-decks',
+        label: 'North Deck & South Deck',
+        floorLabel: '2F',
+        sites: [
+          { id: 'site-a', code: 'A', label: 'Site A · North Deck', x: 0, y: 2.6, z: -26, radius: 4.8 },
+          { id: 'site-b', code: 'B', label: 'Site B · South Deck', x: 0, y: 2.6, z: 26, radius: 4.8 },
+        ],
+        defenderSpawns: [
+          { id: 'lab-r-n', label: 'North-East Wing', side: 'crimson', floorLabel: '1F', x: 33, y: 0, z: -18, yaw: Math.PI / 2 - 0.15 },
+          { id: 'lab-r-s', label: 'South-East Wing', side: 'crimson', floorLabel: '1F', x: 33, y: 0, z: 18, yaw: Math.PI / 2 + 0.15 },
+        ],
+      },
     ],
     cobaltSpawns: [
       { id: 'lab-c-mid', label: 'West Airlock', side: 'cobalt', floorLabel: '1F', x: -34, y: 0, z: 0, yaw: -Math.PI / 2 },

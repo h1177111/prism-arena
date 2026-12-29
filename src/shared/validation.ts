@@ -1,10 +1,25 @@
 import { isValidMapId } from './maps.ts';
 import { isValidOperatorId } from './operators.ts';
-import { WEAPONS, type ClientMessage, type GameMode, type TeamId, type WeaponId } from './types.ts';
+import {
+  WEAPONS,
+  type ClientMessage,
+  type GameMode,
+  type SecondaryGadgetId,
+  type TeamId,
+  type WeaponId,
+} from './types.ts';
 
 export const MAX_CLIENT_MESSAGE_BYTES = 8192;
 
 const VALID_WEAPONS = new Set<string>(Object.keys(WEAPONS));
+const VALID_SECONDARY_GADGETS = new Set<string>([
+  'breach_charge',
+  'hard_breach_charge',
+  'smoke_canister',
+  'impact_charge',
+  'barbed_wire',
+  'deploy_shield',
+]);
 const VALID_MODES = new Set<string>(['tactical', 'classic']);
 const VALID_TEAMS = new Set<string>(['cobalt', 'crimson', 'auto']);
 const VALID_ROOM_ACTIONS = new Set<string>([
@@ -114,6 +129,43 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
       if (!isValidMapId(msg.mapId)) return null;
       if (msg.lockNow !== undefined && typeof msg.lockNow !== 'boolean') return null;
       return { type: 'vote_map', mapId: msg.mapId, lockNow: msg.lockNow };
+    }
+
+    case 'ban_operator': {
+      if (!isValidOperatorId(msg.operatorId)) return null;
+      if (msg.lockNow !== undefined && typeof msg.lockNow !== 'boolean') return null;
+      return { type: 'ban_operator', operatorId: msg.operatorId, lockNow: msg.lockNow };
+    }
+
+    case 'select_site': {
+      if (typeof msg.pairId !== 'string' || msg.pairId.length === 0 || msg.pairId.length > 48) {
+        return null;
+      }
+      return { type: 'select_site', pairId: msg.pairId };
+    }
+
+    case 'select_loadout': {
+      if (msg.weapon !== undefined && !isValidWeaponId(msg.weapon)) return null;
+      if (
+        msg.secondaryGadget !== undefined &&
+        (typeof msg.secondaryGadget !== 'string' || !VALID_SECONDARY_GADGETS.has(msg.secondaryGadget))
+      ) {
+        return null;
+      }
+      return {
+        type: 'select_loadout',
+        weapon: msg.weapon,
+        secondaryGadget: msg.secondaryGadget as SecondaryGadgetId | undefined,
+      };
+    }
+
+    case 'drop_defuser': {
+      return { type: 'drop_defuser' };
+    }
+
+    case 'rematch_vote': {
+      if (typeof msg.vote !== 'boolean') return null;
+      return { type: 'rematch_vote', vote: msg.vote };
     }
 
     case 'select_spawn': {

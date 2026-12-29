@@ -1,4 +1,4 @@
-import type { WeaponId } from './types.ts';
+import type { SecondaryGadgetId, WeaponId } from './types.ts';
 
 export type OperatorId =
   | 'cinder'
@@ -285,6 +285,19 @@ export const DEFENDER_DEFAULT_POOL: OperatorId[] = [
   'wraith',
   'sonar',
 ];
+
+export function getOperatorPrimaryOptions(opId: OperatorId): WeaponId[] {
+  const def = OPERATORS[opId].defaultWeapon;
+  if (def === 'pulse') return ['pulse', 'scatter'];
+  if (def === 'scatter') return ['scatter', 'pulse'];
+  return ['rail', 'pulse'];
+}
+
+export function getSecondaryGadgetOptions(isAttacker: boolean): SecondaryGadgetId[] {
+  return isAttacker
+    ? ['breach_charge', 'hard_breach_charge', 'smoke_canister']
+    : ['impact_charge', 'barbed_wire', 'deploy_shield'];
+}
 
 export function isValidOperatorId(value: unknown): value is OperatorId {
   return typeof value === 'string' && value in OPERATORS;

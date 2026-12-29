@@ -293,9 +293,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                 );
               })}
 
-            {/* Tactical Objective Sites & Prep Barrier */}
+            {/* Tactical Objective Sites (hidden for attackers until discovered!) & Prep Barrier */}
             {isTactical &&
-              mapDef.objectiveSites.map((site) => {
+              (tac?.activeSites ?? []).map((site) => {
                 const sx = toMapCoord(site.x);
                 const sy = toMapCoord(site.z);
                 const sr = (site.radius / (ARENA_HALF_SIZE * 2)) * mapSize;
@@ -323,6 +323,19 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                   </g>
                 );
               })}
+
+            {/* Dropped Defuser Radar Marker */}
+            {isTactical && tac?.droppedDefuserPos && (
+              <rect
+                x={toMapCoord(tac.droppedDefuserPos[0]) - 3.5}
+                y={toMapCoord(tac.droppedDefuserPos[2]) - 3.5}
+                width={7}
+                height={7}
+                fill="#f59e0b"
+                stroke="#fef08a"
+                strokeWidth="1"
+              />
+            )}
 
             {isTactical &&
               tac?.roundPhase === 'prep' &&
@@ -550,16 +563,29 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
                           : 'LIVE'}
                   </span>
                 </div>
-                <div
-                  data-testid="round-clock"
-                  className={`text-xs sm:text-base font-mono-num font-bold leading-none mt-0.5 ${
-                    tac.plantedSiteId ? 'text-rose-400' : 'text-slate-100'
-                  }`}
-                >
-                  {tac.plantedSiteId
-                    ? `DET ${formatClock(tac.detonateRemainingSec)}`
-                    : formatClock(tac.phaseTimeRemainingSec)}
-                </div>
+                {tac.plantedSiteId ? (
+                  <div className="mt-0.5 space-y-0.5">
+                    <div
+                      data-testid="round-clock"
+                      className="text-[10px] sm:text-xs font-mono-num font-bold leading-none text-rose-300"
+                    >
+                      DEFUSER · {formatClock(tac.detonateRemainingSec)}
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-800 overflow-hidden rounded-xs">
+                      <div
+                        className="h-full bg-rose-500 transition-[width] duration-200"
+                        style={{ width: `${Math.max(0, Math.min(100, (tac.detonateRemainingSec / 45) * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    data-testid="round-clock"
+                    className="text-xs sm:text-base font-mono-num font-bold leading-none mt-0.5 text-slate-100"
+                  >
+                    {formatClock(tac.phaseTimeRemainingSec)}
+                  </div>
+                )}
               </>
             ) : (
               <>
@@ -590,8 +616,25 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         {isTactical && (
           <div className="flex items-center gap-2 sm:gap-3 text-[8px] sm:text-[10px] font-mono-num text-slate-300 sci-panel sci-chamfer-sm px-2 sm:px-2.5 py-0.5 whitespace-nowrap">
             <span className="text-cyan-300">ALIVE {aliveCobalt}</span>
-            <span className="hidden sm:inline text-slate-500">FIRST TO {targetScore}</span>
+            <span className="hidden sm:inline text-slate-400">
+              {tac?.overtime ? 'OVERTIME · FIRST TO 5' : `FIRST TO ${tac?.winTargetRounds ?? targetScore}`}
+            </span>
             <span className="text-rose-300">ALIVE {aliveCrimson}</span>
+          </div>
+        )}
+        {isTactical && tac && tac.defenderRunoutIds.length > 0 && (
+          <div className="px-2.5 py-0.5 bg-rose-950/90 border border-rose-400 text-[10px] font-mono-num font-bold text-rose-200 uppercase tracking-wider">
+            DEFENDER DETECTED OUTSIDE
+          </div>
+        )}
+        {isTactical && tac && isAttacker && !tac.objectivesDiscovered && tac.roundPhase !== 'round_end' && (
+          <div className="px-2.5 py-0.5 bg-[#101828]/90 border border-amber-400/60 text-[10px] font-mono-num text-amber-200 uppercase tracking-wider">
+            LOCATE BOMB SITES
+          </div>
+        )}
+        {isTactical && tac?.repickLocked && tac.roundPhase === 'prep' && (
+          <div className="px-2 py-0.5 bg-slate-900/90 border border-amber-400/70 text-[9px] font-mono-num font-bold text-amber-300 uppercase">
+            OPERATORS LOCKED
           </div>
         )}
       </div>
@@ -986,7 +1029,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
             {tac.lastRoundOutcome.winnerTeam === hud.team ? 'ROUND WON' : 'ROUND LOST'}
           </div>
           <div className="text-xs text-slate-300 mt-0.5 capitalize">
-            {tac.lastRoundOutcome.reason.replace('_', ' ')} · Sides Swapping
+            {tac.lastRoundOutcome.reason.replace('_', ' ')}
+            {tac.lastRoundOutcome.isOvertimeNext
+              ? ' · OVERTIME NEXT'
+              : tac.lastRoundOutcome.isSideSwapNext
+                ? ' · SIDES SWAPPING'
+                : tac.lastRoundOutcome.isMatchPoint
+                  ? ' · MATCH POINT'
+                  : ''}
           </div>
         </div>
       ) : !hud.alive ? (
@@ -1044,6 +1094,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           {hud.rappelling && (
             <span data-testid="hud-rappel" className="px-1.5 py-0.5 sci-chamfer-sm bg-[#18261a] border border-emerald-400/80 text-emerald-200">
               RAPPEL
+            </span>
+          )}
+          {hud.carryingDefuser && (
+            <span data-testid="hud-defuser-badge" className="px-1.5 py-0.5 sci-chamfer-sm bg-amber-950 border border-amber-400 text-amber-200 font-bold">
+              DEFUSER · [U] DROP
             </span>
           )}
           {hud.vestArmor && (
