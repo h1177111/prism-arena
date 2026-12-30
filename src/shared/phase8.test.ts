@@ -98,3 +98,111 @@ test('Classic Skirmish 8v8 mode remains unchanged and unaffected by Tactical Bre
   assert.equal(snap1.mode, 'classic');
   assert.equal(snap1.players.length, 16);
 });
+
+test('rappel detach at topY enforces zero upward boost and bot Prep reinforcements cap at 6', () => {
+  const sim = new ArenaSimulation(
+    { broadcast: () => {}, sendToPlayer: () => {} },
+    'tactical',
+    'labyrinth'
+  );
+  let now = Date.now();
+  // Step through Prep phase so action is live and verify defender bot reinforcement cap
+  for (let i = 0; i < Math.ceil(TACTICAL_PREP_MS / 50) + 2; i++) {
+    now += 50;
+    sim.step(now);
+  }
+  const snapPrepEnd = sim.buildSnapshot(now);
+  assert.ok(
+    snapPrepEnd.tactical!.defenderReinforcementPool >= 4,
+    `bot Prep reinforcements should leave pool >= 4, got ${snapPrepEnd.tactical!.defenderReinforcementPool}`
+  );
+
+  // Add a human attacker and test rappel detach at anchor.topY on lab-rap-n
+  const playerId = sim.joinPlayer(null, 'RappelTester', 'cobalt', 'tactical', 'cinder', {
+    mapId: 'labyrinth',
+  });
+  const lab = MAP_DEFINITIONS.labyrinth;
+  const anchor = lab.rappels.find((r) => r.id === 'lab-rap-n')!;
+  assert.ok(anchor);
+
+  const p = sim.buildSnapshot(now).players.find((pl) => pl.id === playerId)!;
+  // Walk to anchor base (0, 0, -31.2)
+  let cx = p.x;
+  let cz = p.z;
+  for (let i = 0; i < 120; i++) {
+    now += 50;
+    const dx = anchor.x - cx;
+    const dz = anchor.z - cz;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.2) {
+      const step = Math.min(d, 0.45);
+      cx += (dx / d) * step;
+      cz += (dz / d) * step;
+    }
+    sim.handleClientMessage(playerId, {
+      type: 'state',
+      x: cx,
+      y: 0,
+      z: cz,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      weapon: 'pulse',
+      crouching: false,
+      prone: false,
+      rappelling: false,
+    }, now);
+    sim.step(now);
+  }
+
+  // Attach to lab-rap-n and climb to topY
+  let cy = 0;
+  for (let i = 0; i < 30; i++) {
+    now += 50;
+    cy = Math.min(anchor.topY, cy + 0.2);
+    sim.handleClientMessage(playerId, {
+      type: 'state',
+      x: anchor.x,
+      y: cy,
+      z: anchor.z,
+      yaw: 0,
+      pitch: 0,
+      vx: 0,
+      vz: 0,
+      weapon: 'pulse',
+      crouching: false,
+      prone: false,
+      rappelling: true,
+      rappelAnchorId: anchor.id,
+    }, now);
+    sim.step(now);
+  }
+  const beforeDetach = sim.buildSnapshot(now).players.find((pl) => pl.id === playerId)!;
+  assert.equal(beforeDetach.rappelling, true);
+  assert.ok(beforeDetach.y >= anchor.topY - 0.05);
+
+  // Detach with an attempted upward boost (+0.8m) — server must enforce zero upward boost even at topY!
+  now += 50;
+  sim.handleClientMessage(playerId, {
+    type: 'state',
+    x: beforeDetach.x,
+    y: beforeDetach.y + 0.8,
+    z: beforeDetach.z,
+    yaw: 0,
+    pitch: 0,
+    vx: 0,
+    vz: 0,
+    weapon: 'pulse',
+    crouching: false,
+    prone: false,
+    rappelling: false,
+  }, now);
+  sim.step(now);
+  const afterDetach = sim.buildSnapshot(now).players.find((pl) => pl.id === playerId)!;
+  assert.equal(afterDetach.rappelling, false);
+  assert.ok(
+    afterDetach.y <= beforeDetach.y + 0.001,
+    `Expected zero upward boost on rappel detach at topY, before=${beforeDetach.y}, after=${afterDetach.y}`
+  );
+});

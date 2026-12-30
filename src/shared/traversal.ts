@@ -322,8 +322,8 @@ export function detectTraversalCandidate(
 }
 
 /**
- * Evaluates smooth two-phase Siege traversal motion and first-person camera/viewmodel feel
- * for vaulting over cover/windows or mantling onto ledges.
+ * Evaluates smooth Siege traversal motion and first-person camera/viewmodel feel
+ * for vaulting over cover/windows (3-phase clear-top trajectory) or mantling onto ledges.
  */
 export function sampleTraversalPose(
   candidate: TraversalCandidate,
@@ -332,21 +332,24 @@ export function sampleTraversalPose(
   const t = clamp(progress01, 0, 1);
 
   if (candidate.action === 'mantle') {
-    const split = 0.58;
+    // Server-lag-safe vertical-first mantle trajectory:
+    // Phase 1 [0, 0.44]: Hold (x, z) strictly at (startX, startZ) while lifting y smoothly
+    //   to apexY by t=0.34, ensuring y >= apexY > box.maxY for >= 50ms BEFORE entering the ledge.
+    // Phase 2 (0.44, 1.0]: Glide horizontally from start through apex to end while settling
+    //   y from apexY down to endY (keeping y >= endY = topY throughout).
     let x: number;
     let y: number;
     let z: number;
-    if (t <= split) {
-      const u = smoothstep(t / split);
-      x = candidate.startX + (candidate.apexX - candidate.startX) * u * 0.65;
-      z = candidate.startZ + (candidate.apexZ - candidate.startZ) * u * 0.65;
-      y = candidate.startY + (candidate.apexY - candidate.startY) * u;
+    if (t <= 0.44) {
+      const uY = smoothstep(t / 0.34);
+      x = candidate.startX;
+      z = candidate.startZ;
+      y = candidate.startY + (candidate.apexY - candidate.startY) * uY;
     } else {
-      const u = smoothstep((t - split) / (1 - split));
-      const midX = candidate.startX + (candidate.apexX - candidate.startX) * 0.65;
-      const midZ = candidate.startZ + (candidate.apexZ - candidate.startZ) * 0.65;
-      x = midX + (candidate.endX - midX) * u;
-      z = midZ + (candidate.endZ - midZ) * u;
+      const u = smoothstep((t - 0.44) / 0.56);
+      const inv = 1 - u;
+      x = inv * inv * candidate.startX + 2 * inv * u * candidate.apexX + u * u * candidate.endX;
+      z = inv * inv * candidate.startZ + 2 * inv * u * candidate.apexZ + u * u * candidate.endZ;
       y = candidate.apexY + (candidate.endY - candidate.apexY) * u;
     }
 
@@ -363,20 +366,60 @@ export function sampleTraversalPose(
     };
   }
 
-  const split = 0.45;
+  if (candidate.action === 'window_vault') {
+    // Broken window pane is already open (no solid box to vertically clear first):
+    // glide (x, z) smoothly across the full [0, 1] duration so per-50ms horizontal step
+    // stays well below server maxStep, while y arcs smoothly startY -> apexY -> endY.
+    const u = smoothstep(t);
+    const inv = 1 - u;
+    const x = inv * inv * candidate.startX + 2 * inv * u * candidate.apexX + u * u * candidate.endX;
+    const z = inv * inv * candidate.startZ + 2 * inv * u * candidate.apexZ + u * u * candidate.endZ;
+    let y: number;
+    if (t <= 0.5) {
+      const uY = smoothstep(t / 0.5);
+      y = candidate.startY + (candidate.apexY - candidate.startY) * uY;
+    } else {
+      const uY = smoothstep((t - 0.5) / 0.5);
+      y = candidate.apexY + (candidate.endY - candidate.apexY) * uY;
+    }
+
+    const vaultArc = Math.sin(t * Math.PI);
+    const landBounce = t > 0.78 ? Math.sin(((t - 0.78) / 0.22) * Math.PI) : 0;
+    return {
+      x,
+      y,
+      z,
+      camPitchOffset: -0.055 * vaultArc,
+      camRollOffset: 0.095 * vaultArc,
+      camDipY: -0.04 * vaultArc - 0.06 * landBounce,
+      weaponTuck: Math.sin(t * Math.PI) * 0.85,
+    };
+  }
+
+  // Smooth 3-phase Siege vault trajectory (safe against 1-tick server Y lag):
+  // Phase 1 [0, 0.34]: Hold (x, z) strictly at (startX, startZ) while y rises to apexY by t=0.22,
+  //   giving a >= 50ms hold at y = apexY before any horizontal motion enters the cover footprint.
+  // Phase 2 (0.34, 0.72]: Hold y = apexY while gliding (x, z) from start through apex to end.
+  // Phase 3 (0.72, 1.0]: Hold (x, z) strictly at (endX, endZ) while descending from apexY to endY.
   let x: number;
   let y: number;
   let z: number;
-  if (t <= split) {
-    const u = smoothstep(t / split);
-    x = candidate.startX + (candidate.apexX - candidate.startX) * u;
-    z = candidate.startZ + (candidate.apexZ - candidate.startZ) * u;
-    y = candidate.startY + (candidate.apexY - candidate.startY) * Math.pow(u, 0.78);
+  if (t <= 0.34) {
+    const uY = smoothstep(t / 0.22);
+    x = candidate.startX;
+    z = candidate.startZ;
+    y = candidate.startY + (candidate.apexY - candidate.startY) * uY;
+  } else if (t <= 0.72) {
+    const u = smoothstep((t - 0.34) / 0.38);
+    const inv = 1 - u;
+    x = inv * inv * candidate.startX + 2 * inv * u * candidate.apexX + u * u * candidate.endX;
+    z = inv * inv * candidate.startZ + 2 * inv * u * candidate.apexZ + u * u * candidate.endZ;
+    y = candidate.apexY;
   } else {
-    const u = smoothstep((t - split) / (1 - split));
-    x = candidate.apexX + (candidate.endX - candidate.apexX) * u;
-    z = candidate.apexZ + (candidate.endZ - candidate.apexZ) * u;
-    y = candidate.apexY + (candidate.endY - candidate.apexY) * (u * u);
+    const u = smoothstep((t - 0.72) / 0.28);
+    x = candidate.endX;
+    z = candidate.endZ;
+    y = candidate.apexY + (candidate.endY - candidate.apexY) * u;
   }
 
   const vaultArc = Math.sin(t * Math.PI);

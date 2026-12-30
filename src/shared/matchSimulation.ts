@@ -207,6 +207,10 @@ interface BotBrain {
   lastCheckX: number;
   lastCheckZ: number;
   stuckTicks: number;
+  lastProgressAt: number;
+  lastProgressX: number;
+  lastProgressZ: number;
+  consecutiveStucks: number;
   escapeUntil: number;
   escapeDirX: number;
   escapeDirZ: number;
@@ -280,6 +284,8 @@ interface InternalPlayer extends PlayerState {
   placeableCameras: number;
   flashedUntil: number;
   lastChatAt: number;
+  downedById: string | null;
+  downedByName: string;
   bot?: BotBrain;
   spawnIndex: number;
   pendingOperatorId?: OperatorId;
@@ -400,6 +406,11 @@ export class ArenaSimulation {
   private plantPos: [number, number, number] | null = null;
   private detonateAt = 0;
   private activeChannel: ActiveChannel | null = null;
+  private botReinforceChannels = new Map<
+    string,
+    { targetId: string; startedAt: number; anchorX: number; anchorZ: number; reserved: boolean }
+  >();
+  private roundSiteSeed = Math.floor(Math.random() * 16);
   private defenderReinforcementPool = TACTICAL_REINFORCEMENT_POOL;
   private lastRoundOutcome: RoundOutcomeSnapshot | null = null;
   private roundHistory: RoundOutcomeSnapshot[] = [];
@@ -750,6 +761,31 @@ export class ArenaSimulation {
     this.activeChannel = null;
   }
 
+  private cancelBotReinforceChannel(playerId: string): void {
+    const ch = this.botReinforceChannels.get(playerId);
+    if (!ch) return;
+    if (ch.reserved) {
+      this.defenderReinforcementPool = Math.min(
+        TACTICAL_REINFORCEMENT_POOL,
+        this.defenderReinforcementPool + 1
+      );
+      this.syncDefenderReinforcements();
+    }
+    const actor = this.players.get(playerId);
+    if (actor?.bot) actor.bot.channelingObjective = false;
+    this.botReinforceChannels.delete(playerId);
+  }
+
+  private isWallClaimedForReinforce(wallId: string): boolean {
+    if (this.activeChannel?.action === 'reinforce' && this.activeChannel.targetId === wallId) {
+      return true;
+    }
+    for (const ch of this.botReinforceChannels.values()) {
+      if (ch.targetId === wallId) return true;
+    }
+    return false;
+  }
+
   private getDestructibleHolesMap(): Map<string, readonly import('./types.ts').WallHole[]> {
     const out = new Map<string, readonly import('./types.ts').WallHole[]>();
     for (const [id, st] of this.destructibles.entries()) {
@@ -776,6 +812,7 @@ export class ArenaSimulation {
     this.sonarPulses = [];
     this.tacticalPings = [];
     this.activeChannel = null;
+    this.botReinforceChannels.clear();
     this.defenderReinforcementPool = TACTICAL_REINFORCEMENT_POOL;
     this.interactHeld.clear();
     this.lagHistory.clear();
@@ -1150,6 +1187,8 @@ export class ArenaSimulation {
       reinforcements: this.mode === 'tactical' && team === this.defendingTeam ? this.defenderReinforcementPool : 0,
       downed: false,
       downedUntil: 0,
+      downedById: null,
+      downedByName: '',
       lastFireAt: 0,
       lastMeleeAt: 0,
       lastStateAt: now,
@@ -1578,7 +1617,16 @@ export class ArenaSimulation {
           span.minOffset - 0.6,
           Math.min(span.maxOffset + 0.6, curLat + Math.max(-maxHoriz, Math.min(maxHoriz, reqLat - curLat)))
         );
-        const crestFrac = Math.max(0, Math.min(1, (clampedY - (anchor.topY - 0.35)) / 0.55));
+        let crestFrac = 0;
+        if (clampedY >= anchor.topY - 0.35) {
+          const topDx = anchor.topX - anchor.x;
+          const topDz = anchor.topZ - anchor.z;
+          const topLenSq = topDx * topDx + topDz * topDz;
+          if (topLenSq > 1e-6) {
+            const reqProj = ((msg.x - anchor.x) * topDx + (msg.z - anchor.z) * topDz) / topLenSq;
+            crestFrac = Math.max(0, Math.min(1, reqProj));
+          }
+        }
         const baseX = anchor.x + (anchor.topX - anchor.x) * crestFrac;
         const baseZ = anchor.z + (anchor.topZ - anchor.z) * crestFrac;
         player.x = baseX + basis.rightX * nextLat;
@@ -1600,10 +1648,19 @@ export class ArenaSimulation {
         const targetX = player.x + dxReq * stepScale;
         const targetZ = player.z + dzReq * stepScale;
 
+        const maxUpStep = 11.5 * dt + 0.45;
+        const maxAirRise = 2.45;
+        const candY =
+          wasRappelling && prevAnchor
+            ? player.y
+            : Math.max(
+                player.y,
+                Math.min(msg.y, player.y + maxUpStep, player.jumpOriginY + maxAirRise)
+              );
         const stanceH = getHitboxHeightForStance(wantCrouch, wantProne);
         const resolved = resolveHorizontalCollision(
           targetX,
-          player.y,
+          candY,
           targetZ,
           undefined,
           map.boxes,
@@ -1643,16 +1700,14 @@ export class ArenaSimulation {
 
         // Enforce vertical fly-hack & rappel-cancel anti-exploit caps
         let nextY = msg.y;
-        const maxUpStep = 11.5 * dt + 0.45;
         if (nextY > player.y + maxUpStep) {
           nextY = player.y + maxUpStep;
         }
-        // Rappel-cancel anti-exploit: detaching mid-wall never grants an upward boost
-        if (wasRappelling && prevAnchor && player.y < prevAnchor.topY - 0.35) {
+        // Rappel-cancel anti-exploit: detaching from rappel NEVER grants an upward boost
+        if (wasRappelling && prevAnchor) {
           nextY = Math.min(nextY, player.y);
         }
         // Cap peak jump/mantle height above jump origin
-        const maxAirRise = 2.45;
         if (nextY > player.jumpOriginY + maxAirRise && nextY > floorY + 0.2) {
           nextY = Math.max(floorY, player.jumpOriginY + maxAirRise);
         }
@@ -2258,13 +2313,33 @@ export class ArenaSimulation {
   }
 
   private eliminateDownedTeam(team: TeamId, now: number): void {
+    const opponentTeam: TeamId = team === 'cobalt' ? 'crimson' : 'cobalt';
     for (const p of this.players.values()) {
       if (p.team === team && p.downed && !p.eliminated) {
+        const killerId = p.downedById && p.downedById !== p.id ? p.downedById : 'round_wipe';
+        const killerName = p.downedByName || 'Round Wipe';
         p.downed = false;
         p.downedUntil = 0;
+        p.downedById = null;
+        p.downedByName = '';
         p.hp = 0;
+        p.deaths += 1;
         p.eliminated = true;
         p.deadUntil = now + 999999999;
+        this.sink.broadcast({
+          type: 'elimination',
+          event: {
+            id: `elim-${this.nextEntitySeq++}`,
+            killerId,
+            killerName,
+            killerTeam: opponentTeam,
+            victimId: p.id,
+            victimName: p.name,
+            victimTeam: p.team,
+            weapon: 'pulse',
+            timestamp: now,
+          },
+        });
       }
     }
   }
@@ -2465,8 +2540,12 @@ export class ArenaSimulation {
         p.downedUntil += dtMs * 0.5;
       }
       if (now >= p.downedUntil) {
+        const killerId = p.downedById && p.downedById !== p.id ? p.downedById : 'bleedout';
+        const killerName = p.downedByName || 'Bled Out';
         p.downed = false;
         p.downedUntil = 0;
+        p.downedById = null;
+        p.downedByName = '';
         p.hp = 0;
         p.deaths += 1;
         p.eliminated = true;
@@ -2475,8 +2554,8 @@ export class ArenaSimulation {
           type: 'elimination',
           event: {
             id: `elim-${this.nextEntitySeq++}`,
-            killerId: p.id,
-            killerName: 'Bled Out',
+            killerId,
+            killerName,
             killerTeam: p.team === 'cobalt' ? 'crimson' : 'cobalt',
             victimId: p.id,
             victimName: p.name,
@@ -2526,7 +2605,7 @@ export class ArenaSimulation {
 
     const activeSites = this.getActiveObjectiveSites();
     const siteCount = Math.max(1, activeSites.length);
-    const chosenExecuteIdx = (this.roundNumber - 1) % siteCount;
+    const chosenExecuteIdx = (this.roundSiteSeed + this.roundNumber - 1) % siteCount;
     this.teamBlackboards.cobalt = {
       executeSiteIdx: chosenExecuteIdx,
       calloutX: 0,
@@ -2556,12 +2635,16 @@ export class ArenaSimulation {
         const botRank = player.team === 'cobalt' ? cBotIdx++ : rBotIdx++;
         const nextOp = this.pickUnbannedOperator(pool[botRank % pool.length], isAttacker);
         this.applyOperatorStats(player, nextOp);
-        player.secondaryGadget = isAttacker ? 'breach_charge' : 'impact_charge';
+        player.secondaryGadget = isAttacker
+          ? botRank % 2 === 1
+            ? 'hard_breach_charge'
+            : 'breach_charge'
+          : 'impact_charge';
         if (player.bot) {
           player.bot.archetype = player.archetype;
           player.bot.role = assignBotRole(isAttacker, botRank, player.archetype);
-          player.bot.nextGadgetAt = now + (isAttacker ? TACTICAL_PREP_MS + 1800 : 1200) + botRank * 450;
-          player.bot.nextBreachAt = now + TACTICAL_PREP_MS + 2200 + botRank * 650;
+          player.bot.nextGadgetAt = now + (isAttacker ? prepMs + 1800 : 1200) + botRank * 450;
+          player.bot.nextBreachAt = now + prepMs + 2200 + botRank * 650;
           player.bot.channelingObjective = false;
           player.bot.nextDecisionAt = 0;
           player.bot.repathAt = 0;
@@ -2569,6 +2652,10 @@ export class ArenaSimulation {
           player.bot.cachedClosestId = null;
           player.bot.cachedVisibleId = null;
           player.bot.stuckTicks = 0;
+          player.bot.lastProgressAt = now;
+          player.bot.lastProgressX = player.x;
+          player.bot.lastProgressZ = player.z;
+          player.bot.consecutiveStucks = 0;
           player.bot.escapeUntil = 0;
           player.bot.spottedTargetId = null;
           player.bot.lastSeenAt = 0;
@@ -2617,6 +2704,7 @@ export class ArenaSimulation {
     this.roundScores[winnerTeam] += 1;
     this.teamScores[winnerTeam] += 1;
     this.activeChannel = null;
+    this.botReinforceChannels.clear();
 
     const winnerSide: TacticalSide = winnerTeam === this.attackingTeam ? 'attackers' : 'defenders';
     if (winnerSide === 'defenders' && this.activeSitePairId) {
@@ -2716,7 +2804,12 @@ export class ArenaSimulation {
     }
   }
 
-  private findNearbySoftWallForReinforce(px: number, py: number, pz: number): string | null {
+  private findNearbySoftWallForReinforce(
+    px: number,
+    py: number,
+    pz: number,
+    excludeClaimed = false
+  ): string | null {
     const map = this.getMap();
     let bestId: string | null = null;
     let bestDist = 2.4;
@@ -2724,6 +2817,7 @@ export class ArenaSimulation {
       if (box.kind !== 'soft_wall' && box.kind !== 'hatch') continue;
       const st = this.destructibles.get(box.id);
       if (!st || st.broken || st.reinforced) continue;
+      if (excludeClaimed && this.isWallClaimedForReinforce(box.id)) continue;
       if (box.kind === 'hatch') {
         if (Math.abs(py - box.maxY) > 0.75) continue;
       } else if (py + 1.6 < box.minY || py > box.maxY + 0.5) {
@@ -2775,7 +2869,59 @@ export class ArenaSimulation {
     return best;
   }
 
+  private stepBotReinforceChannels(now: number): void {
+    if (this.botReinforceChannels.size === 0) return;
+    const map = this.getMap();
+    for (const [playerId, ch] of Array.from(this.botReinforceChannels.entries())) {
+      const actor = this.players.get(playerId);
+      const st = this.destructibles.get(ch.targetId);
+      const movedDist = actor ? Math.hypot(actor.x - ch.anchorX, actor.z - ch.anchorZ) : 99;
+      const valid =
+        this.roundPhase === 'prep' &&
+        Boolean(actor) &&
+        !actor!.eliminated &&
+        !actor!.downed &&
+        actor!.deadUntil <= now &&
+        actor!.team === this.defendingTeam &&
+        movedDist <= 0.72 &&
+        Boolean(st) &&
+        !st!.broken &&
+        !st!.reinforced;
+
+      if (!valid) {
+        this.cancelBotReinforceChannel(playerId);
+        continue;
+      }
+
+      if (now - ch.startedAt >= TACTICAL_REINFORCE_MS) {
+        st!.reinforced = true;
+        st!.holes = [];
+        st!.hp = st!.maxHp * 4;
+        this.syncDefenderReinforcements();
+        actor!.score += 40;
+        const box = map.boxes.find((b) => b.id === ch.targetId);
+        const isHatch = st!.kind === 'hatch';
+        this.sink.broadcast({
+          type: 'tactical_event',
+          kind: isHatch ? 'hatch_reinforce' : 'wall_reinforce',
+          team: actor!.team,
+          playerId: actor!.id,
+          x: box ? (box.minX + box.maxX) / 2 : actor!.x,
+          y: box ? (box.minY + box.maxY) / 2 : actor!.y + 1.2,
+          z: box ? (box.minZ + box.maxZ) / 2 : actor!.z,
+          label: isHatch ? 'Hatch Reinforced' : 'Wall Reinforced',
+        });
+        if (actor!.bot) {
+          actor!.bot.channelingObjective = false;
+          actor!.bot.nextDecisionAt = 0;
+        }
+        this.botReinforceChannels.delete(playerId);
+      }
+    }
+  }
+
   private stepObjectiveChanneling(now: number): void {
+    this.stepBotReinforceChannels(now);
     const map = this.getMap();
     const isAction = this.roundPhase === 'action';
 
@@ -2975,6 +3121,8 @@ export class ArenaSimulation {
             if (ally && ally.downed && !ally.eliminated) {
               ally.downed = false;
               ally.downedUntil = 0;
+              ally.downedById = null;
+              ally.downedByName = '';
               ally.stanching = false;
               ally.hp = Math.min(ally.maxHp, 25);
               ally.prone = false;
@@ -2997,6 +3145,8 @@ export class ArenaSimulation {
             if (actor && actor.downed && !actor.eliminated && actor.vestArmor) {
               actor.downed = false;
               actor.downedUntil = 0;
+              actor.downedById = null;
+              actor.downedByName = '';
               actor.stanching = false;
               actor.vestArmor = false;
               actor.hp = Math.min(actor.maxHp, 25);
@@ -3136,9 +3286,41 @@ export class ArenaSimulation {
         break;
       }
 
-      // Priority 3: Defender Steel Wall/Hatch Reinforcement from Shared Pool of 10 (Prep or Action)
-      if (player.team === this.defendingTeam && this.defenderReinforcementPool > 0) {
-        const wallId = this.findNearbySoftWallForReinforce(player.x, player.y, player.z);
+      // Priority 3/4: Defender Steel Wall/Hatch Reinforcement or Broken Door/Window Re-Barricade (pick closest!)
+      if (player.team === this.defendingTeam) {
+        const wallId =
+          this.defenderReinforcementPool > 0
+            ? this.findNearbySoftWallForReinforce(player.x, player.y, player.z)
+            : null;
+        const winId = this.findNearbyBrokenWindowForBarricade(player.x, player.y, player.z);
+        let chooseBarricade = Boolean(winId) && !wallId;
+        if (wallId && winId) {
+          const wallBox = map.boxes.find((b) => b.id === wallId);
+          const winBox = map.boxes.find((b) => b.id === winId);
+          if (wallBox && winBox) {
+            const wallD = Math.hypot(
+              player.x - Math.max(wallBox.minX, Math.min(player.x, wallBox.maxX)),
+              player.z - Math.max(wallBox.minZ, Math.min(player.z, wallBox.maxZ))
+            );
+            const winD = Math.hypot(
+              player.x - Math.max(winBox.minX, Math.min(player.x, winBox.maxX)),
+              player.z - Math.max(winBox.minZ, Math.min(player.z, winBox.maxZ))
+            );
+            chooseBarricade = winD <= wallD;
+          }
+        }
+        if (chooseBarricade && winId) {
+          this.activeChannel = {
+            action: 'barricade',
+            playerId: player.id,
+            siteId: 'BARRICADE',
+            targetId: winId,
+            startedAt: now,
+            anchorX: player.x,
+            anchorZ: player.z,
+          };
+          break;
+        }
         if (wallId) {
           const st = this.destructibles.get(wallId);
           this.defenderReinforcementPool -= 1;
@@ -3152,23 +3334,6 @@ export class ArenaSimulation {
             anchorX: player.x,
             anchorZ: player.z,
             reservedReinforcement: true,
-          };
-          break;
-        }
-      }
-
-      // Priority 4: Defender Window Re-Barricade (Prep or Action)
-      if (player.team === this.defendingTeam) {
-        const winId = this.findNearbyBrokenWindowForBarricade(player.x, player.y, player.z);
-        if (winId) {
-          this.activeChannel = {
-            action: 'barricade',
-            playerId: player.id,
-            siteId: 'BARRICADE',
-            targetId: winId,
-            startedAt: now,
-            anchorX: player.x,
-            anchorZ: player.z,
           };
           break;
         }
@@ -5085,6 +5250,8 @@ export class ArenaSimulation {
             reinforcements: this.mode === 'tactical' && team === this.defendingTeam ? this.defenderReinforcementPool : 0,
             downed: false,
             downedUntil: 0,
+            downedById: null,
+            downedByName: '',
             lastFireAt: 0,
             lastMeleeAt: 0,
             lastStateAt: Date.now(),
@@ -5130,6 +5297,10 @@ export class ArenaSimulation {
               lastCheckX: 0,
               lastCheckZ: 0,
               stuckTicks: 0,
+              lastProgressAt: Date.now(),
+              lastProgressX: 0,
+              lastProgressZ: 0,
+              consecutiveStucks: 0,
               escapeUntil: 0,
               escapeDirX: 0,
               escapeDirZ: 0,
@@ -5247,7 +5418,15 @@ export class ArenaSimulation {
     player.reinforcements = this.mode === 'tactical' && player.team === this.defendingTeam ? this.defenderReinforcementPool : 0;
     player.downed = false;
     player.downedUntil = 0;
+    player.downedById = null;
+    player.downedByName = '';
     player.lastMeleeAt = 0;
+    if (player.bot) {
+      player.bot.lastProgressAt = now;
+      player.bot.lastProgressX = player.x;
+      player.bot.lastProgressZ = player.z;
+      player.bot.consecutiveStucks = 0;
+    }
     player.lastStateAt = now;
     player.airborneSince = 0;
     player.jumpOriginY = sp.y;
@@ -6032,9 +6211,20 @@ export class ArenaSimulation {
     });
   }
 
+  private getReinforcedIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const [id, st] of this.destructibles.entries()) {
+      if (st.reinforced && !st.broken) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
   private stepDronesAndIntel(dt: number, now: number): void {
     const map = this.getMap();
     const activeSites = this.getActiveObjectiveSites();
+    const reinforcedIds = this.getReinforcedIds();
 
     // Phase 8 Tactical Bot Prep-Phase Droning: when attackers are bot-led, deploy up to 2 drones 1.5s into Prep
     const hasHumanAttacker = Array.from(this.players.values()).some(
@@ -6087,7 +6277,8 @@ export class ArenaSimulation {
             targetSite.x,
             targetSite.y,
             targetSite.z,
-            this.brokenIds
+            this.brokenIds,
+            reinforcedIds
           );
           const dx = hop.x - d.x;
           const dz = hop.z - d.z;
@@ -6372,6 +6563,9 @@ export class ArenaSimulation {
     if (this.activeChannel && this.activeChannel.playerId === target.id) {
       this.cancelActiveChannel();
     }
+    if (this.botReinforceChannels.has(target.id)) {
+      this.cancelBotReinforceChannel(target.id);
+    }
 
     // R6 Siege DBNO: non-headshot lethal hits in Tactical Breach put the victim into Down-But-Not-Out
     // when at least one other teammate is still standing!
@@ -6386,6 +6580,8 @@ export class ArenaSimulation {
     if (shouldEnterDbno) {
       target.downed = true;
       target.downedUntil = now + TACTICAL_DBNO_BLEED_MS;
+      target.downedById = attacker && attacker.id !== target.id ? attacker.id : null;
+      target.downedByName = attacker && attacker.id !== target.id ? attacker.name : 'Bled Out';
       target.hp = 20;
       target.shield = 0;
       target.prone = true;
@@ -6446,6 +6642,8 @@ export class ArenaSimulation {
     if (dmgResult.lethal) {
       target.downed = false;
       target.downedUntil = 0;
+      target.downedById = null;
+      target.downedByName = '';
       target.deaths += 1;
       target.windupUntil = 0;
       target.rappelling = false;
@@ -6478,7 +6676,7 @@ export class ArenaSimulation {
 
       const elimEvent: EliminationEvent = {
         id: `elim-${this.nextEntitySeq++}`,
-        killerId: attacker?.id ?? target.id,
+        killerId: attacker?.id ?? 'hazard',
         killerName: attacker?.name ?? 'Hazard',
         killerTeam: attacker?.team ?? (target.team === 'cobalt' ? 'crimson' : 'cobalt'),
         victimId: target.id,
@@ -6910,25 +7108,50 @@ export class ArenaSimulation {
     const isPrep = this.mode === 'tactical' && this.roundPhase === 'prep';
     const isAction = this.mode === 'classic' || this.roundPhase === 'action';
 
-    // Defender Prep Phase: autonomously reinforce nearby un-reinforced soft walls & hatches from shared pool of 10!
+    // Defender Prep Phase: up to 3 defender bots concurrently reinforce distinct soft walls & hatches!
     // Leave at least 2 charges in the pool if a human defender is on the team.
     const hasHumanDefender = Array.from(this.players.values()).some(
       (p) => !p.isBot && p.team === this.defendingTeam
     );
-    const botMinPoolReserve = hasHumanDefender ? 2 : 0;
-    if (isPrep && !isAttacker && this.defenderReinforcementPool > botMinPoolReserve) {
-      if (this.activeChannel?.playerId === botPlayer.id && this.activeChannel.action === 'reinforce') {
+    const botMinPoolReserve = Math.max(hasHumanDefender ? 2 : 0, 4);
+    const prepElapsedMs = isPrep ? Math.max(0, this.getEffectivePrepMs() - (this.phaseEndsAt - now)) : 0;
+    const botCanReinforceNow = !hasHumanDefender || prepElapsedMs >= 20000;
+    if (isPrep && !isAttacker) {
+      if (
+        this.botReinforceChannels.has(botPlayer.id) ||
+        (this.activeChannel?.playerId === botPlayer.id && this.activeChannel.action === 'reinforce')
+      ) {
         brain.channelingObjective = true;
         botPlayer.vx = 0;
         botPlayer.vz = 0;
         return;
       }
-      const nearWallId = this.findNearbySoftWallForReinforce(botPlayer.x, botPlayer.y, botPlayer.z);
-      if (nearWallId && !this.activeChannel) {
-        brain.channelingObjective = true;
-        botPlayer.vx = 0;
-        botPlayer.vz = 0;
-        return;
+      if (
+        botCanReinforceNow &&
+        this.defenderReinforcementPool > botMinPoolReserve &&
+        this.botReinforceChannels.size < 3
+      ) {
+        const nearWallId = this.findNearbySoftWallForReinforce(
+          botPlayer.x,
+          botPlayer.y,
+          botPlayer.z,
+          true
+        );
+        if (nearWallId) {
+          this.defenderReinforcementPool = Math.max(0, this.defenderReinforcementPool - 1);
+          this.syncDefenderReinforcements();
+          this.botReinforceChannels.set(botPlayer.id, {
+            targetId: nearWallId,
+            startedAt: now,
+            anchorX: botPlayer.x,
+            anchorZ: botPlayer.z,
+            reserved: true,
+          });
+          brain.channelingObjective = true;
+          botPlayer.vx = 0;
+          botPlayer.vz = 0;
+          return;
+        }
       }
     }
 
@@ -6962,9 +7185,10 @@ export class ArenaSimulation {
             other.z
           )
         ) {
-          // Prioritize the enemy who just damaged us, or closest low-HP threat
+          // Prioritize standing enemies over downed enemies, plus the enemy who just damaged us
           const threatBonus = brain.threatId === other.id ? -6 : 0;
-          const score = d + threatBonus;
+          const downedPenalty = other.downed ? 22 : 0;
+          const score = d + threatBonus + downedPenalty;
           if (score < visibleScore) {
             visibleScore = score;
             visibleEnemy = other;
@@ -7017,8 +7241,19 @@ export class ArenaSimulation {
             : this.rules.botDifficulty === 'veteran'
               ? 0.68
               : 1.0;
+        const distGoalNow = Math.hypot(brain.goalX - botPlayer.x, brain.goalZ - botPlayer.z);
+        const wasHoldingAnchor =
+          this.mode === 'tactical' &&
+          !isAttacker &&
+          ((brain.role === 'anchor' &&
+            !this.plantedSiteId &&
+            distGoalNow < 2.2 &&
+            Math.abs(brain.goalY - botPlayer.y) < 1.2 &&
+            now >= brain.retreatUntil) ||
+            botPlayer.crouching);
+        const preAimMult = wasHoldingAnchor ? 0.78 : 1.0;
         brain.aimReadyAt =
-          now + Math.round(((alreadyAlert ? 240 : 380) + Math.random() * 160) * reactionMult);
+          now + Math.round(((alreadyAlert ? 240 : 380) + Math.random() * 160) * reactionMult * preAimMult);
         this.shareTeamCallout(botPlayer.team, visibleEnemy.x, visibleEnemy.y, visibleEnemy.z, visibleEnemy.id, now, 22);
       }
     } else {
@@ -7047,12 +7282,62 @@ export class ArenaSimulation {
     // Context-aware operator gadget deployment
     this.tryUseBotGadget(botPlayer, brain, visibleEnemy, closestDist, isAttacker, now);
 
+    const remainingActionMs =
+      this.mode === 'tactical' && this.roundPhase === 'action' ? Math.max(0, this.phaseEndsAt - now) : 180000;
+    const actionElapsedMs =
+      this.mode === 'tactical' && this.roundPhase === 'action'
+        ? Math.max(0, this.getEffectiveActionMs() - remainingActionMs)
+        : 0;
+    const isUrgentAttackPush =
+      this.mode === 'tactical' &&
+      this.roundPhase === 'action' &&
+      isAttacker &&
+      !this.plantedSiteId &&
+      remainingActionMs < 115000;
+
+    // Identify closest alive non-downed defender to plantPos as dedicated post-plant retaker
+    let designatedDefuserId: string | null = null;
+    if (this.mode === 'tactical' && this.plantedSiteId && this.plantPos && !isAttacker) {
+      let bestDefDist = Infinity;
+      for (const ally of this.players.values()) {
+        if (ally.team !== botPlayer.team || ally.eliminated || ally.downed || ally.deadUntil > now) continue;
+        const d =
+          Math.hypot(ally.x - this.plantPos[0], ally.z - this.plantPos[2]) +
+          Math.abs(ally.y - this.plantPos[1]) * 2.5;
+        if (d < bestDefDist) {
+          bestDefDist = d;
+          designatedDefuserId = ally.id;
+        }
+      }
+    }
+    const isDesignatedDefuser = designatedDefuserId === botPlayer.id;
+    const isAttackerAntiDefuseCollapse =
+      this.mode === 'tactical' &&
+      isAttacker &&
+      Boolean(this.plantedSiteId && this.plantPos) &&
+      this.activeChannel?.action === 'defuse';
+    if (
+      (isDesignatedDefuser || isAttackerAntiDefuseCollapse) &&
+      this.plantPos &&
+      Math.hypot(brain.goalX - this.plantPos[0], brain.goalZ - this.plantPos[2]) > 0.5
+    ) {
+      brain.nextDecisionAt = Math.min(brain.nextDecisionAt, now);
+    }
+
     // Tactical Objective Channeling (Revive / Plant / Defuse) — abort cleanly if spotted closely!
     if (this.mode === 'tactical' && this.roundPhase === 'action') {
       const closeVisibleThreat =
-        visibleEnemy !== null && Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 9.0;
-      const defuserThreat =
-        visibleEnemy !== null && Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 5.5;
+        visibleEnemy !== null &&
+        !visibleEnemy.downed &&
+        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 9.0;
+      const plantVisibleThreat =
+        visibleEnemy !== null &&
+        !visibleEnemy.downed &&
+        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 5.8;
+      const defuserAbortThreat =
+        visibleEnemy !== null &&
+        !visibleEnemy.downed &&
+        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 4.2;
 
       if (!closeVisibleThreat && !this.activeChannel) {
         const downedAlly = this.findNearbyDownedAlly(botPlayer, now);
@@ -7066,7 +7351,11 @@ export class ArenaSimulation {
 
       if (brain.channelingObjective && this.activeChannel?.playerId === botPlayer.id) {
         const abortThreat =
-          this.activeChannel.action === 'defuse' ? defuserThreat : closeVisibleThreat;
+          this.activeChannel.action === 'defuse'
+            ? defuserAbortThreat
+            : this.activeChannel.action === 'plant'
+              ? plantVisibleThreat
+              : closeVisibleThreat;
         if (abortThreat) {
           brain.channelingObjective = false;
         } else {
@@ -7084,16 +7373,17 @@ export class ArenaSimulation {
         this.defuserCarrierId === botPlayer.id &&
         !this.activeChannel &&
         botPlayer.jammedUntil <= now &&
-        !closeVisibleThreat
+        !plantVisibleThreat
       ) {
         const site = findObjectiveSiteAt(botPlayer.x, botPlayer.y, botPlayer.z, this.getActiveObjectiveSites());
         if (site) {
+          const dangerRadius = 5.8;
           let immediateDanger = false;
           for (const o of this.players.values()) {
-            if (o.team === botPlayer.team || o.eliminated || o.deadUntil > now) continue;
+            if (o.team === botPlayer.team || o.eliminated || o.downed || o.deadUntil > now) continue;
             const d = Math.hypot(o.x - botPlayer.x, o.z - botPlayer.z);
             if (
-              d < 7.5 &&
+              d < dangerRadius &&
               Math.abs(o.y - botPlayer.y) < 1.8 &&
               this.hasLineOfSightWithSmoke(botPlayer.x, botPlayer.y + 1.2, botPlayer.z, o.x, o.y + 1.2, o.z)
             ) {
@@ -7110,15 +7400,30 @@ export class ArenaSimulation {
             return;
           }
         }
-      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel && !defuserThreat) {
+      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel && isDesignatedDefuser) {
         const distToPlant = Math.hypot(botPlayer.x - this.plantPos[0], botPlayer.z - this.plantPos[2]);
         if (distToPlant <= 3.6 && Math.abs(botPlayer.y - this.plantPos[1]) <= 1.8) {
-          brain.channelingObjective = true;
-          botPlayer.crouching = true;
-          botPlayer.prone = false;
-          botPlayer.vx = 0;
-          botPlayer.vz = 0;
-          return;
+          let closeAttackerLos = false;
+          for (const o of this.players.values()) {
+            if (o.team === botPlayer.team || o.eliminated || o.downed || o.deadUntil > now) continue;
+            const d = Math.hypot(o.x - botPlayer.x, o.z - botPlayer.z);
+            if (
+              d < 3.8 &&
+              Math.abs(o.y - botPlayer.y) < 1.8 &&
+              this.hasLineOfSightWithSmoke(botPlayer.x, botPlayer.y + 1.2, botPlayer.z, o.x, o.y + 1.2, o.z)
+            ) {
+              closeAttackerLos = true;
+              break;
+            }
+          }
+          if (!closeAttackerLos) {
+            brain.channelingObjective = true;
+            botPlayer.crouching = true;
+            botPlayer.prone = false;
+            botPlayer.vx = 0;
+            botPlayer.vz = 0;
+            return;
+          }
         }
       }
       brain.channelingObjective = false;
@@ -7171,6 +7476,26 @@ export class ArenaSimulation {
           }
         }
 
+        // Route to revive nearby downed teammate up to 8m away when no close visible threat (< 9m)
+        let downedAllyToRevive: InternalPlayer | null = null;
+        const closeVisibleThreatNow =
+          visibleEnemy !== null &&
+          !visibleEnemy.downed &&
+          Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 9.0;
+        if (isAction && !closeVisibleThreatNow) {
+          let bestDownedDist = 8.0;
+          for (const ally of this.players.values()) {
+            if (ally.id === botPlayer.id || ally.team !== botPlayer.team) continue;
+            if (!ally.downed || ally.eliminated || ally.deadUntil > now) continue;
+            if (Math.abs(ally.y - botPlayer.y) > 1.6) continue;
+            const d = Math.hypot(ally.x - botPlayer.x, ally.z - botPlayer.z);
+            if (d < bestDownedDist) {
+              bestDownedDist = d;
+              downedAllyToRevive = ally;
+            }
+          }
+        }
+
         // Cover a teammate who is currently planting or defusing!
         const allyChannel =
           this.activeChannel &&
@@ -7179,7 +7504,11 @@ export class ArenaSimulation {
             ? this.activeChannel
             : null;
 
-        if (friendlyVestCrate && (isPrep || !visibleEnemy)) {
+        if (downedAllyToRevive) {
+          brain.goalX = downedAllyToRevive.x;
+          brain.goalY = downedAllyToRevive.y;
+          brain.goalZ = downedAllyToRevive.z;
+        } else if (friendlyVestCrate && (isPrep || !visibleEnemy)) {
           brain.goalX = friendlyVestCrate.x;
           brain.goalY = friendlyVestCrate.y;
           brain.goalZ = friendlyVestCrate.z;
@@ -7210,21 +7539,27 @@ export class ArenaSimulation {
               brain.goalZ = lanes[botPlayer.spawnIndex % lanes.length];
             }
           } else {
-            // Defenders during Prep: actively walk to nearby unreinforced site soft walls/hatches to reinforce them!
+            // Defenders during Prep: fan out across unclaimed soft walls/hatches within 24m on their floor!
             let targetReinf: { x: number; y: number; z: number } | null = null;
-            if (this.defenderReinforcementPool > (Array.from(this.players.values()).some((p) => !p.isBot && p.team === this.defendingTeam) ? 2 : 0)) {
-              let bestD = 16;
+            if (botCanReinforceNow && this.defenderReinforcementPool > botMinPoolReserve) {
+              let bestScore = Infinity;
               for (const box of map.boxes) {
                 if (box.kind !== 'soft_wall' && box.kind !== 'hatch') continue;
                 const st = this.destructibles.get(box.id);
                 if (!st || st.broken || st.reinforced) continue;
+                if (this.isWallClaimedForReinforce(box.id)) continue;
                 const bx = (box.minX + box.maxX) / 2;
                 const bz = (box.minZ + box.maxZ) / 2;
                 const by = box.kind === 'hatch' ? box.maxY : box.minY;
-                if (Math.abs(by - primarySite.y) > 1.2) continue;
+                if (Math.abs(by - botPlayer.y) > 1.2) continue;
+                const dBot = Math.hypot(bx - botPlayer.x, bz - botPlayer.z);
+                if (dBot > 24) continue;
                 const dSite = Math.hypot(bx - primarySite.x, bz - primarySite.z);
-                if (dSite < bestD) {
-                  bestD = dSite;
+                // Slight spread per bot index so defenders fan out to distinct walls
+                const spreadBias = ((botPlayer.spawnIndex * 7 + box.id.length) % 5) * 0.9;
+                const score = dBot * 0.65 + dSite * 0.35 + spreadBias;
+                if (score < bestScore) {
+                  bestScore = score;
                   targetReinf = { x: bx, y: by, z: bz };
                 }
               }
@@ -7234,6 +7569,7 @@ export class ArenaSimulation {
               brain.goalX = res.x;
               brain.goalY = targetReinf.y;
               brain.goalZ = res.z;
+              brain.nextDecisionAt = now + 550;
             } else {
               // Defenders move to distinct cover anchors inside their assigned site and compute doorway hold angle
               const rawX = primarySite.x + Math.cos(angleSlot) * anchorDist;
@@ -7246,18 +7582,26 @@ export class ArenaSimulation {
             }
           }
         } else if (this.plantedSiteId && this.plantPos) {
-          // Bomb is live! Defenders rush plant to defuse/cover; Attackers lock down crossfire angles around plant
+          // Bomb is live! Designated defender sprints directly to plant; teammates escort & engage attackers
           if (!isAttacker) {
-            const someoneDefusing = this.activeChannel?.action === 'defuse';
-            if (someoneDefusing && this.activeChannel?.playerId !== botPlayer.id) {
-              brain.goalX = this.plantPos[0] + Math.cos(angleSlot) * 3.4;
-              brain.goalY = this.plantPos[1];
-              brain.goalZ = this.plantPos[2] + Math.sin(angleSlot) * 3.4;
-            } else {
+            const someoneElseDefusing =
+              this.activeChannel?.action === 'defuse' && this.activeChannel.playerId !== botPlayer.id;
+            if (isDesignatedDefuser && !someoneElseDefusing) {
               brain.goalX = this.plantPos[0];
               brain.goalY = this.plantPos[1];
               brain.goalZ = this.plantPos[2];
+            } else {
+              const escortX = this.plantPos[0] + Math.cos(angleSlot) * 3.8;
+              const escortZ = this.plantPos[2] + Math.sin(angleSlot) * 3.8;
+              const res = resolveHorizontalCollision(escortX, this.plantPos[1], escortZ, undefined, map.boxes, this.brokenIds);
+              brain.goalX = res.x;
+              brain.goalY = this.plantPos[1];
+              brain.goalZ = res.z;
             }
+          } else if (this.activeChannel?.action === 'defuse') {
+            brain.goalX = this.plantPos[0];
+            brain.goalY = this.plantPos[1];
+            brain.goalZ = this.plantPos[2];
           } else {
             const guardX = this.plantPos[0] + Math.cos(angleSlot) * 4.4;
             const guardZ = this.plantPos[2] + Math.sin(angleSlot) * 4.4;
@@ -7289,13 +7633,14 @@ export class ArenaSimulation {
             }
           }
           const hasRecentAlert =
+            !isUrgentAttackPush &&
             now < brain.alertUntil &&
             Math.hypot(brain.lastKnownEnemyX - botPlayer.x, brain.lastKnownEnemyZ - botPlayer.z) < 15;
           if (hasRecentAlert && (brain.role === 'entry' || brain.role === 'flanker') && this.defuserCarrierId !== botPlayer.id) {
             brain.goalX = brain.lastKnownEnemyX;
             brain.goalY = brain.lastKnownEnemyY;
             brain.goalZ = brain.lastKnownEnemyZ;
-          } else if (buddyLeader && this.defuserCarrierId !== botPlayer.id) {
+          } else if (!isUrgentAttackPush && buddyLeader && this.defuserCarrierId !== botPlayer.id) {
             const trailX = buddyLeader.x + Math.cos(angleSlot) * 2.4;
             const trailZ = buddyLeader.z + Math.sin(angleSlot) * 2.4;
             const res = resolveHorizontalCollision(trailX, buddyLeader.y, trailZ, undefined, map.boxes, this.brokenIds);
@@ -7303,13 +7648,53 @@ export class ArenaSimulation {
             brain.goalY = buddyLeader.y;
             brain.goalZ = res.z;
           } else {
-            const spread = this.defuserCarrierId === botPlayer.id ? 0.6 : brain.role === 'support' ? 1.8 : 2.8;
-            const gx = primarySite.x + Math.cos(angleSlot) * spread;
-            const gz = primarySite.z + Math.sin(angleSlot) * spread;
-            const res = resolveHorizontalCollision(gx, primarySite.y, gz, undefined, map.boxes, this.brokenIds);
-            brain.goalX = res.x;
-            brain.goalY = primarySite.y;
-            brain.goalZ = res.z;
+            const executeSite = isUrgentAttackPush
+              ? activeSites[bb.executeSiteIdx % siteCount] ?? primarySite
+              : primarySite;
+            // Defuser carrier entry-order discipline: during first 8s of Action while outside & > 9m from site,
+            // trail ~2.5m behind the closest advancing non-carrier teammate instead of walking first into crossfire
+            let carrierTrailLeader: InternalPlayer | null = null;
+            if (
+              this.defuserCarrierId === botPlayer.id &&
+              actionElapsedMs < 8000 &&
+              this.isOutsideBuilding(map, botPlayer.x, botPlayer.z)
+            ) {
+              const carrierSiteDist =
+                Math.hypot(executeSite.x - botPlayer.x, executeSite.z - botPlayer.z) +
+                Math.abs(executeSite.y - botPlayer.y) * 2.0;
+              if (carrierSiteDist > 9.0) {
+                let bestAllySiteDist = carrierSiteDist - 0.5;
+                for (const ally of this.players.values()) {
+                  if (ally.id === botPlayer.id || ally.team !== botPlayer.team || ally.eliminated || ally.downed || ally.deadUntil > now) continue;
+                  const allySiteDist =
+                    Math.hypot(executeSite.x - ally.x, executeSite.z - ally.z) +
+                    Math.abs(executeSite.y - ally.y) * 2.0;
+                  if (allySiteDist < bestAllySiteDist) {
+                    bestAllySiteDist = allySiteDist;
+                    carrierTrailLeader = ally;
+                  }
+                }
+              }
+            }
+            if (carrierTrailLeader) {
+              const awayX = carrierTrailLeader.x - executeSite.x;
+              const awayZ = carrierTrailLeader.z - executeSite.z;
+              const awayLen = Math.hypot(awayX, awayZ) || 1;
+              const trailX = carrierTrailLeader.x + (awayX / awayLen) * 2.5;
+              const trailZ = carrierTrailLeader.z + (awayZ / awayLen) * 2.5;
+              const res = resolveHorizontalCollision(trailX, carrierTrailLeader.y, trailZ, undefined, map.boxes, this.brokenIds);
+              brain.goalX = res.x;
+              brain.goalY = carrierTrailLeader.y;
+              brain.goalZ = res.z;
+            } else {
+              const spread = this.defuserCarrierId === botPlayer.id ? 0.5 : isUrgentAttackPush ? 1.4 : brain.role === 'support' ? 1.8 : 2.8;
+              const gx = executeSite.x + Math.cos(angleSlot) * spread;
+              const gz = executeSite.z + Math.sin(angleSlot) * spread;
+              const res = resolveHorizontalCollision(gx, executeSite.y, gz, undefined, map.boxes, this.brokenIds);
+              brain.goalX = res.x;
+              brain.goalY = executeSite.y;
+              brain.goalZ = res.z;
+            }
           }
           }
         } else {
@@ -7427,17 +7812,46 @@ export class ArenaSimulation {
     let desiredYaw = botPlayer.yaw;
     let turnRate = 5.8;
 
-    // Deliberate, methodical Siege bot clearing speeds (post-plant retaking defenders push with urgency)
+    // Deliberate, methodical Siege bot clearing speeds (post-plant retake, Prep reinforcement & late-round push urgency)
     const isRetakingDefender = this.mode === 'tactical' && !isAttacker && Boolean(this.plantedSiteId);
+    const isDesignatedRetaker = isRetakingDefender && isDesignatedDefuser;
+    const isPrepReinforcing =
+      isPrep && !isAttacker && this.defenderReinforcementPool > botMinPoolReserve;
+    const urgencyMult = isDesignatedRetaker
+      ? 1.28
+      : isRetakingDefender || isAttackerAntiDefuseCollapse
+        ? 1.22
+        : isPrepReinforcing
+          ? 1.22
+          : isUrgentAttackPush
+            ? 1.15
+            : 1.0;
     const baseBotSpeed =
       (brain.archetype === 'striker' ? 3.6 : brain.archetype === 'marksman' ? 3.05 : 2.85) *
-      (isRetakingDefender ? 1.18 : 1.0);
+      urgencyMult;
     const stanceMult = botPlayer.prone ? PRONE_SPEED_MULTIPLIER : botPlayer.crouching ? 0.62 : 1;
     const speed =
       baseBotSpeed *
       OPERATORS[botPlayer.operatorId].speedMultiplier *
       stanceMult *
       (botPlayer.slowedUntil > now ? 0.55 : 1);
+
+    const isDefuserCarrier =
+      this.mode === 'tactical' &&
+      !this.plantedSiteId &&
+      isAttacker &&
+      this.defuserCarrierId === botPlayer.id;
+    const visibleEnemyDist = visibleEnemy
+      ? Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z)
+      : Infinity;
+    const carrierPushToSite =
+      isDefuserCarrier &&
+      (distGoal < 11.0 || actionElapsedMs >= 8000 || !this.isOutsideBuilding(map, botPlayer.x, botPlayer.z)) &&
+      (visibleEnemyDist > 5.8 || Boolean(visibleEnemy?.downed));
+    const retakerSprintToPlant =
+      isDesignatedDefuser &&
+      Boolean(this.plantPos) &&
+      (visibleEnemyDist > 4.5 || Boolean(visibleEnemy?.downed));
 
     if (now < brain.escapeUntil) {
       moveX = brain.escapeDirX;
@@ -7452,7 +7866,7 @@ export class ArenaSimulation {
       const threatZ = visibleEnemy ? visibleEnemy.z : brain.lastKnownEnemyZ;
       desiredYaw = Math.atan2(-(threatX - botPlayer.x), -(threatZ - botPlayer.z));
       turnRate = 9.0;
-    } else if (visibleEnemy && isAction) {
+    } else if (visibleEnemy && isAction && !carrierPushToSite && !retakerSprintToPlant) {
       const toEnemyX = visibleEnemy.x - botPlayer.x;
       const toEnemyZ = visibleEnemy.z - botPlayer.z;
       const dist = Math.hypot(toEnemyX, toEnemyZ) || 1;
@@ -7467,7 +7881,26 @@ export class ArenaSimulation {
       const rightX = -fwdZ;
       const rightZ = fwdX;
 
-      if (dist > idealMax && !isAnchorHolding) {
+      if (isRetakingDefender && this.plantPos) {
+        // Post-plant retaking defenders never backpedal away from plantPos; advance toward plant while fighting
+        const toPlantX = this.plantPos[0] - botPlayer.x;
+        const toPlantZ = this.plantPos[2] - botPlayer.z;
+        const plantDist = Math.hypot(toPlantX, toPlantZ) || 1;
+        if (dist < 4.5 && !visibleEnemy.downed) {
+          moveX -= fwdX * 0.45;
+          moveZ -= fwdZ * 0.45;
+        } else {
+          moveX += (toPlantX / plantDist) * 0.92;
+          moveZ += (toPlantZ / plantDist) * 0.92;
+        }
+      } else if (isUrgentAttackPush && this.defuserCarrierId === botPlayer.id && dist > 9.5) {
+        // Late-round defuser carrier pushes onto site rather than stalling in long-range duels
+        const toGoalX = brain.goalX - botPlayer.x;
+        const toGoalZ = brain.goalZ - botPlayer.z;
+        const gDist = Math.hypot(toGoalX, toGoalZ) || 1;
+        moveX += (toGoalX / gDist) * 0.9;
+        moveZ += (toGoalZ / gDist) * 0.9;
+      } else if (dist > idealMax && !isAnchorHolding) {
         moveX += fwdX * 0.85;
         moveZ += fwdZ * 0.85;
       } else if (dist < idealMin) {
@@ -7508,6 +7941,9 @@ export class ArenaSimulation {
       }
       turnRate = 6.2;
     } else {
+      const canHardBreach =
+        (botPlayer.operatorId === 'cinder' && botPlayer.gadgetCharges > 0) ||
+        (botPlayer.secondaryGadget === 'hard_breach_charge' && botPlayer.breachCharges > 0);
       const distWp = Math.hypot(botPlayer.x - brain.waypointX, botPlayer.z - brain.waypointZ);
       if (now >= brain.repathAt || distWp < 1.2) {
         brain.repathAt = now + 260;
@@ -7519,7 +7955,8 @@ export class ArenaSimulation {
           brain.goalX,
           brain.goalY,
           brain.goalZ,
-          this.brokenIds
+          this.brokenIds,
+          this.mode === 'tactical' && !canHardBreach ? this.getReinforcedIds() : undefined
         );
         brain.waypointX = nextHop.x;
         brain.waypointY = nextHop.y;
@@ -7545,7 +7982,7 @@ export class ArenaSimulation {
           desiredYaw = Math.atan2(-moveX, -moveZ);
         }
 
-        // Check if destructible glass/soft wall or solid corner sits right in front of the bot
+        // Check if destructible glass/soft wall or solid corner sits right in front of the bot (or toward goal)
         const frontHit = raycastArenaWallsWithHit(
           botPlayer.x,
           botPlayer.y + 0.85,
@@ -7553,64 +7990,165 @@ export class ArenaSimulation {
           moveX,
           0,
           moveZ,
-          2.6,
+          3.8,
           map.boxes,
           this.brokenIds
         );
 
-        if (isAction && (frontHit.hitBox?.kind === 'glass' || frontHit.hitBox?.kind === 'barricade') && botPlayer.reloadingUntil <= now) {
-          desiredYaw = Math.atan2(-moveX, -moveZ);
+        let breachHit = frontHit;
+        let breachDirX = moveX;
+        let breachDirZ = moveZ;
+        const gDx = brain.goalX - botPlayer.x;
+        const gDz = brain.goalZ - botPlayer.z;
+        const gLen = Math.hypot(gDx, gDz);
+        const gDirX = gLen > 0.5 ? gDx / gLen : moveX;
+        const gDirZ = gLen > 0.5 ? gDz / gLen : moveZ;
+        if (
+          isAction &&
+          isAttacker &&
+          frontHit.hitBox?.kind !== 'soft_wall' &&
+          frontHit.hitBox?.kind !== 'barricade' &&
+          frontHit.hitBox?.kind !== 'glass' &&
+          gLen > 0.5
+        ) {
+          const goalHit = raycastArenaWallsWithHit(
+            botPlayer.x,
+            botPlayer.y + 0.85,
+            botPlayer.z,
+            gDirX,
+            0,
+            gDirZ,
+            3.8,
+            map.boxes,
+            this.brokenIds
+          );
+          if (goalHit.hitBox?.kind === 'soft_wall' || goalHit.hitBox?.kind === 'barricade') {
+            breachHit = goalHit;
+            breachDirX = gDirX;
+            breachDirZ = gDirZ;
+          }
+        }
+
+        const isBreachGadgetOp =
+          botPlayer.operatorId === 'cinder' ||
+          botPlayer.operatorId === 'torrent' ||
+          botPlayer.operatorId === 'glint';
+
+        // Proactive Soft/Reinforced Breaching: if an attacker with breach utility is within 3.8m of an intact soft_wall
+        // along moveDir/goalDir or closer to the active objective site than the bot, breach it immediately!
+        if (
+          isAction &&
+          isAttacker &&
+          breachHit.hitBox?.kind !== 'soft_wall' &&
+          breachHit.hitBox?.kind !== 'barricade' &&
+          breachHit.hitBox?.kind !== 'glass' &&
+          ((botPlayer.breachCharges > 0 && now >= brain.nextBreachAt) ||
+            (isBreachGadgetOp && botPlayer.gadgetCharges > 0 && now >= botPlayer.gadgetCooldownUntil))
+        ) {
+          const activeSites = this.getActiveObjectiveSites();
+          const bb = this.teamBlackboards[botPlayer.team];
+          const targetSite = activeSites[bb.executeSiteIdx % Math.max(1, activeSites.length)] ?? activeSites[0];
+          const botSiteDist = targetSite
+            ? Math.hypot(botPlayer.x - targetSite.x, botPlayer.z - targetSite.z)
+            : Infinity;
+          let bestWallDist = 3.85;
+          for (const box of map.boxes) {
+            if (box.kind !== 'soft_wall') continue;
+            if (this.brokenIds.has(box.id)) continue;
+            if (botPlayer.y < box.minY - 0.8 || botPlayer.y > box.maxY - 0.5) continue;
+            const st = this.destructibles.get(box.id);
+            if (st?.broken) continue;
+            if (st?.reinforced && !canHardBreach) continue;
+            const clampX = Math.max(box.minX, Math.min(box.maxX, botPlayer.x));
+            const clampZ = Math.max(box.minZ, Math.min(box.maxZ, botPlayer.z));
+            const dEdge = Math.hypot(clampX - botPlayer.x, clampZ - botPlayer.z);
+            if (dEdge > bestWallDist) continue;
+            const bx = (box.minX + box.maxX) / 2;
+            const bz = (box.minZ + box.maxZ) / 2;
+            const wDx = bx - botPlayer.x;
+            const wDz = bz - botPlayer.z;
+            const wLen = Math.hypot(wDx, wDz) || 1;
+            const wDirX = wDx / wLen;
+            const wDirZ = wDz / wLen;
+            const alongMoveOrGoal =
+              wDirX * moveX + wDirZ * moveZ > 0.15 || wDirX * gDirX + wDirZ * gDirZ > 0.15;
+            const closerToSite =
+              targetSite !== undefined &&
+              Math.hypot(bx - targetSite.x, bz - targetSite.z) < botSiteDist + 1.2;
+            if (!alongMoveOrGoal && !closerToSite) continue;
+            const wallRay = raycastArenaWallsWithHit(
+              botPlayer.x,
+              botPlayer.y + 0.85,
+              botPlayer.z,
+              wDirX,
+              0,
+              wDirZ,
+              4.2,
+              map.boxes,
+              this.brokenIds
+            );
+            if (wallRay.hitBox?.id === box.id) {
+              bestWallDist = dEdge;
+              breachHit = wallRay;
+              breachDirX = wDirX;
+              breachDirZ = wDirZ;
+            }
+          }
+        }
+
+        if (isAction && (breachHit.hitBox?.kind === 'glass' || breachHit.hitBox?.kind === 'barricade') && botPlayer.reloadingUntil <= now) {
+          desiredYaw = Math.atan2(-breachDirX, -breachDirZ);
           this.handleShoot(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [moveX, 0, moveZ],
+            [breachDirX, 0, breachDirZ],
             botPlayer.weapon,
             now
           );
         } else if (
           isAction &&
-          frontHit.hitBox?.kind === 'soft_wall' &&
-          this.destructibles.get(frontHit.hitBox.id)?.reinforced &&
-          botPlayer.operatorId === 'cinder' &&
+          breachHit.hitBox?.kind === 'soft_wall' &&
+          isBreachGadgetOp &&
           botPlayer.gadgetCharges > 0 &&
-          now >= botPlayer.gadgetCooldownUntil
+          now >= botPlayer.gadgetCooldownUntil &&
+          (this.destructibles.get(breachHit.hitBox.id)?.reinforced || botPlayer.operatorId !== 'cinder' || botPlayer.breachCharges <= 0)
         ) {
-          desiredYaw = Math.atan2(-moveX, -moveZ);
+          desiredYaw = Math.atan2(-breachDirX, -breachDirZ);
           this.handleGadget(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [moveX, 0, moveZ],
+            [breachDirX, 0, breachDirZ],
             now
           );
-          brain.escapeDirX = -moveX;
-          brain.escapeDirZ = -moveZ;
-          brain.escapeUntil = now + 1350;
+          brain.escapeDirX = -breachDirX;
+          brain.escapeDirZ = -breachDirZ;
+          brain.escapeUntil = now + 1100;
         } else if (
           isAction &&
-          frontHit.hitBox?.kind === 'soft_wall' &&
+          breachHit.hitBox?.kind === 'soft_wall' &&
           botPlayer.breachCharges > 0 &&
           now >= brain.nextBreachAt &&
-          (!this.destructibles.get(frontHit.hitBox.id)?.reinforced ||
+          (!this.destructibles.get(breachHit.hitBox.id)?.reinforced ||
             botPlayer.secondaryGadget === 'hard_breach_charge')
         ) {
-          brain.nextBreachAt = now + 9000;
-          desiredYaw = Math.atan2(-moveX, -moveZ);
+          brain.nextBreachAt = now + 5500;
+          desiredYaw = Math.atan2(-breachDirX, -breachDirZ);
           this.handleBreachCharge(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [moveX, 0, moveZ],
+            [breachDirX, 0, breachDirZ],
             now
           );
           // Step back safely from our own breach charge blast!
-          brain.escapeDirX = -moveX;
-          brain.escapeDirZ = -moveZ;
-          brain.escapeUntil = now + 1050;
-        } else if (isAction && frontHit.hitBox?.kind === 'soft_wall' && botPlayer.reloadingUntil <= now) {
-          desiredYaw = Math.atan2(-moveX, -moveZ);
+          brain.escapeDirX = -breachDirX;
+          brain.escapeDirZ = -breachDirZ;
+          brain.escapeUntil = now + 1100;
+        } else if (isAction && breachHit.hitBox?.kind === 'soft_wall' && botPlayer.reloadingUntil <= now) {
+          desiredYaw = Math.atan2(-breachDirX, -breachDirZ);
           this.handleShoot(
             botPlayer,
             [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
-            [moveX, 0, moveZ],
+            [breachDirX, 0, breachDirZ],
             botPlayer.weapon,
             now
           );
@@ -7707,7 +8245,7 @@ export class ArenaSimulation {
           );
           brain.escapeDirX = openDir.x;
           brain.escapeDirZ = openDir.z;
-          brain.escapeUntil = now + 460;
+          brain.escapeUntil = now + 750;
           botPlayer.crouching = false;
           botPlayer.prone = false;
         }
@@ -7716,6 +8254,65 @@ export class ArenaSimulation {
       }
       botPlayer.x = clampedX;
       botPlayer.z = clampedZ;
+
+      // 0.6s net progress stuck-detector: break out of corner/door-jamb oscillation cleanly
+      if (now - brain.lastProgressAt >= 600) {
+        const netProgress = Math.hypot(botPlayer.x - brain.lastProgressX, botPlayer.z - brain.lastProgressZ);
+        brain.lastProgressAt = now;
+        brain.lastProgressX = botPlayer.x;
+        brain.lastProgressZ = botPlayer.z;
+        if (netProgress < 0.25 && !isAnchorHolding) {
+          brain.consecutiveStucks += 1;
+          brain.strafeDir *= -1;
+          const normX = moveX / moveLen;
+          const normZ = moveZ / moveLen;
+          const perpX = -normZ * brain.strafeDir;
+          const perpZ = normX * brain.strafeDir;
+          const openDir = findOpenSteeringDirection(
+            botPlayer.x,
+            botPlayer.y,
+            botPlayer.z,
+            perpX,
+            perpZ,
+            map.boxes,
+            this.brokenIds,
+            4.0
+          );
+          brain.escapeDirX = openDir.x;
+          brain.escapeDirZ = openDir.z;
+          brain.escapeUntil = now + 750;
+          botPlayer.crouching = false;
+          botPlayer.prone = false;
+          if (brain.consecutiveStucks >= 2 && map.navNodes.length > 0) {
+            // Pick an alternate adjacent navNode on the same floor to escape repeated snag
+            let nearestNode = map.navNodes[0];
+            let nearestDist = Infinity;
+            for (const n of map.navNodes) {
+              if (Math.abs(n.y - botPlayer.y) > 1.5) continue;
+              const nd = Math.hypot(n.x - botPlayer.x, n.z - botPlayer.z);
+              if (nd < nearestDist) {
+                nearestDist = nd;
+                nearestNode = n;
+              }
+            }
+            if (nearestNode && nearestNode.neighbors.length > 0) {
+              const altId =
+                nearestNode.neighbors[
+                  (botPlayer.spawnIndex + brain.consecutiveStucks) % nearestNode.neighbors.length
+                ];
+              const altNode = map.navNodes.find((n) => n.id === altId);
+              if (altNode) {
+                brain.waypointX = altNode.x;
+                brain.waypointY = altNode.y;
+                brain.waypointZ = altNode.z;
+                brain.repathAt = now + 900;
+              }
+            }
+          }
+        } else {
+          brain.consecutiveStucks = 0;
+        }
+      }
     } else {
       botPlayer.vx = 0;
       botPlayer.vz = 0;
@@ -7798,7 +8395,33 @@ export class ArenaSimulation {
     const oz = botPlayer.z;
     const aimH = target.prone ? 0.36 : target.crouching ? 0.86 : 1.24;
 
-    const rawDist = Math.hypot(target.x - ox, target.z - oz);
+    const toTx = target.x - ox;
+    const toTz = target.z - oz;
+    const rawDist = Math.hypot(toTx, toTz);
+
+    // Friendly-fire line-of-fire check: never fire through a standing teammate on the same floor
+    if (rawDist > 0.2) {
+      const dirX = toTx / rawDist;
+      const dirZ = toTz / rawDist;
+      const ffSafetyRadius = botPlayer.weapon === 'scatter' ? 1.65 : 1.15;
+      for (const ally of this.players.values()) {
+        if (ally.id === botPlayer.id || ally.team !== botPlayer.team) continue;
+        if (ally.eliminated || ally.downed || ally.deadUntil > now) continue;
+        if (Math.abs(ally.y - botPlayer.y) > 1.35) continue;
+        const ax = ally.x - ox;
+        const az = ally.z - oz;
+        const along = ax * dirX + az * dirZ;
+        if (along > 0.2 && along < rawDist - 0.15) {
+          const perp = Math.abs(ax * -dirZ + az * dirX);
+          if (perp < ffSafetyRadius) {
+            if (botPlayer.bot) {
+              botPlayer.bot.strafeDir *= -1;
+            }
+            return;
+          }
+        }
+      }
+    }
     // Fair tactical dispersion: deadly if you stand in the open, survivable when peeking/leaning!
     const leadSec = Math.min(0.11, rawDist * 0.003);
     const stanceAccuracy = botPlayer.crouching || botPlayer.prone ? 0.78 : 1.0;

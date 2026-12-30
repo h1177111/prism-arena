@@ -5,6 +5,7 @@ import {
   type ArenaRamp,
   type MapDefinition,
   type NamedSpawnPoint,
+  type NavNode,
   type ObjectiveSite,
   type PickupPad,
   type RappelAnchor,
@@ -229,7 +230,7 @@ export function resolveHorizontalCollision(
       if (brokenIds && brokenIds.has(box.id)) continue;
       if (box.kind === 'light_prop') continue;
       if (y + stanceHeight <= box.minY + 0.05) continue;
-      if (y >= box.maxY - (box.walkableTop ? 0.35 : 0.05)) continue;
+      if (y >= box.maxY - (box.walkableTop ? 0.58 : 0.05)) continue;
       if (destructibleHoles) {
         const holes = destructibleHoles.get(box.id);
         if (holes && canPassThroughHoles(box, outX, y, outZ, stanceHeight, holes)) {
@@ -754,10 +755,17 @@ export function computeSpawnOffsetForIndex(
   return { x: resolved.x, y: base.y, z: resolved.z, yaw: base.yaw };
 }
 
+interface CachedNavEdge {
+  to: number;
+  baseWeight: number;
+}
+
 interface CachedNavTable {
   n: number;
   /** nextHop[s * n + t] holds the index of the first step from s toward t (-1 if unreachable) */
   nextHop: Int16Array;
+  /** Undirected adjacency list for dynamic O(n^2) Dijkstra when barricades or reinforcements are active */
+  adj: CachedNavEdge[][];
 }
 
 const navCache = new WeakMap<MapDefinition, CachedNavTable>();
@@ -769,6 +777,16 @@ function getNavTable(map: MapDefinition): CachedNavTable {
   const nodes = map.navNodes;
   const n = nodes.length;
   const nextHop = new Int16Array(n * n).fill(-1);
+  const adj: CachedNavEdge[][] = Array.from({ length: n }, () => []);
+  const addEdge = (a: number, b: number, w: number) => {
+    const existingEdge = adj[a].find((e) => e.to === b);
+    if (existingEdge) {
+      if (w < existingEdge.baseWeight) existingEdge.baseWeight = w;
+    } else {
+      adj[a].push({ to: b, baseWeight: w });
+    }
+  };
+
   if (n > 0) {
     const idToIdx = new Map<string, number>();
     for (let i = 0; i < n; i++) idToIdx.set(nodes[i].id, i);
@@ -782,7 +800,16 @@ function getNavTable(map: MapDefinition): CachedNavTable {
         const j = idToIdx.get(nbId);
         if (j === undefined || j === i) continue;
         const nv = nodes[j];
-        const w = Math.hypot(nv.x - nu.x, nv.z - nu.z) + Math.abs(nv.y - nu.y) * 2.1;
+        const voidPenalty =
+          nu.y > 1.5 &&
+          nv.y > 1.5 &&
+          Math.abs(nu.y - nv.y) <= 1.2 &&
+          !hasContinuousFloor(nu.x, nu.y, nu.z, nv.x, nv.z, map.boxes, map.ramps, undefined, 0.28)
+            ? 60
+            : 0;
+        const w = Math.hypot(nv.x - nu.x, nv.z - nu.z) + Math.abs(nv.y - nu.y) * 2.1 + voidPenalty;
+        addEdge(i, j, w);
+        addEdge(j, i, w);
         if (w < dist[i * n + j]) {
           dist[i * n + j] = w;
           nextHop[i * n + j] = j;
@@ -811,9 +838,89 @@ function getNavTable(map: MapDefinition): CachedNavTable {
     }
   }
 
-  const table: CachedNavTable = { n, nextHop };
+  const table: CachedNavTable = { n, nextHop, adj };
   navCache.set(map, table);
   return table;
+}
+
+function computeDynamicNextHops(
+  nodes: readonly NavNode[],
+  adj: readonly CachedNavEdge[][],
+  startIdx: number,
+  endIdx: number,
+  penaltyBoxes: readonly { box: ArenaBox; penalty: number }[]
+): { hopIdx: number; hop2Idx: number } {
+  const n = nodes.length;
+  const dist = new Float64Array(n).fill(Infinity);
+  const prev = new Int16Array(n).fill(-1);
+  const visited = new Uint8Array(n);
+  dist[startIdx] = 0;
+
+  for (let iter = 0; iter < n; iter++) {
+    let u = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!visited[i] && dist[i] < bestD) {
+        bestD = dist[i];
+        u = i;
+      }
+    }
+    if (u < 0 || u === endIdx) break;
+    visited[u] = 1;
+
+    const nu = nodes[u];
+    const edges = adj[u];
+    for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+      const edge = edges[eIdx];
+      const v = edge.to;
+      if (visited[v]) continue;
+
+      let w = edge.baseWeight;
+      const nv = nodes[v];
+      if (Math.abs(nu.y - nv.y) <= 1.2) {
+        const dx = nv.x - nu.x;
+        const dz = nv.z - nu.z;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen > 1e-4) {
+          const inv = 1 / segLen;
+          const ox = nu.x;
+          const oy = Math.min(nu.y, nv.y) + 1.0;
+          const oz = nu.z;
+          const dirX = dx * inv;
+          const dirZ = dz * inv;
+          for (let p = 0; p < penaltyBoxes.length; p++) {
+            const pb = penaltyBoxes[p];
+            if (rayIntersectsBox(ox, oy, oz, dirX, 0, dirZ, pb.box, segLen) !== null) {
+              w += pb.penalty;
+            }
+          }
+        }
+      }
+
+      const nd = bestD + w;
+      if (nd < dist[v]) {
+        dist[v] = nd;
+        prev[v] = u;
+      }
+    }
+  }
+
+  if (prev[endIdx] < 0) {
+    return { hopIdx: -1, hop2Idx: -1 };
+  }
+
+  let hop1 = endIdx;
+  let hop2 = -1;
+  let cur = endIdx;
+  while (prev[cur] !== startIdx && prev[cur] >= 0) {
+    hop2 = hop1;
+    hop1 = prev[cur];
+    cur = prev[cur];
+  }
+  if (prev[cur] !== startIdx) {
+    return { hopIdx: -1, hop2Idx: -1 };
+  }
+  return { hopIdx: hop1, hop2Idx: hop2 };
 }
 
 export function hasWalkableClearance(
@@ -930,6 +1037,67 @@ export function findOpenSteeringDirection(
   return { x: bestX, z: bestZ };
 }
 
+function hasContinuousFloor(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  bz: number,
+  boxes: ArenaBox[],
+  ramps: ArenaRamp[],
+  brokenIds?: ReadonlySet<string>,
+  lateralMargin = 0
+): boolean {
+  if (ay <= 1.5) return true;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.4) return true;
+  const px = (-dz / dist) * lateralMargin;
+  const pz = (dx / dist) * lateralMargin;
+  const steps = Math.min(18, Math.max(2, Math.ceil(dist / 1.4)));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const sx = ax + dx * f;
+    const sz = az + dz * f;
+    if (groundHeightAt(sx, sz, ay + 0.2, boxes, ramps, brokenIds) < ay - 0.55) {
+      return false;
+    }
+    if (lateralMargin > 0.05) {
+      if (
+        groundHeightAt(sx + px, sz + pz, ay + 0.2, boxes, ramps, brokenIds) < ay - 0.55 ||
+        groundHeightAt(sx - px, sz - pz, ay + 0.2, boxes, ramps, brokenIds) < ay - 0.55
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function rampYAt(x: number, z: number, r: ArenaRamp): number {
+  const t =
+    r.axis === 'x'
+      ? (x - r.minX) / Math.max(1e-5, r.maxX - r.minX)
+      : (z - r.minZ) / Math.max(1e-5, r.maxZ - r.minZ);
+  const frac = r.highEnd === 'max' ? t : 1 - t;
+  return r.lowY + Math.max(0, Math.min(1, frac)) * (r.highY - r.lowY);
+}
+
+function distPointToRampXZ(x: number, z: number, ramp: ArenaRamp): number {
+  const cx = Math.max(ramp.minX, Math.min(x, ramp.maxX));
+  const cz = Math.max(ramp.minZ, Math.min(z, ramp.maxZ));
+  return Math.hypot(x - cx, z - cz);
+}
+
+function isRampEndpointNode(node: { x: number; z: number }, ramp: ArenaRamp): boolean {
+  if (distPointToRampXZ(node.x, node.z, ramp) > 3.5) return false;
+  if (ramp.axis === 'x') {
+    return node.z >= ramp.minZ - 0.8 && node.z <= ramp.maxZ + 0.8;
+  }
+  return node.x >= ramp.minX - 0.8 && node.x <= ramp.maxX + 0.8;
+}
+
 export function getMapNavStep(
   map: MapDefinition,
   fromX: number,
@@ -938,15 +1106,41 @@ export function getMapNavStep(
   goalX: number,
   goalY: number,
   goalZ: number,
-  brokenIds?: ReadonlySet<string>
+  brokenIds?: ReadonlySet<string>,
+  reinforcedIds?: ReadonlySet<string>
 ): { x: number; y: number; z: number } {
   const nodes = map.navNodes;
   if (nodes.length === 0) return { x: goalX, y: goalY, z: goalZ };
 
+  // Detect if actor is currently on or within 0.6m of any staircase/ramp
+  // AND vertically on the ramp surface (never treat someone standing at y=0 underneath a high stair flight as "on" the ramp!)
+  let activeRamp: ArenaRamp | null = null;
+  for (let i = 0; i < map.ramps.length; i++) {
+    const r = map.ramps[i];
+    if (
+      distPointToRampXZ(fromX, fromZ, r) <= 0.6 &&
+      fromY >= r.lowY - 0.5 &&
+      fromY <= r.highY + 0.5 &&
+      Math.abs(fromY - rampYAt(fromX, fromZ, r)) <= 0.75
+    ) {
+      activeRamp = r;
+      break;
+    }
+  }
+
+  const isMidRamp =
+    activeRamp !== null &&
+    activeRamp.highY - activeRamp.lowY >= 1.5 &&
+    fromY > activeRamp.lowY + 0.35 &&
+    fromY < activeRamp.highY - 0.05;
+
   // Direct unobstructed walkable path on same elevation skips graph completely
+  // (never shortcut off the side of a ramp or across a 2F stairwell void!)
   if (
+    !isMidRamp &&
     Math.abs(fromY - goalY) < 1.0 &&
-    hasWalkableClearance(fromX, fromY, fromZ, goalX, goalY, goalZ, map.boxes, brokenIds, 0.4)
+    hasWalkableClearance(fromX, fromY, fromZ, goalX, goalY, goalZ, map.boxes, brokenIds, 0.4) &&
+    hasContinuousFloor(fromX, fromY, fromZ, goalX, goalZ, map.boxes, map.ramps, brokenIds)
   ) {
     return { x: goalX, y: goalY, z: goalZ };
   }
@@ -964,11 +1158,17 @@ export function getMapNavStep(
     const node = nodes[i];
     const startElevDiff = Math.abs(node.y - fromY);
     const startDist = Math.hypot(node.x - fromX, node.z - fromZ);
-    const startClear =
-      startElevDiff < 1.15
+    const nearActiveRamp = activeRamp !== null && isRampEndpointNode(node, activeRamp);
+    const startClear = nearActiveRamp
+      ? true
+      : startElevDiff < 1.15
         ? hasWalkableClearance(fromX, fromY, fromZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.34)
         : hasLineOfSight(fromX, fromY + 1.0, fromZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
-    const ds = startDist + startElevDiff * 3.8 + (startClear ? 0 : 48);
+    const ds =
+      startDist +
+      startElevDiff * 3.8 +
+      (startClear ? 0 : 48) +
+      (isMidRamp && !nearActiveRamp ? 24 : 0);
     if (ds < bestStartScore) {
       bestStartScore = ds;
       startIdx = i;
@@ -980,7 +1180,7 @@ export function getMapNavStep(
       endElevDiff < 1.15
         ? hasWalkableClearance(goalX, goalY, goalZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.32)
         : hasLineOfSight(goalX, goalY + 1.0, goalZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
-    const de = endDist + endElevDiff * 3.8 + (endClear ? 0 : 32);
+    const de = endDist + endElevDiff * 16.0 + (endClear ? 0 : 32);
     if (de < bestEndScore) {
       bestEndScore = de;
       endIdx = i;
@@ -989,6 +1189,9 @@ export function getMapNavStep(
 
   if (startIdx === endIdx) {
     const node = nodes[startIdx];
+    if (isMidRamp && Math.abs(node.y - fromY) >= 0.1) {
+      return { x: node.x, y: node.y, z: node.z };
+    }
     if (Math.hypot(node.x - fromX, node.z - fromZ) < 2.0 && Math.abs(node.y - fromY) < 1.2) {
       return { x: goalX, y: goalY, z: goalZ };
     }
@@ -997,31 +1200,148 @@ export function getMapNavStep(
 
   const startNode = nodes[startIdx];
   const distToStart = Math.hypot(startNode.x - fromX, startNode.z - fromZ);
-  const hopIdx = table.nextHop[startIdx * n + endIdx];
+
+  // Collect intact barricades and active (unbroken) reinforced boxes for dynamic edge weighting
+  let penaltyBoxes: Array<{ box: ArenaBox; penalty: number }> | null = null;
+  for (let i = 0; i < map.boxes.length; i++) {
+    const b = map.boxes[i];
+    if (brokenIds && brokenIds.has(b.id)) continue;
+    if (reinforcedIds && reinforcedIds.has(b.id)) {
+      if (!penaltyBoxes) penaltyBoxes = [];
+      penaltyBoxes.push({ box: b, penalty: 220 });
+    } else if (b.kind === 'barricade') {
+      if (!penaltyBoxes) penaltyBoxes = [];
+      penaltyBoxes.push({ box: b, penalty: 14 });
+    }
+  }
+
+  let hopIdx: number;
+  let hop2Idx: number;
+  if (penaltyBoxes !== null) {
+    const dynamic = computeDynamicNextHops(nodes, table.adj, startIdx, endIdx, penaltyBoxes);
+    hopIdx = dynamic.hopIdx;
+    hop2Idx = dynamic.hop2Idx;
+  } else {
+    hopIdx = table.nextHop[startIdx * n + endIdx];
+    hop2Idx = hopIdx >= 0 ? table.nextHop[hopIdx * n + endIdx] : -1;
+  }
+
   if (hopIdx < 0) {
     return { x: startNode.x, y: startNode.y, z: startNode.z };
   }
 
   const hopNode = nodes[hopIdx];
+  const isFloorTransition = Math.abs(hopNode.y - startNode.y) > 1.0;
+
+  if (isFloorTransition) {
+    // Once committed onto a ramp (climbing toward higher hopNode or descending toward lower hopNode),
+    // return hopNode directly so the actor commits cleanly all the way up/down the stairs.
+    const climbingRamp =
+      activeRamp !== null && fromY > activeRamp.lowY + 0.35 && hopNode.y > fromY;
+    const descendingRamp =
+      activeRamp !== null && fromY < activeRamp.highY - 0.35 && hopNode.y < fromY;
+
+    // Also detect if actor is already on activeRamp and inside the ramp approach corridor
+    const segDx = hopNode.x - startNode.x;
+    const segDz = hopNode.z - startNode.z;
+    const segLen = Math.hypot(segDx, segDz);
+    let onTransitionCorridor = false;
+    if (activeRamp !== null && segLen > 0.2) {
+      const relX = fromX - startNode.x;
+      const relZ = fromZ - startNode.z;
+      const proj = (relX * segDx + relZ * segDz) / segLen;
+      const lat = Math.abs(relX * (-segDz / segLen) + relZ * (segDx / segLen));
+      onTransitionCorridor = proj > -0.25 && proj < segLen && lat < 1.85;
+    }
+
+    if (
+      climbingRamp ||
+      descendingRamp ||
+      distToStart <= 1.6 ||
+      (onTransitionCorridor && Math.abs(fromY - startNode.y) < 1.2)
+    ) {
+      return { x: hopNode.x, y: hopNode.y, z: hopNode.z };
+    }
+    // Actor has not reached the ramp entry yet — guide them to startNode first
+    return { x: startNode.x, y: startNode.y, z: startNode.z };
+  }
+
+  // If actor is still mid-ramp climbing/descending toward startNode (the ramp exit in goal's direction), finish the ramp first
+  const startIsRampExitTowardGoal =
+    (goalY > fromY + 0.05 && startNode.y > fromY + 0.05) ||
+    (goalY < fromY - 0.05 && startNode.y < fromY - 0.05);
+  if (isMidRamp && startIsRampExitTowardGoal) {
+    return { x: startNode.x, y: startNode.y, z: startNode.z };
+  }
 
   // String-pulling: if the node AFTER hopNode is already cleanly walkable from here, cut the corner smoothly
-  const hop2Idx = table.nextHop[hopIdx * n + endIdx];
-  if (hop2Idx >= 0 && hop2Idx !== hopIdx) {
+  // (never string-pull while on a ramp or across a floor drop / stairwell cutout)
+  if (activeRamp === null && hop2Idx >= 0 && hop2Idx !== hopIdx) {
     const hop2Node = nodes[hop2Idx];
     if (
+      Math.abs(startNode.y - fromY) < 0.4 &&
       Math.abs(hop2Node.y - fromY) < 0.9 &&
       Math.abs(hopNode.y - fromY) < 0.9 &&
-      hasWalkableClearance(fromX, fromY, fromZ, hop2Node.x, hop2Node.y, hop2Node.z, map.boxes, brokenIds, 0.42)
+      hasWalkableClearance(fromX, fromY, fromZ, hop2Node.x, hop2Node.y, hop2Node.z, map.boxes, brokenIds, 0.48)
     ) {
-      return { x: hop2Node.x, y: hop2Node.y, z: hop2Node.z };
+      const safeFloor = hasContinuousFloor(
+        fromX,
+        fromY,
+        fromZ,
+        hop2Node.x,
+        hop2Node.z,
+        map.boxes,
+        map.ramps,
+        brokenIds
+      );
+      if (safeFloor) {
+        return { x: hop2Node.x, y: hop2Node.y, z: hop2Node.z };
+      }
     }
   }
 
-  // If already close to startNode (or hopNode is directly walkable on same floor), advance to hopNode
+  // If already close to startNode, cleanly walkable to hopNode on the same floor,
+  // or already progressing along the startNode -> hopNode segment with clear LOS, advance directly to hopNode
+  // (never backtrack to startNode once past it on the same floor!).
+  let onSameFloorSegment = false;
+  if (Math.abs(fromY - hopNode.y) < 0.85) {
+    const segDx = hopNode.x - startNode.x;
+    const segDz = hopNode.z - startNode.z;
+    const segLen = Math.hypot(segDx, segDz);
+    if (segLen > 0.2) {
+      const relX = fromX - startNode.x;
+      const relZ = fromZ - startNode.z;
+      const proj = (relX * segDx + relZ * segDz) / segLen;
+      const lat = Math.abs(relX * (-segDz / segLen) + relZ * (segDx / segLen));
+      if (
+        proj > 0 &&
+        proj < segLen &&
+        lat < 2.2 &&
+        hasLineOfSight(fromX, fromY + 0.8, fromZ, hopNode.x, hopNode.y + 0.8, hopNode.z, map.boxes, brokenIds)
+      ) {
+        onSameFloorSegment = true;
+      }
+    }
+  }
+
+  const hopHasFloor = hasContinuousFloor(
+    fromX,
+    fromY,
+    fromZ,
+    hopNode.x,
+    hopNode.z,
+    map.boxes,
+    map.ramps,
+    brokenIds
+  );
+
   if (
-    distToStart < 2.25 ||
-    (Math.abs(hopNode.y - fromY) < 0.95 &&
-      hasWalkableClearance(fromX, fromY, fromZ, hopNode.x, hopNode.y, hopNode.z, map.boxes, brokenIds, 0.38))
+    distToStart < 0.35 ||
+    (hopHasFloor &&
+      (distToStart < 2.25 ||
+        onSameFloorSegment ||
+        (Math.abs(fromY - hopNode.y) < 0.85 &&
+          hasWalkableClearance(fromX, fromY, fromZ, hopNode.x, hopNode.y, hopNode.z, map.boxes, brokenIds, 0.32))))
   ) {
     return { x: hopNode.x, y: hopNode.y, z: hopNode.z };
   }
