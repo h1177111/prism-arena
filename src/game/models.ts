@@ -1580,6 +1580,24 @@ const MAP_PROP_PLACEMENTS: Record<MapId, PropPlacement[]> = {
     { kind: 'serverRack', x: -13.4, y: 0, z: -22.5, rotY: Math.PI / 2 },
     { kind: 'serverRack', x: 13.4, y: 0, z: 22.5, rotY: -Math.PI / 2 },
   ],
+  harbor: [
+    { kind: 'hvacRoof', x: -13, y: 7.62, z: -12, rotY: 0 },
+    { kind: 'hvacRoof', x: 13, y: 7.62, z: -12, rotY: Math.PI },
+    { kind: 'serverRack', x: -17.8, y: 0, z: -14.8, rotY: 0 },
+    { kind: 'serverRack', x: 17.8, y: 0, z: -14.8, rotY: 0 },
+    { kind: 'consoleDesk', x: 0, y: 3.8, z: -15.0, rotY: 0 },
+    { kind: 'crateTactical', x: -22.5, y: 0, z: -14.5, rotY: 0.3 },
+    { kind: 'crateTactical', x: 22.5, y: 0, z: 14.5, rotY: -0.3 },
+  ],
+  observatory: [
+    { kind: 'hvacRoof', x: -13, y: 7.62, z: 11, rotY: 0 },
+    { kind: 'hvacRoof', x: 13, y: 7.62, z: 11, rotY: Math.PI },
+    { kind: 'serverRack', x: -5.4, y: 0, z: -15.2, rotY: 0 },
+    { kind: 'serverRack', x: 5.4, y: 0, z: -15.2, rotY: 0 },
+    { kind: 'consoleDesk', x: 0, y: 3.8, z: -15.0, rotY: 0 },
+    { kind: 'crateTactical', x: -21.5, y: 0, z: 14.0, rotY: 0.25 },
+    { kind: 'crateTactical', x: 21.5, y: 0, z: -14.0, rotY: -0.25 },
+  ],
 };
 
 async function mountArenaLandmarks(

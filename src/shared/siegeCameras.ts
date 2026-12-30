@@ -38,6 +38,18 @@ export const MAP_SECURITY_CAMERAS: Record<MapId, readonly SecurityCameraSpec[]> 
     { id: 'cam_lab_3', label: 'CAM 03 · CENTER CORE', floor: '1F', x: -8.5, y: 3.15, z: 8.5, baseYaw: 0.78, basePitch: -0.32 },
     { id: 'cam_lab_4', label: 'CAM 04 · EAST CORRIDOR', floor: '1F', x: 8.5, y: 3.15, z: -8.5, baseYaw: -2.35, basePitch: -0.32 },
   ],
+  harbor: [
+    { id: 'cam_harbor_1', label: 'CAM 01 · 1F CARGO VAULT', floor: '1F', x: -14.0, y: 2.95, z: -13.0, baseYaw: -2.35, basePitch: -0.26 },
+    { id: 'cam_harbor_2', label: 'CAM 02 · 1F CENTRAL SLIP', floor: '1F', x: 11.5, y: 2.95, z: 6.5, baseYaw: 0.78, basePitch: -0.26 },
+    { id: 'cam_harbor_3', label: 'CAM 03 · 2F TELEMETRY BRIDGE', floor: '2F', x: -5.5, y: 6.85, z: -14.0, baseYaw: -2.4, basePitch: -0.28 },
+    { id: 'cam_harbor_4', label: 'CAM 04 · EXTERIOR PIER APRON', floor: 'EXT', x: 0.0, y: 5.8, z: -19.8, baseYaw: Math.PI, basePitch: -0.28 },
+  ],
+  observatory: [
+    { id: 'cam_obs_1', label: 'CAM 01 · 1F CRYO LAB', floor: '1F', x: -4.5, y: 2.95, z: -14.0, baseYaw: -2.35, basePitch: -0.26 },
+    { id: 'cam_obs_2', label: 'CAM 02 · 1F CENTRAL HEARTH', floor: '1F', x: 5.0, y: 2.95, z: 6.5, baseYaw: 0.78, basePitch: -0.26 },
+    { id: 'cam_obs_3', label: 'CAM 03 · 2F DOME DECK', floor: '2F', x: 5.0, y: 6.85, z: -14.0, baseYaw: 2.4, basePitch: -0.28 },
+    { id: 'cam_obs_4', label: 'CAM 04 · EXTERIOR SUMMIT', floor: 'EXT', x: 0.0, y: 5.8, z: -19.8, baseYaw: Math.PI, basePitch: -0.28 },
+  ],
 };
 
 export function getMapSecurityCameras(mapId: MapId): readonly SecurityCameraSpec[] {

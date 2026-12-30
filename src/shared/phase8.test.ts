@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAP_DEFINITIONS, MAP_LIST } from './maps.ts';
+import { findCornerWrapTarget } from './rappel.ts';
 import {
   ArenaSimulation,
   TACTICAL_PREP_MS,
@@ -8,12 +9,15 @@ import {
 import { resolveRoomCallout } from '../game/siegeAtmosphere.ts';
 import type { ServerMessage } from './types.ts';
 
-test('all 4 maps provide multi-floor Siege flow: 2+ site pairs, 2+ hatches, 3+ drone vents, and roomVolumes', () => {
+test('all 6 maps provide multi-floor Siege flow: buildingBounds, 2+ site pairs, 2+ hatches, 3+ drone vents, 4+ rappels, and roomVolumes', () => {
+  assert.equal(MAP_LIST.length, 6);
   for (const map of MAP_LIST) {
+    assert.ok(map.buildingBounds, `${map.id} must define explicit buildingBounds`);
     assert.ok(map.sitePairs.length >= 2, `${map.id} must have >= 2 site pairs`);
     const hatches = map.boxes.filter((b) => b.kind === 'hatch');
     assert.ok(hatches.length >= 2, `${map.id} must have >= 2 vertical hatches`);
     assert.ok((map.droneVents?.length ?? 0) >= 3, `${map.id} must have >= 3 drone vents`);
+    assert.ok(map.rappels.length >= 4, `${map.id} must have >= 4 exterior rappels`);
     assert.ok((map.roomVolumes?.length ?? 0) >= 5, `${map.id} must define explicit roomVolumes`);
     assert.ok(map.cobaltSpawns.length >= 3, `${map.id} must have >= 3 attack entries`);
   }
@@ -27,6 +31,20 @@ test('all 4 maps provide multi-floor Siege flow: 2+ site pairs, 2+ hatches, 3+ d
   const foundry = MAP_DEFINITIONS.foundry;
   assert.equal(resolveRoomCallout(foundry, 0, 0, 0).room, 'TURBINE CORE (A)');
   assert.equal(resolveRoomCallout(foundry, 0, 3.8, -11).room, 'OVERLOOK (B)');
+
+  const harbor = MAP_DEFINITIONS.harbor;
+  assert.equal(resolveRoomCallout(harbor, -9, 0, -9).room, 'CARGO VAULT (A)');
+  assert.equal(resolveRoomCallout(harbor, 0, 3.8, -9).room, 'TELEMETRY BRIDGE');
+  assert.equal(resolveRoomCallout(harbor, -34, 0, 0).room, 'WEST PIER');
+  const harborWrap = findCornerWrapTarget(-23.1, -16.1, harbor.rappels[0]!, -1, harbor.rappels, harbor.buildingBounds);
+  assert.ok(harborWrap, 'Vanguard Harbor should support 90° exterior corner wrap');
+
+  const observatory = MAP_DEFINITIONS.observatory;
+  assert.equal(resolveRoomCallout(observatory, 0, 0, -10).room, 'CRYO LAB (A)');
+  assert.equal(resolveRoomCallout(observatory, 0, 3.8, -8).room, 'DOME DECK');
+  assert.equal(resolveRoomCallout(observatory, -33, 0, 0).room, 'WEST RIDGE');
+  const obsWrap = findCornerWrapTarget(-22.1, -16.1, observatory.rappels[0]!, -1, observatory.rappels, observatory.buildingBounds);
+  assert.ok(obsWrap, 'Solstice Observatory should support 90° exterior corner wrap');
 });
 
 test('tactical attacker bots drone during Prep to discover sites and defender bots reinforce & place gadgets', () => {

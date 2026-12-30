@@ -6724,7 +6724,9 @@ export class ArenaSimulation {
       }
 
       if (brain.channelingObjective && this.activeChannel?.playerId === botPlayer.id) {
-        if (closeVisibleThreat) {
+        const abortThreat =
+          this.activeChannel.action === 'defuse' ? defuserThreat : closeVisibleThreat;
+        if (abortThreat) {
           brain.channelingObjective = false;
         } else {
           botPlayer.crouching = true;

@@ -92,8 +92,8 @@ test('shield absorbs damage before health and triggers lethal at 0 hp', () => {
   assert.deepEqual(kill, { shield: 0, hp: 0, lethal: true });
 });
 
-test('all 4 Siege maps have valid unobstructed spawns and Labyrinth blocks cross-map spawn LOS', () => {
-  assert.equal(MAP_LIST.length, 4);
+test('all 6 Siege maps have valid unobstructed spawns and Labyrinth blocks cross-map spawn LOS', () => {
+  assert.equal(MAP_LIST.length, 6);
   for (const map of MAP_LIST) {
     assert.ok(map.cobaltSpawns.length >= 3, `${map.id} needs >=3 cobalt spawns`);
     assert.ok(map.crimsonSpawns.length >= 3, `${map.id} needs >=3 crimson spawns`);

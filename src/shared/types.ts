@@ -27,7 +27,7 @@ export type SecondaryGadgetId =
   | 'barbed_wire'
   | 'deploy_shield';
 
-export type MapId = 'annex' | 'foundry' | 'estate' | 'labyrinth';
+export type MapId = 'annex' | 'foundry' | 'estate' | 'labyrinth' | 'harbor' | 'observatory';
 
 export type GadgetKind =
   | 'thermic_charge'

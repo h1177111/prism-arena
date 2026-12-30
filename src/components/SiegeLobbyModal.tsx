@@ -163,9 +163,13 @@ const MapBlueprintSvg: React.FC<{
               ? '#f59e0b'
               : box.kind === 'glass'
                 ? '#38bdf8'
-                : box.kind === 'cover' || box.kind === 'pillar'
-                  ? '#475569'
-                  : '#94a3b8';
+                : box.kind === 'hatch'
+                  ? '#34d399'
+                  : box.kind === 'soft_floor'
+                    ? '#a855f7'
+                    : box.kind === 'cover' || box.kind === 'pillar'
+                      ? '#475569'
+                      : '#94a3b8';
           return (
             <rect
               key={box.id}
@@ -644,8 +648,8 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
           </div>
         </div>
 
-        {/* 4 Sector Cards */}
-        <div className="my-auto grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* 6 Sector Cards */}
+        <div className="my-auto grid grid-cols-2 lg:grid-cols-3 gap-2.5">
           {MAP_LIST.map((mapDef) => {
             const tally = lobby.votes.find((v) => v.mapId === mapDef.id);
             const voteCount = tally?.votes ?? 0;

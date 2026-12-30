@@ -174,6 +174,68 @@ export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
     hasHardwood1F: false,
     buildingBounds: { minX: -15.5, maxX: 15.5, minZ: -14.5, maxZ: 14.5, roofY: 7.0 },
   },
+
+  // Vanguard Harbor — coastal maritime overcast twilight vault
+  harbor: {
+    id: 'harbor',
+    isSiegeCompound: true,
+    skyHex: 0x4b6a84,
+    fogHex: 0x5c7c96,
+    fogDensity: 0.0046,
+    hemiSkyHex: 0xcbe4f7,
+    hemiGroundHex: 0x2a3b4c,
+    hemiIntensity: 1.28,
+    sunHex: 0xffe4bd,
+    sunIntensity: 1.85,
+    sunPos: [-32, 34, 24],
+    interiorLightHex: 0xe0f2fe,
+    interiorLightIntensity: 44,
+    environmentIntensity: 0.6,
+    exposure: 1.09,
+    exteriorGroundTint: 0x4a5562,
+    interiorFloorTint: 0xa2b0bd,
+    exteriorWallTint: 0xb7c4cf,
+    interiorWallTint: 0xd3dde6,
+    slabTint: 0x9aa8b6,
+    deckTint: 0x4f6173,
+    trimTint: 0x1e3a5f,
+    roofTint: 0x3b4d5e,
+    parapetTint: 0x8ea0b0,
+    hasHardwood2F: false,
+    hasHardwood1F: false,
+    buildingBounds: { minX: -20, maxX: 20, minZ: -17, maxZ: 17, roofY: 7.2 },
+  },
+
+  // Solstice Observatory — crisp high-altitude alpine sunrise chalet
+  observatory: {
+    id: 'observatory',
+    isSiegeCompound: true,
+    skyHex: 0x62749e,
+    fogHex: 0x7b8db5,
+    fogDensity: 0.0043,
+    hemiSkyHex: 0xebe4ff,
+    hemiGroundHex: 0x474a59,
+    hemiIntensity: 1.32,
+    sunHex: 0xffd5b0,
+    sunIntensity: 1.92,
+    sunPos: [30, 32, -26],
+    interiorLightHex: 0xfff0db,
+    interiorLightIntensity: 42,
+    environmentIntensity: 0.6,
+    exposure: 1.08,
+    exteriorGroundTint: 0xcbd5e1,
+    interiorFloorTint: 0xc8b298,
+    exteriorWallTint: 0xd8dce3,
+    interiorWallTint: 0xe8dfd1,
+    slabTint: 0xb9aa96,
+    deckTint: 0x5c4f44,
+    trimTint: 0x3d354b,
+    roofTint: 0x434a5e,
+    parapetTint: 0xc7cdd9,
+    hasHardwood2F: true,
+    hasHardwood1F: true,
+    buildingBounds: { minX: -19, maxX: 19, minZ: -17, maxZ: 17, roofY: 7.2 },
+  },
 };
 
 export function isSiegeCompoundMap(mapId: MapId): boolean {
@@ -229,12 +291,22 @@ export function resolveRoomCallout(
     if (x < b.minX) {
       if (z < -12) return { floor: 'EXT', room: 'NW APPROACH' };
       if (z > 12) return { floor: 'EXT', room: 'SW APPROACH' };
+      if (mapDef.id === 'harbor') return { floor: 'EXT', room: 'WEST PIER' };
+      if (mapDef.id === 'observatory') return { floor: 'EXT', room: 'WEST RIDGE' };
       return { floor: 'EXT', room: mapDef.id === 'estate' ? 'WEST VERANDA' : 'WEST COURTYARD' };
     }
     if (x > b.maxX) {
       if (z < -12) return { floor: 'EXT', room: 'NE APPROACH' };
       if (z > 12) return { floor: 'EXT', room: 'SE APPROACH' };
+      if (mapDef.id === 'harbor') return { floor: 'EXT', room: 'EAST DOCK' };
+      if (mapDef.id === 'observatory') return { floor: 'EXT', room: 'EAST TERRACE' };
       return { floor: 'EXT', room: mapDef.id === 'estate' ? 'EAST GARDEN' : 'EAST COURTYARD' };
+    }
+    if (mapDef.id === 'harbor') {
+      return { floor: 'EXT', room: z < 0 ? 'NORTH SEAWALL' : 'SOUTH QUAY' };
+    }
+    if (mapDef.id === 'observatory') {
+      return { floor: 'EXT', room: z < 0 ? 'NORTH SUMMIT' : 'SOUTH TRAIL' };
     }
     return { floor: 'EXT', room: z < 0 ? 'NORTH STREET' : 'SOUTH PLAZA' };
   }
@@ -1330,6 +1402,170 @@ export function buildSiegeMapDressing(
       for (const lz of [-10, -1]) {
         ceilingLightPositions.push([lx, 3.36, lz, 2.0, 0.45]);
         ceilingLightPositions.push([lx, 6.96, lz, 2.0, 0.45]);
+      }
+    }
+  } else if (mapDef.id === 'harbor') {
+    // --- VANGUARD HARBOR: COASTAL VAULT ROOF, GANTRY CRANE SILHOUETTE & SHIPPING CONTAINERS ---
+    addBox(buckets.roof, 40.6, 0.42, 34.6, 0, 7.41, 0);
+    addBox(buckets.parapet, 40.8, 0.82, 0.5, 0, 8.0, -17.1);
+    addBox(buckets.parapet, 40.8, 0.82, 0.5, 0, 8.0, 17.1);
+    addBox(buckets.parapet, 0.5, 0.82, 34.6, -20.15, 8.0, 0);
+    addBox(buckets.parapet, 0.5, 0.82, 34.6, 20.15, 8.0, 0);
+
+    // Coastal Gantry Crane Silhouette across roof (distinctive landmark!)
+    for (const gx of [-14, 14]) {
+      addBox(buckets.accentYellow, 0.65, 3.4, 0.65, gx, 9.2, -10);
+      addBox(buckets.accentYellow, 0.65, 3.4, 0.65, gx, 9.2, 6);
+    }
+    addBox(buckets.accentYellow, 29.5, 0.55, 0.85, 0, 10.9, -10);
+    addBox(buckets.accentYellow, 29.5, 0.55, 0.85, 0, 10.9, 6);
+    addBox(buckets.darkSteel, 1.1, 0.45, 16.5, -14, 10.6, -2);
+    addBox(buckets.darkSteel, 1.1, 0.45, 16.5, 14, 10.6, -2);
+
+    // Enclose South 2F flanking walls cleanly up to roof
+    addEnclosedUpperWallWithWindows(buckets, -19.2, 16.6, -7.5, 16.6, 3.4, 7.2, 0.72, 2, buckets.parapet);
+    addEnclosedUpperWallWithWindows(buckets, 7.5, 16.6, 19.2, 16.6, 3.4, 7.2, 0.72, 2, buckets.parapet);
+
+    // Color-coded Maritime Room Wainscoting (Navy Cargo Vault / Teal-Green Hydro Bay / Amber Stairs)
+    addWainscotingPanel(buckets, buckets.accentNavy, 16.0, 1.35, 0.08, -10.0, 0.75, -16.14);
+    addWainscotingPanel(buckets, buckets.accentGreen, 16.0, 1.35, 0.08, 10.0, 0.75, -16.14);
+    addWainscotingPanel(buckets, buckets.accentYellow, 0.08, 2.6, 6.4, -19.14, 1.4, 12.2);
+    addWainscotingPanel(buckets, buckets.accentRed, 0.08, 2.6, 6.4, 19.14, 1.4, 12.2);
+    addWainscotingPanel(buckets, buckets.accentNavy, 13.0, 1.25, 0.08, 0, 4.5, -16.14);
+
+    // 2F Pier Balcony & Stairwell Railings
+    addRailingSegment(buckets, -22.1, 3.8, -5.9, -22.1, 3.8, 5.9);
+    addRailingSegment(buckets, -22.1, 3.8, -5.9, -20.0, 3.8, -5.9);
+    addRailingSegment(buckets, -22.1, 3.8, 5.9, -20.0, 3.8, 5.9);
+    addRailingSegment(buckets, 22.1, 3.8, -5.9, 22.1, 3.8, 5.9);
+    addRailingSegment(buckets, 20.0, 3.8, -5.9, 22.1, 3.8, -5.9);
+    addRailingSegment(buckets, 20.0, 3.8, 5.9, 22.1, 3.8, 5.9);
+
+    // Maritime Bulkhead Door Frames
+    addDoorFrame(buckets, -19.6, 0, 0, 4.2, 3.1, 'x');
+    addDoorFrame(buckets, 19.6, 0, 0, 4.2, 3.1, 'x');
+    addDoorFrame(buckets, 0, 0, -16.6, 4.4, 3.1, 'z');
+    addDoorFrame(buckets, 0, 0, 16.6, 4.4, 3.1, 'z');
+
+    // Bomb Chassis, Telemetry Consoles & Exterior Shipping Containers (off all nav lanes)
+    addBombChassisProp(buckets, -12.8, 0, -13.4, 0.15);
+    addBombChassisProp(buckets, 12.8, 0, -13.4, -0.15);
+    addBombChassisProp(buckets, -4.2, 3.8, -14.2, 0.2);
+    addBombChassisProp(buckets, 4.2, 3.8, -14.2, -0.2);
+    addWorkstationDesk(buckets, -14.5, 3.8, -14.6, 0);
+    addWorkstationDesk(buckets, 14.5, 3.8, -14.6, 0);
+    addLockerBank(buckets, -15.5, 0, -15.4, 3.4, 0);
+    addLockerBank(buckets, 15.5, 0, -15.4, 3.4, 0);
+
+    // Exterior Pier Apron, Shipping Containers & Vehicles
+    addBox(buckets.concreteProp, 46.0, 0.12, 2.6, 0, 0.06, -18.4);
+    addBox(buckets.concreteProp, 46.0, 0.12, 2.6, 0, 0.06, 18.4);
+    addBox(buckets.accentNavy, 6.2, 2.55, 2.45, -31.5, 1.28, -17.5, 0.1);
+    addBox(buckets.accentRed, 6.2, 2.55, 2.45, 31.5, 1.28, 17.5, -0.1);
+    addParkedVehicle(buckets, -28.0, 19.5, -0.28);
+    addParkedVehicle(buckets, 28.0, -19.5, Math.PI + 0.22);
+    addJerseyBarrier(buckets, -25.5, -16.5, 0.25);
+    addJerseyBarrier(buckets, 25.5, 16.5, -0.25);
+    addStreetLamp(buckets, -25.0, -22.0);
+    addStreetLamp(buckets, -25.0, 22.0);
+    addStreetLamp(buckets, 25.0, -22.0);
+    addStreetLamp(buckets, 25.0, 22.0);
+
+    for (const lx of [-13, -4, 4, 13]) {
+      for (const lz of [-11, 2]) {
+        ceilingLightPositions.push([lx, 3.36, lz, 2.2, 0.48]);
+        ceilingLightPositions.push([lx, 7.16, lz, 2.2, 0.48]);
+      }
+    }
+  } else if (mapDef.id === 'observatory') {
+    // --- SOLSTICE OBSERVATORY: ALPINE CHALET ROOF + SKYLIGHT DOME RING & RELAY DISHES ---
+    addBox(buckets.roof, 38.6, 0.42, 34.6, 0, 7.41, 0);
+    addBox(buckets.parapet, 38.8, 0.78, 0.52, 0, 7.98, -17.1);
+    addBox(buckets.parapet, 38.8, 0.78, 0.52, 0, 7.98, 17.1);
+    addBox(buckets.parapet, 0.52, 0.78, 34.6, -19.15, 7.98, 0);
+    addBox(buckets.parapet, 0.52, 0.78, 34.6, 19.15, 7.98, 0);
+
+    // Iconic Observatory Dome Ring & Relay Mast Silhouette on roof
+    addBox(buckets.darkSteel, 11.4, 0.55, 11.4, 0, 7.85, -8);
+    addBox(buckets.vehicleGlass, 9.6, 1.35, 9.6, 0, 8.75, -8);
+    addBox(buckets.darkSteel, 10.2, 0.25, 0.3, 0, 9.5, -8);
+    addBox(buckets.darkSteel, 0.3, 0.25, 10.2, 0, 9.5, -8);
+    addBox(buckets.darkSteel, 0.4, 3.6, 0.4, 13.5, 9.4, -12.0);
+    addBox(buckets.whitePaint, 2.4, 1.6, 0.25, 13.5, 10.6, -11.4, -0.35);
+
+    // Enclose South 2F flanking walls with alpine wood-mullion windows
+    addEnclosedUpperWallWithWindows(buckets, -18.2, 16.6, -7.5, 16.6, 3.4, 7.2, 0.72, 2, buckets.parapet, true);
+    addEnclosedUpperWallWithWindows(buckets, 7.5, 16.6, 18.2, 16.6, 3.4, 7.2, 0.72, 2, buckets.parapet, true);
+
+    // Warm Alpine Timber Floors (1F & 2F)
+    const woodTex = createHardwoodFloorTexture(maxAnisotropy);
+    const woodFloorMat = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      roughness: 0.45,
+      metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const f1WoodGeo = new THREE.PlaneGeometry(36.2, 32.2);
+    const f1Wood = new THREE.Mesh(f1WoodGeo, woodFloorMat);
+    f1Wood.rotation.x = -Math.PI / 2;
+    f1Wood.position.set(0, 0.038, 0);
+    f1Wood.receiveShadow = true;
+    root.add(f1Wood);
+
+    const f2WoodGeo = new THREE.PlaneGeometry(36.2, 24.4);
+    const f2Wood = new THREE.Mesh(f2WoodGeo, woodFloorMat);
+    f2Wood.rotation.x = -Math.PI / 2;
+    f2Wood.position.set(0, 3.83, -4.5);
+    f2Wood.receiveShadow = true;
+    root.add(f2Wood);
+    disposables.push(woodTex, woodFloorMat, f1WoodGeo, f2WoodGeo);
+
+    // Color-coded Alpine Room Wainscoting (Navy Cryo Lab / Cedar Lodge / Forest Generator)
+    addWainscotingPanel(buckets, buckets.accentNavy, 12.2, 1.35, 0.08, 0, 0.75, -16.14);
+    addWainscotingPanel(buckets, buckets.woodFurniture, 11.4, 1.35, 0.08, -12.6, 0.75, -16.14);
+    addWainscotingPanel(buckets, buckets.accentGreen, 11.4, 1.35, 0.08, 12.6, 0.75, -16.14);
+    addWainscotingPanel(buckets, buckets.accentRed, 0.08, 2.5, 6.2, -18.14, 1.4, 12.2);
+    addWainscotingPanel(buckets, buckets.accentYellow, 0.08, 2.5, 6.2, 18.14, 1.4, 12.2);
+
+    // 2F Alpine Timber Balcony Railings
+    addRailingSegment(buckets, -21.1, 3.8, -5.9, -21.1, 3.8, 5.9, 0.98, true);
+    addRailingSegment(buckets, -21.1, 3.8, -5.9, -19.0, 3.8, -5.9, 0.98, true);
+    addRailingSegment(buckets, -21.1, 3.8, 5.9, -19.0, 3.8, 5.9, 0.98, true);
+    addRailingSegment(buckets, 21.1, 3.8, -5.9, 21.1, 3.8, 5.9, 0.98, true);
+    addRailingSegment(buckets, 19.0, 3.8, -5.9, 21.1, 3.8, -5.9, 0.98, true);
+    addRailingSegment(buckets, 19.0, 3.8, 5.9, 21.1, 3.8, 5.9, 0.98, true);
+
+    // Chalet Door Frames
+    addDoorFrame(buckets, -18.6, 0, 0, 4.2, 3.1, 'x');
+    addDoorFrame(buckets, 18.6, 0, 0, 4.2, 3.1, 'x');
+    addDoorFrame(buckets, 0, 0, -16.6, 4.4, 3.1, 'z');
+    addDoorFrame(buckets, 0, 0, 16.6, 4.4, 3.1, 'z');
+
+    // Bomb Chassis, Telemetry Desks & Exterior Alpine Utility Vehicles
+    addBombChassisProp(buckets, -3.8, 0, -14.2, 0.12);
+    addBombChassisProp(buckets, -14.2, 0, 5.2, -0.2);
+    addBombChassisProp(buckets, 3.8, 3.8, -13.6, -0.15);
+    addBombChassisProp(buckets, 14.2, 3.8, 5.0, 0.2);
+    addWorkstationDesk(buckets, -13.5, 3.8, -14.5, 0);
+    addWorkstationDesk(buckets, 13.5, 3.8, -14.5, 0);
+    addLockerBank(buckets, 14.5, 0, -15.4, 3.2, 0, true);
+    addLockerBank(buckets, -14.5, 0, -15.4, 3.2, 0, true);
+
+    addBox(buckets.concreteProp, 42.4, 0.1, 2.4, 0, 0.05, -18.2);
+    addBox(buckets.concreteProp, 42.4, 0.1, 2.4, 0, 0.05, 18.2);
+    addParkedVehicle(buckets, -27.5, -17.5, 0.25);
+    addParkedVehicle(buckets, 27.5, 17.5, Math.PI + 0.25);
+    addStreetLamp(buckets, -24.0, -21.5);
+    addStreetLamp(buckets, -24.0, 21.5);
+    addStreetLamp(buckets, 24.0, -21.5);
+    addStreetLamp(buckets, 24.0, 21.5);
+
+    for (const lx of [-12, 0, 12]) {
+      for (const lz of [-11, 2]) {
+        ceilingLightPositions.push([lx, 3.36, lz, 2.0, 0.45]);
+        ceilingLightPositions.push([lx, 7.16, lz, 2.0, 0.45]);
       }
     }
   } else {

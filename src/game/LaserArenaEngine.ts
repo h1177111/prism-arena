@@ -45,7 +45,7 @@ import {
   type KillcamClip,
 } from '../shared/replay.ts';
 import { DEFAULT_SETTINGS, type UserSettings } from '../shared/settings.ts';
-import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
+import { DEFAULT_MAP_ID, getMapDefinition, isValidMapId } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import { findVisibleCameraTargets, getMapSecurityCameras } from '../shared/siegeCameras.ts';
 import {
@@ -641,12 +641,7 @@ export class LaserArenaEngine {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const forceHighDetail = searchParams?.get('hq') === '1';
     const requestedPreviewMap = searchParams?.get('previewMap');
-    if (
-      requestedPreviewMap === 'annex' ||
-      requestedPreviewMap === 'foundry' ||
-      requestedPreviewMap === 'estate' ||
-      requestedPreviewMap === 'labyrinth'
-    ) {
+    if (isValidMapId(requestedPreviewMap)) {
       this.previewMapId = requestedPreviewMap;
       this.currentMapId = requestedPreviewMap;
     }
@@ -3644,6 +3639,8 @@ export class LaserArenaEngine {
         foundry: { pos: [31, 11.0, 25], look: [0, 3.0, -1] },
         estate: { pos: [-28, 10.6, 23], look: [0, 2.8, -1] },
         labyrinth: { pos: [-25, 10.2, 22], look: [0, 3.0, 0] },
+        harbor: { pos: [-30, 11.2, 24], look: [0, 3.0, -1] },
+        observatory: { pos: [29, 11.0, 24], look: [0, 3.0, -1] },
       };
       const cam = heroCameras[this.previewMapId];
       this.camera.position.set(cam.pos[0], cam.pos[1], cam.pos[2]);

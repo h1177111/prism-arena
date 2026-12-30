@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { MAP_LIST } from '../shared/maps.ts';
 import {
   OPERATOR_LIST,
   OPERATORS,
@@ -596,7 +597,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               </span>
             </div>
             <div className="text-[11px] font-mono-num text-slate-200 tabular-nums">
-              5v5 Tactical · 4 Sectors · {OPERATOR_LIST.length} Ops
+              5v5 Tactical · {MAP_LIST.length} Sectors · {OPERATOR_LIST.length} Ops
             </div>
             <div className="text-[10px] text-slate-400 truncate">
               {OPERATOR_LIST.length} Active Units · Click to Customize Lab

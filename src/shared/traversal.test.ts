@@ -159,7 +159,7 @@ test('sampleTraversalPose produces continuous endpoints and camera feel', () => 
 });
 
 test('security cameras exist for every map and line-of-sight scanner respects walls', () => {
-  for (const mapId of ['annex', 'foundry', 'estate', 'labyrinth'] as const) {
+  for (const mapId of ['annex', 'foundry', 'estate', 'labyrinth', 'harbor', 'observatory'] as const) {
     const cams = getMapSecurityCameras(mapId);
     assert.equal(cams.length, 4, `expected 4 CCTV feeds on ${mapId}`);
     const mapDef = getMapDefinition(mapId);

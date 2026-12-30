@@ -20,9 +20,12 @@ test('MAP_THEMES defines distinct Siege atmospheres for every map', () => {
   assert.equal(isSiegeCompoundMap('foundry'), true);
   assert.equal(isSiegeCompoundMap('estate'), true);
   assert.equal(isSiegeCompoundMap('labyrinth'), false);
-  // Each Siege compound should have a distinct sky tone (daylight, dusk, golden hour)
+  assert.equal(isSiegeCompoundMap('harbor'), true);
+  assert.equal(isSiegeCompoundMap('observatory'), true);
+  // Each Siege compound should have a distinct sky tone
   assert.notEqual(MAP_THEMES.annex.skyHex, MAP_THEMES.foundry.skyHex);
   assert.notEqual(MAP_THEMES.annex.skyHex, MAP_THEMES.estate.skyHex);
+  assert.notEqual(MAP_THEMES.harbor.skyHex, MAP_THEMES.observatory.skyHex);
 });
 
 test('isExteriorWindowBox turns exterior compound windows into wooden X barricades while keeping observation glass clear', () => {
@@ -64,4 +67,14 @@ test('resolveRoomCallout distinguishes EXT, 1F, and 2F callouts across Siege com
   const estate = getMapDefinition('estate');
   assert.deepEqual(resolveRoomCallout(estate, -11, 0, -2), { floor: '1F', room: 'PARLOR (A)' });
   assert.deepEqual(resolveRoomCallout(estate, 8, 3.8, -6), { floor: '2F', room: 'GALLERY (B)' });
+
+  const harbor = getMapDefinition('harbor');
+  assert.deepEqual(resolveRoomCallout(harbor, -9, 0, -9), { floor: '1F', room: 'CARGO VAULT (A)' });
+  assert.deepEqual(resolveRoomCallout(harbor, 0, 3.8, -9), { floor: '2F', room: 'TELEMETRY BRIDGE' });
+  assert.deepEqual(resolveRoomCallout(harbor, -34, 0, 0), { floor: 'EXT', room: 'WEST PIER' });
+
+  const observatory = getMapDefinition('observatory');
+  assert.deepEqual(resolveRoomCallout(observatory, 0, 0, -10), { floor: '1F', room: 'CRYO LAB (A)' });
+  assert.deepEqual(resolveRoomCallout(observatory, 0, 3.8, -8), { floor: '2F', room: 'DOME DECK' });
+  assert.deepEqual(resolveRoomCallout(observatory, -33, 0, 0), { floor: 'EXT', room: 'WEST RIDGE' });
 });
