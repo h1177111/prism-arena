@@ -3,6 +3,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { createApiRouter } from './src/server/apiRouter.ts';
+import { SqliteDatabaseRepository } from './src/server/database.ts';
 import { LaserGameServer } from './src/server/gameServer.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -12,14 +14,15 @@ async function startServer(): Promise<void> {
   const app = express();
   const server = http.createServer(app);
 
-  // Healthcheck API
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, game: 'prism-arena' });
-  });
+  // Server-authoritative SQLite persistence layer (Accounts, Career, Ranked, Leaderboards)
+  const db = new SqliteDatabaseRepository();
+
+  app.use(express.json({ limit: '64kb' }));
+  app.use('/api', createApiRouter(db));
 
   // WebSocket server mounted on the same HTTP server at /ws
   const wss = new WebSocketServer({ server, path: '/ws' });
-  const gameServer = new LaserGameServer(wss);
+  const gameServer = new LaserGameServer(wss, db);
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -43,6 +46,7 @@ async function startServer(): Promise<void> {
 
   const shutdown = () => {
     gameServer.dispose();
+    db.close();
     server.close();
   };
   process.on('SIGINT', shutdown);

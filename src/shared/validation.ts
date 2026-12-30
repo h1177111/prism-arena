@@ -6,6 +6,7 @@ import {
 } from './gunplay.ts';
 import { isValidMapId } from './maps.ts';
 import { isValidOperatorId } from './operators.ts';
+import { sanitizeCustomMatchRules, type CustomMatchRules } from './progression.ts';
 import {
   WEAPONS,
   type ClientMessage,
@@ -38,7 +39,14 @@ const VALID_ROOM_ACTIONS = new Set<string>([
   'lock_room',
   'set_map',
   'set_mode',
+  'set_rules',
 ]);
+
+function parseOptionalCustomRules(raw: unknown): Partial<CustomMatchRules> | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  return sanitizeCustomMatchRules(raw as Partial<CustomMatchRules>);
+}
 
 export function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -110,6 +118,7 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
         roomCode: roomCode || undefined,
         reconnectToken: reconnectToken || undefined,
         createPrivate: msg.createPrivate,
+        customRules: parseOptionalCustomRules(msg.customRules),
       };
     }
 
@@ -121,11 +130,19 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
       if (msg.locked !== undefined && typeof msg.locked !== 'boolean') return null;
       return {
         type: 'room_control',
-        action: msg.action as 'kick' | 'swap_team' | 'start_match' | 'lock_room' | 'set_map' | 'set_mode',
+        action: msg.action as
+          | 'kick'
+          | 'swap_team'
+          | 'start_match'
+          | 'lock_room'
+          | 'set_map'
+          | 'set_mode'
+          | 'set_rules',
         targetPlayerId: msg.targetPlayerId?.slice(0, 48),
         mapId: msg.mapId,
         mode: msg.mode as GameMode | undefined,
         locked: msg.locked,
+        customRules: parseOptionalCustomRules(msg.customRules),
       };
     }
 
@@ -213,6 +230,11 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
     case 'rematch_vote': {
       if (typeof msg.vote !== 'boolean') return null;
       return { type: 'rematch_vote', vote: msg.vote };
+    }
+
+    case 'surrender_vote': {
+      if (typeof msg.vote !== 'boolean') return null;
+      return { type: 'surrender_vote', vote: msg.vote };
     }
 
     case 'select_spawn': {
@@ -454,6 +476,7 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
         mode: msg.mode as GameMode | undefined,
         mapId: msg.mapId,
         useSiegeLobby: msg.useSiegeLobby,
+        customRules: parseOptionalCustomRules(msg.customRules),
       };
     }
 

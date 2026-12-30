@@ -1,9 +1,21 @@
 import type { OperatorId } from './operators.ts';
 import type { BarrelId, GripId, HitZone, SightId, WeaponAttachments } from './gunplay.ts';
 import type { CameraState, DroneState, DroneVent, SurfaceMaterial } from './intel.ts';
+import type {
+  BotDifficulty,
+  CustomMatchRules,
+  PlaylistType,
+  TacticalObjectiveMode,
+} from './progression.ts';
 
 export type { BarrelId, GripId, HitZone, SightId, WeaponAttachments } from './gunplay.ts';
 export type { CameraState, DroneState, DroneVent, SurfaceMaterial } from './intel.ts';
+export type {
+  BotDifficulty,
+  CustomMatchRules,
+  PlaylistType,
+  TacticalObjectiveMode,
+} from './progression.ts';
 
 export type TeamId = 'cobalt' | 'crimson';
 export type WeaponId = 'pulse' | 'scatter' | 'rail' | 'sidearm';
@@ -14,7 +26,14 @@ export type PickupKind = 'shield' | 'overcharge';
 export type GameMode = 'tactical' | 'classic';
 export type TacticalSide = 'attackers' | 'defenders';
 export type RoundPhase = 'prep' | 'action' | 'round_end';
-export type RoundWinReason = 'elimination' | 'detonated' | 'defused' | 'time_expired';
+export type RoundWinReason =
+  | 'elimination'
+  | 'detonated'
+  | 'defused'
+  | 'time_expired'
+  | 'zone_secured'
+  | 'hostage_extracted'
+  | 'surrender';
 export type LobbyStage = 'map_vote' | 'operator_ban' | 'deploy_select' | 'live';
 export type SecondaryGadgetId =
   | 'breach_charge'
@@ -98,7 +117,13 @@ export type TacticalEventKind =
   | 'gadget_pickup'
   | 'emp_disable'
   | 'electrified_destroy'
-  | 'flash_blind';
+  | 'flash_blind'
+  | 'zone_secured'
+  | 'zone_contested'
+  | 'hostage_picked_up'
+  | 'hostage_dropped'
+  | 'hostage_extracted'
+  | 'surrender';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -315,7 +340,7 @@ export interface TacticalPingSnapshot {
 }
 
 export interface TacticalChannelSnapshot {
-  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive' | 'self_revive';
+  action: 'plant' | 'defuse' | 'reinforce' | 'barricade' | 'revive' | 'self_revive' | 'hostage_pickup';
   playerId: string;
   siteId: string;
   progress: number;
@@ -379,6 +404,33 @@ export interface TacticalStateSnapshot {
   identifiedEnemyIds: string[];
   sonarPulses: SonarPingSnapshot[];
   pings: TacticalPingSnapshot[];
+  objectiveMode?: TacticalObjectiveMode;
+  playlist?: PlaylistType;
+  secureZone?: {
+    siteId: string;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    progress: number;
+    contested: boolean;
+    securingTeam: TeamId | null;
+  } | null;
+  hostage?: {
+    x: number;
+    y: number;
+    z: number;
+    carrierId: string | null;
+    status: 'waiting' | 'escorted' | 'extracted';
+    extractPos: [number, number, number];
+    extractRadius: number;
+  } | null;
+  surrenderVotes?: {
+    team: TeamId;
+    yes: number;
+    needed: number;
+    voterIds: string[];
+  } | null;
 }
 
 export interface MapVoteTally {
@@ -480,6 +532,7 @@ export interface MatchSnapshot {
   isPrivate?: boolean;
   hostPlayerId?: string | null;
   roomLocked?: boolean;
+  rules?: CustomMatchRules;
 }
 
 export type ClientMessage =
@@ -494,14 +547,16 @@ export type ClientMessage =
       roomCode?: string;
       reconnectToken?: string;
       createPrivate?: boolean;
+      customRules?: Partial<CustomMatchRules>;
     }
   | {
       type: 'room_control';
-      action: 'kick' | 'swap_team' | 'start_match' | 'lock_room' | 'set_map' | 'set_mode';
+      action: 'kick' | 'swap_team' | 'start_match' | 'lock_room' | 'set_map' | 'set_mode' | 'set_rules';
       targetPlayerId?: string;
       mapId?: MapId;
       mode?: GameMode;
       locked?: boolean;
+      customRules?: Partial<CustomMatchRules>;
     }
   | {
       type: 'ping_rtt';
@@ -539,6 +594,10 @@ export type ClientMessage =
     }
   | {
       type: 'rematch_vote';
+      vote: boolean;
+    }
+  | {
+      type: 'surrender_vote';
       vote: boolean;
     }
   | {
@@ -656,6 +715,7 @@ export type ClientMessage =
       mode?: GameMode;
       mapId?: MapId;
       useSiegeLobby?: boolean;
+      customRules?: Partial<CustomMatchRules>;
     };
 
 export type ServerMessage =
@@ -738,4 +798,12 @@ export type ServerMessage =
       type: 'report_ack';
       targetPlayerId: string;
       reason: ReportReason;
+    }
+  | {
+      type: 'progression_update';
+      xpGained: number;
+      mmrDelta: number;
+      newLevel: number;
+      newMmr: number;
+      rankLabel: string;
     };

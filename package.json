@@ -13,7 +13,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "balance:tactical": "tsx scripts/balanceTactical.ts",
-    "test": "tsx --test src/shared/arena.test.ts src/shared/tactical.test.ts src/shared/matchSimulation.test.ts src/shared/traversal.test.ts src/shared/rappel.test.ts src/shared/siegeMechanics.test.ts src/shared/security.test.ts src/shared/matchFlow.test.ts src/shared/destruction.test.ts src/shared/gunplay.test.ts src/shared/intel.test.ts src/shared/gadgets.test.ts src/shared/interface.test.ts src/shared/phase8.test.ts src/server/roomManager.test.ts src/game/hitFeedback.test.ts src/game/animations.test.ts src/game/phase7.test.ts src/game/mobile.test.ts src/game/audio.test.ts src/game/siegeAtmosphere.test.ts"
+    "test": "tsx --test src/shared/arena.test.ts src/shared/tactical.test.ts src/shared/matchSimulation.test.ts src/shared/traversal.test.ts src/shared/rappel.test.ts src/shared/siegeMechanics.test.ts src/shared/security.test.ts src/shared/matchFlow.test.ts src/shared/destruction.test.ts src/shared/gunplay.test.ts src/shared/intel.test.ts src/shared/gadgets.test.ts src/shared/interface.test.ts src/shared/phase8.test.ts src/server/roomManager.test.ts src/server/phase9.test.ts src/game/hitFeedback.test.ts src/game/animations.test.ts src/game/phase7.test.ts src/game/mobile.test.ts src/game/audio.test.ts src/game/siegeAtmosphere.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -7,6 +7,8 @@ interface PauseModalProps {
   onResume: () => void;
   onRestart: () => void;
   onOpenSettings?: () => void;
+  onVoteSurrender?: () => void;
+  canSurrender?: boolean;
   onExitTitle: () => void;
 }
 
@@ -14,6 +16,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onRestart,
   onOpenSettings,
+  onVoteSurrender,
+  canSurrender = false,
   onExitTitle,
 }) => {
   return (
@@ -44,6 +48,16 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className="w-full py-2.5 px-4 text-sm font-semibold text-cyan-200 bg-[#0d1728] hover:border-cyan-400 border border-cyan-500/60 sci-chamfer-sm transition-all duration-150 cursor-pointer"
             >
               Settings & Controls
+            </button>
+          )}
+          {canSurrender && onVoteSurrender && (
+            <button
+              type="button"
+              data-testid="surrender-vote-btn"
+              onClick={onVoteSurrender}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-rose-200 bg-rose-950/60 hover:border-rose-400 border border-rose-500/60 sci-chamfer-sm transition-all duration-150 cursor-pointer"
+            >
+              Vote Surrender
             </button>
           )}
           <button
@@ -241,6 +255,13 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
 interface GameOverModalProps {
   snapshot: MatchSnapshot;
   localPlayerId: string | null;
+  progressionUpdate?: {
+    xpGained: number;
+    mmrDelta: number;
+    newLevel: number;
+    newMmr: number;
+    rankLabel: string;
+  } | null;
   onPlayAgain: () => void;
   onVoteRematch?: () => void;
   onExitTitle: () => void;
@@ -249,6 +270,7 @@ interface GameOverModalProps {
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   snapshot,
   localPlayerId,
+  progressionUpdate,
   onPlayAgain,
   onVoteRematch,
   onExitTitle,
@@ -300,6 +322,34 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </div>
           </div>
         </div>
+
+        {progressionUpdate && (
+          <div
+            data-testid="progression-summary-card"
+            className="p-3 bg-[#091224] border border-sky-400/55 sci-chamfer-sm text-xs flex items-center justify-between gap-3"
+          >
+            <div>
+              <div className="text-[10px] font-mono-num uppercase tracking-wider text-sky-300">
+                Service Progression · LVL {progressionUpdate.newLevel}
+              </div>
+              <div className="text-sm font-display font-bold text-white mt-0.5">
+                +{progressionUpdate.xpGained} XP · {progressionUpdate.rankLabel}
+              </div>
+            </div>
+            {progressionUpdate.mmrDelta !== 0 && (
+              <div
+                className={`text-right font-mono-num font-extrabold text-sm ${
+                  progressionUpdate.mmrDelta > 0 ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {progressionUpdate.mmrDelta > 0
+                  ? `+${progressionUpdate.mmrDelta}`
+                  : progressionUpdate.mmrDelta}{' '}
+                MMR
+              </div>
+            )}
+          </div>
+        )}
 
         {mvp && (
           <div className="p-3 bg-[#090e19] border border-amber-400/50 sci-chamfer-sm text-xs text-slate-300 space-y-1">

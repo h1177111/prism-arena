@@ -47,6 +47,9 @@ import {
 } from './components/tacticalUiData.ts';
 import { SettingsModal, TutorialModal } from './components/SettingsTutorialModals.tsx';
 import { PoseDebugViewerModal } from './components/PoseDebugViewerModal.tsx';
+import { CareerHubModal } from './components/CareerHubModal.tsx';
+import { fetchCurrentUser, reportLocalMatch } from './game/accountApi.ts';
+import type { CustomMatchRules, PlayerProfileDto } from './shared/progression.ts';
 
 const INITIAL_HUD: EngineHudFrame = {
   mapId: DEFAULT_MAP_ID,
@@ -199,6 +202,17 @@ export default function App() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
   const [showSettings, setShowSettings] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
+  const [careerTab, setCareerTab] = useState<'overview' | 'operators' | 'history' | 'leaderboard' | null>(null);
+  const [accountProfile, setAccountProfile] = useState<PlayerProfileDto | null>(null);
+  const [progressionUpdate, setProgressionUpdate] = useState<{
+    xpGained: number;
+    mmrDelta: number;
+    newLevel: number;
+    newMmr: number;
+    rankLabel: string;
+  } | null>(null);
+  const activeCustomRulesRef = useRef<Partial<CustomMatchRules> | undefined>(undefined);
+  const reportedLocalMatchIdRef = useRef<number>(0);
   const [showPoseDebug, setShowPoseDebug] = useState(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('dev') === '1'
   );
@@ -225,7 +239,7 @@ export default function App() {
   const savedLoadoutsRef = useRef(savedLoadouts);
   savedLoadoutsRef.current = savedLoadouts;
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = showSettings || showTutorial || showPoseDebug;
+  modalOpenRef.current = showSettings || showTutorial || showPoseDebug || careerTab !== null;
   const bannerTimerRef = useRef<number | null>(null);
   const lastReactSnapshotAtRef = useRef<number>(0);
   const lastSnapshotKeyRef = useRef<string>('');
@@ -351,6 +365,17 @@ export default function App() {
         setChatMessages((prev) => [...prev, msg.message].slice(-24));
       } else if (msg.type === 'report_ack') {
         showBanner(`Report submitted (${msg.reason.replace('_', ' ')})`);
+      } else if (msg.type === 'progression_update') {
+        setProgressionUpdate({
+          xpGained: msg.xpGained,
+          mmrDelta: msg.mmrDelta,
+          newLevel: msg.newLevel,
+          newMmr: msg.newMmr,
+          rankLabel: msg.rankLabel,
+        });
+        fetchCurrentUser().then((res) => {
+          if (res.authenticated && res.profile) setAccountProfile(res.profile);
+        });
       }
     },
     [showBanner, syncPhaseFromSnapshot]
@@ -369,11 +394,17 @@ export default function App() {
   }, []);
 
   const startGame = useCallback(
-    (roomOpts?: { createPrivate?: boolean; roomCode?: string }) => {
+    (roomOpts?: {
+      createPrivate?: boolean;
+      roomCode?: string;
+      customRules?: Partial<CustomMatchRules>;
+    }) => {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
       setRoomError(null);
+      setProgressionUpdate(null);
+      activeCustomRulesRef.current = roomOpts?.customRules;
       joinedRef.current = true;
       const useSiegeLobby = !AUTOSTART;
       setPhase(useSiegeLobby ? 'lobby' : 'playing');
@@ -386,10 +417,60 @@ export default function App() {
         useSiegeLobby,
         createPrivate: roomOpts?.createPrivate,
         roomCode: roomOpts?.roomCode,
+        customRules: roomOpts?.customRules,
       });
     },
     [sendMessage, setPhase]
   );
+
+  // Load persisted server account profile on mount (graceful Guest fallback when unauthenticated/offline)
+  useEffect(() => {
+    fetchCurrentUser().then((res) => {
+      if (res.authenticated && res.profile) {
+        setAccountProfile(res.profile);
+        setCallsign(res.profile.displayName);
+      }
+    });
+  }, []);
+
+  // When running in local/offline bot session while authenticated, report match completion to server DB
+  useEffect(() => {
+    if (
+      phase !== 'gameover' ||
+      !snapshot ||
+      !localPlayerId ||
+      !accountProfile ||
+      !localSessionRef.current ||
+      reportedLocalMatchIdRef.current === snapshot.matchId
+    ) {
+      return;
+    }
+    const me = snapshot.players.find((p) => p.id === localPlayerId);
+    if (!me) return;
+    reportedLocalMatchIdRef.current = snapshot.matchId;
+    const myTeam = me.team;
+    const roundsWon = myTeam === 'cobalt' ? snapshot.teamScores.cobalt : snapshot.teamScores.crimson;
+    const roundsLost = myTeam === 'cobalt' ? snapshot.teamScores.crimson : snapshot.teamScores.cobalt;
+    reportLocalMatch({
+      matchId: snapshot.matchId,
+      playlist: snapshot.mode === 'classic' ? 'classic' : (snapshot.rules?.playlist ?? 'versus_bots'),
+      objectiveMode: snapshot.rules?.objectiveMode ?? 'bomb',
+      mapId: snapshot.mapId,
+      operatorId: me.operatorId,
+      won: snapshot.winner === myTeam,
+      draw: snapshot.winner === 'draw',
+      roundsWon,
+      roundsLost,
+      kills: me.kills,
+      deaths: me.deaths,
+      headshots: 0,
+      plants: me.plants ?? 0,
+      defuses: me.defuses ?? 0,
+    }).then((res) => {
+      if (res.profile) setAccountProfile(res.profile);
+      if (res.outcome) setProgressionUpdate(res.outcome);
+    });
+  }, [phase, snapshot, localPlayerId, accountProfile]);
 
   const handleHostControl = useCallback(
     (action: 'lock_room' | 'start_match', locked?: boolean) => {
@@ -399,13 +480,20 @@ export default function App() {
   );
 
   const handleRestartMatch = useCallback(() => {
+    setProgressionUpdate(null);
     const useSiegeLobby = !AUTOSTART;
     setPhase(useSiegeLobby ? 'lobby' : 'playing');
     sendMessage({
       type: 'restart',
       mode: gameModeRef.current,
       useSiegeLobby,
+      customRules: activeCustomRulesRef.current,
     });
+  }, [sendMessage, setPhase]);
+
+  const handleVoteSurrender = useCallback(() => {
+    sendMessage({ type: 'surrender_vote', vote: true });
+    setPhase('playing');
   }, [sendMessage, setPhase]);
 
   const handleVoteMap = useCallback(
@@ -918,7 +1006,9 @@ export default function App() {
           onGameModeChange={setGameMode}
           featuredOperatorId={featuredOperatorId}
           onChangeFeaturedOperator={handleSetFeaturedOperator}
+          profile={accountProfile}
           onSelectTab={handleSelectTopTab}
+          onOpenCareer={(t) => setCareerTab(t ?? 'overview')}
           onOpenRange={handleEnterRange}
           onOpenSettings={() => setShowSettings(true)}
           onOpenTutorial={() => setShowTutorial(true)}
@@ -1042,7 +1132,21 @@ export default function App() {
           onResume={() => setPhase('playing')}
           onRestart={handleRestartMatch}
           onOpenSettings={() => setShowSettings(true)}
+          onVoteSurrender={handleVoteSurrender}
+          canSurrender={snapshot?.mode === 'tactical'}
           onExitTitle={() => setPhase('title')}
+        />
+      )}
+
+      {careerTab !== null && (
+        <CareerHubModal
+          profile={accountProfile}
+          initialTab={careerTab}
+          onProfileChange={(next) => {
+            setAccountProfile(next);
+            if (next) setCallsign(next.displayName);
+          }}
+          onClose={() => setCareerTab(null)}
         />
       )}
 
@@ -1076,6 +1180,7 @@ export default function App() {
         <GameOverModal
           snapshot={snapshot}
           localPlayerId={localPlayerId}
+          progressionUpdate={progressionUpdate}
           onPlayAgain={handleRestartMatch}
           onVoteRematch={handleVoteRematch}
           onExitTitle={() => setPhase('title')}

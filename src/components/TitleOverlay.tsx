@@ -5,7 +5,15 @@ import {
   OPERATORS,
   type OperatorId,
 } from '../shared/operators.ts';
-import type { GameMode, TeamId } from '../shared/types.ts';
+import {
+  getDefaultRulesForPlaylist,
+  type BotDifficulty,
+  type CustomMatchRules,
+  type PlayerProfileDto,
+  type PlaylistType,
+  type TacticalObjectiveMode,
+} from '../shared/progression.ts';
+import type { GameMode, MapId, TeamId } from '../shared/types.ts';
 import { MainTopNav, type MainNavTab } from './MainTopNav.tsx';
 import { OperatorEmblem } from './OperatorEmblem.tsx';
 import {
@@ -18,7 +26,7 @@ import {
   SquadIconSvg,
 } from './TacticalIcons.tsx';
 
-type PlaylistId = 'tactical' | 'classic' | 'private' | 'range' | 'tutorial';
+type MenuPlaylistId = PlaylistType;
 
 interface TitleOverlayProps {
   callsign: string;
@@ -29,18 +37,24 @@ interface TitleOverlayProps {
   onGameModeChange: (mode: GameMode) => void;
   featuredOperatorId: OperatorId;
   onChangeFeaturedOperator: (id: OperatorId) => void;
+  profile: PlayerProfileDto | null;
   onSelectTab: (tab: 'combat' | 'operators') => void;
+  onOpenCareer: (tab?: 'overview' | 'operators' | 'history' | 'leaderboard') => void;
   onOpenRange: () => void;
   onOpenSettings?: () => void;
   onOpenTutorial?: () => void;
-  onStart: (roomOpts?: { createPrivate?: boolean; roomCode?: string }) => void;
+  onStart: (roomOpts?: {
+    createPrivate?: boolean;
+    roomCode?: string;
+    customRules?: Partial<CustomMatchRules>;
+  }) => void;
   activeCombatants: number;
   touchEnabled: boolean;
   roomError?: string | null;
 }
 
 const PLAYLIST_ITEMS: ReadonlyArray<{
-  id: PlaylistId;
+  id: MenuPlaylistId;
   label: string;
   sublabel: string;
   cardTitle: string;
@@ -50,54 +64,74 @@ const PLAYLIST_ITEMS: ReadonlyArray<{
   accent: 'yellow' | 'blue';
 }> = [
   {
-    id: 'tactical',
-    label: 'Tactical Breach (5v5)',
-    sublabel: '5v5 · Bomb · Prep/Action',
-    cardTitle: 'TACTICAL BREACH',
-    badge: '5v5 · BOMB',
-    cta: 'PLAY · TACTICAL BREACH',
+    id: 'quick_match',
+    label: 'Quick Match',
+    sublabel: '5v5 · Fast Timers · No Bans',
+    cardTitle: 'QUICK MATCH',
+    badge: '5v5 · TACTICAL',
+    cta: 'PLAY · QUICK MATCH',
+    preview: 'previews/map_harbor.png',
+    accent: 'yellow',
+  },
+  {
+    id: 'unranked',
+    label: 'Unranked',
+    sublabel: '5v5 · Full Siege Rules & Bans',
+    cardTitle: 'UNRANKED BREACH',
+    badge: '5v5 · STANDARD',
+    cta: 'PLAY · UNRANKED',
     preview: 'previews/map_foundry.png',
     accent: 'yellow',
   },
   {
+    id: 'ranked',
+    label: 'Ranked',
+    sublabel: '5v5 · MMR & Prism Tiers',
+    cardTitle: 'RANKED SEASON 01',
+    badge: 'COMPETITIVE · MMR',
+    cta: 'QUEUE · RANKED',
+    preview: 'previews/map_observatory.png',
+    accent: 'yellow',
+  },
+  {
+    id: 'versus_bots',
+    label: 'Versus Bots',
+    sublabel: '5v5 · Selectable AI Tier',
+    cardTitle: 'VERSUS BOTS',
+    badge: 'PVE · TACTICAL AI',
+    cta: 'DEPLOY · VS BOTS',
+    preview: 'previews/map_annex.png',
+    accent: 'blue',
+  },
+  {
+    id: 'custom',
+    label: 'Custom Match',
+    sublabel: 'Rules · Map Pool · Private Code',
+    cardTitle: 'CUSTOM MATCH',
+    badge: 'HOST RULES',
+    cta: 'CREATE CUSTOM LOBBY',
+    preview: 'previews/map_estate.png',
+    accent: 'blue',
+  },
+  {
+    id: 'arcade',
+    label: 'Arcade Blitz',
+    sublabel: '5v5 · First to 2 · Fast Action',
+    cardTitle: 'ARCADE BLITZ',
+    badge: 'SHORT VARIANT',
+    cta: 'PLAY · ARCADE BLITZ',
+    preview: 'previews/map_harbor.png',
+    accent: 'blue',
+  },
+  {
     id: 'classic',
-    label: 'Classic Skirmish (8v8)',
+    label: 'Classic Skirmish',
     sublabel: '8v8 · Team Deathmatch',
     cardTitle: 'CLASSIC SKIRMISH',
     badge: '8v8 · TDM',
     cta: 'PLAY · CLASSIC SKIRMISH',
     preview: 'previews/map_labyrinth.png',
     accent: 'blue',
-  },
-  {
-    id: 'private',
-    label: 'Private Room',
-    sublabel: 'Custom Code · Host Controls',
-    cardTitle: 'PRIVATE ROOM',
-    badge: 'CUSTOM LOBBY',
-    cta: 'CREATE PRIVATE ROOM',
-    preview: 'previews/map_annex.png',
-    accent: 'blue',
-  },
-  {
-    id: 'range',
-    label: 'Firing Range',
-    sublabel: 'Optics & Recoil Lab',
-    cardTitle: 'FIRING RANGE',
-    badge: 'SOLO DRILL',
-    cta: 'ENTER FIRING RANGE',
-    preview: 'previews/map_estate.png',
-    accent: 'blue',
-  },
-  {
-    id: 'tutorial',
-    label: 'Tutorial',
-    sublabel: 'Breach & Intel Briefing',
-    cardTitle: 'TACTICAL BRIEFING',
-    badge: 'TRAINING',
-    cta: 'OPEN TUTORIAL',
-    preview: 'previews/map_foundry.png',
-    accent: 'yellow',
   },
 ];
 
@@ -110,22 +144,28 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onGameModeChange,
   featuredOperatorId,
   onChangeFeaturedOperator,
+  profile,
   onSelectTab,
+  onOpenCareer,
   onOpenRange,
   onOpenSettings,
   onOpenTutorial,
   onStart,
-  activeCombatants,
   touchEnabled,
   roomError,
 }) => {
-  const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistId>(
-    gameMode === 'classic' ? 'classic' : 'tactical'
+  const [selectedPlaylist, setSelectedPlaylist] = useState<MenuPlaylistId>(
+    gameMode === 'classic' ? 'classic' : 'quick_match'
   );
-  const [activeNavDrawer, setActiveNavDrawer] = useState<'none' | 'training' | 'career' | 'squad'>('none');
+  const [customRules, setCustomRules] = useState<CustomMatchRules>(() =>
+    getDefaultRulesForPlaylist('quick_match')
+  );
+  const [showCustomConfig, setShowCustomConfig] = useState(false);
+  const [activeNavDrawer, setActiveNavDrawer] = useState<'none' | 'training' | 'squad'>('none');
   const [joinCode, setJoinCode] = useState('');
 
-  const profile = useMemo(() => loadLocalProfile(), []);
+  const localFallback = useMemo(() => loadLocalProfile(), []);
+  const displayLevel = profile?.clearance.level ?? localFallback.level;
   const featuredOp = OPERATORS[featuredOperatorId];
   const featuredMeta = OPERATOR_UI_META[featuredOperatorId];
 
@@ -142,30 +182,41 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     onChangeFeaturedOperator(OPERATOR_LIST[nextIdx]!.id);
   };
 
-  const handleSelectPlaylist = (id: PlaylistId) => {
+  const handleSelectPlaylist = (id: MenuPlaylistId) => {
     setSelectedPlaylist(id);
-    if (id === 'tactical') onGameModeChange('tactical');
-    else if (id === 'classic') onGameModeChange('classic');
+    setCustomRules(getDefaultRulesForPlaylist(id));
+    setShowCustomConfig(id === 'custom');
+    if (id === 'classic') onGameModeChange('classic');
+    else onGameModeChange('tactical');
+  };
+
+  const toggleMapInPool = (mapId: MapId) => {
+    setCustomRules((prev) => {
+      const has = prev.mapPool.includes(mapId);
+      if (has && prev.mapPool.length <= 1) return prev;
+      return {
+        ...prev,
+        mapPool: has ? prev.mapPool.filter((m) => m !== mapId) : [...prev.mapPool, mapId],
+      };
+    });
   };
 
   const handleLaunchPrimary = () => {
-    if (selectedPlaylist === 'tactical') {
-      onGameModeChange('tactical');
-      onStart();
-    } else if (selectedPlaylist === 'classic') {
+    if (selectedPlaylist === 'classic') {
       onGameModeChange('classic');
       onStart();
-    } else if (selectedPlaylist === 'private') {
-      if (joinCode.trim().length >= 4) {
-        onStart({ roomCode: joinCode.trim() });
-      } else {
-        onStart({ createPrivate: true });
-      }
-    } else if (selectedPlaylist === 'range') {
-      onOpenRange();
-    } else if (selectedPlaylist === 'tutorial') {
-      onOpenTutorial?.();
+      return;
     }
+    onGameModeChange('tactical');
+    if (selectedPlaylist === 'custom') {
+      if (joinCode.trim().length >= 4) {
+        onStart({ roomCode: joinCode.trim(), customRules });
+      } else {
+        onStart({ createPrivate: true, customRules });
+      }
+      return;
+    }
+    onStart({ customRules });
   };
 
   const handleTopNav = (tab: MainNavTab) => {
@@ -177,18 +228,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     } else if (tab === 'training') {
       setActiveNavDrawer((prev) => (prev === 'training' ? 'none' : 'training'));
     } else if (tab === 'career') {
-      setActiveNavDrawer((prev) => (prev === 'career' ? 'none' : 'career'));
+      setActiveNavDrawer('none');
+      onOpenCareer('overview');
     } else if (tab === 'settings') {
       onOpenSettings?.();
     }
   };
 
-  const topActiveTab: MainNavTab =
-    activeNavDrawer === 'training'
-      ? 'training'
-      : activeNavDrawer === 'career'
-        ? 'career'
-        : 'play';
+  const topActiveTab: MainNavTab = activeNavDrawer === 'training' ? 'training' : 'play';
+
+  const dailyList = profile?.dailyChallenges ?? [
+    { id: 'g1', title: 'Breach 2 Soft Walls', metric: 'walls_breached' as const, progress: 0, target: 2, xpReward: 250, completed: false },
+    { id: 'g2', title: 'Complete 2 Tactical Matches', metric: 'matches_played' as const, progress: 0, target: 2, xpReward: 250, completed: false },
+    { id: 'g3', title: 'Score 6 Eliminations', metric: 'eliminations' as const, progress: 0, target: 6, xpReward: 300, completed: false },
+  ];
+  const completedDrills = dailyList.filter((d) => d.completed).length;
 
   return (
     <div
@@ -204,8 +258,11 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         activeTab={topActiveTab}
         squadCount={1}
         squadMax={5}
-        level={profile.level}
+        level={displayLevel}
+        rankLabel={profile?.ranked.label}
+        accountName={profile?.displayName ?? null}
         onSelectTab={handleTopNav}
+        onClickCareer={() => onOpenCareer('overview')}
         onClickSquad={() =>
           setActiveNavDrawer((prev) => (prev === 'squad' ? 'none' : 'squad'))
         }
@@ -286,11 +343,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               <div className="bg-[#080e1c]/92 border border-slate-700/85 border-l-2 border-l-amber-400 p-3 space-y-2.5 shadow-[0_14px_34px_rgba(2,6,14,0.82)]">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
                   <span className="text-[10px] font-mono-num font-bold uppercase tracking-[0.16em] text-amber-300">
-                    {activeNavDrawer === 'training'
-                      ? 'TRAINING GROUNDS'
-                      : activeNavDrawer === 'career'
-                        ? 'CAREER & SERVICE RECORD'
-                        : 'SQUAD & CALLSIGN'}
+                    {activeNavDrawer === 'training' ? 'TRAINING GROUNDS' : 'SQUAD & CALLSIGN'}
                   </span>
                   <button
                     type="button"
@@ -327,43 +380,6 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                         Breach & drone basics
                       </div>
                     </button>
-                  </div>
-                )}
-
-                {activeNavDrawer === 'career' && (
-                  <div className="space-y-2 text-[11px] font-mono-num">
-                    <div className="grid grid-cols-3 gap-1.5 text-center">
-                      <div className="bg-[#0b1322] border border-slate-800 py-1.5">
-                        <div className="text-[9px] text-slate-400">LEVEL</div>
-                        <div className="text-sm font-display font-extrabold text-amber-300">
-                          {profile.level}
-                        </div>
-                      </div>
-                      <div className="bg-[#0b1322] border border-slate-800 py-1.5">
-                        <div className="text-[9px] text-slate-400">MATCHES</div>
-                        <div className="text-sm font-display font-extrabold text-sky-300">
-                          {profile.matchesPlayed}
-                        </div>
-                      </div>
-                      <div className="bg-[#0b1322] border border-slate-800 py-1.5">
-                        <div className="text-[9px] text-slate-400">DRILLS</div>
-                        <div className="text-sm font-display font-extrabold text-slate-100">
-                          {profile.drillsCompleted}/3
-                        </div>
-                      </div>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] text-slate-400">
-                        <span>SEASON 01 PASS XP</span>
-                        <span className="text-amber-300">{profile.xpPct}%</span>
-                      </div>
-                      <div className="h-1.5 bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-sky-400 to-amber-400"
-                          style={{ width: `${profile.xpPct}%` }}
-                        />
-                      </div>
-                    </div>
                   </div>
                 )}
 
@@ -464,17 +480,179 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               </button>
             </div>
 
-            {/* Inline Private Room Controls when Private Room playlist is selected */}
-            {selectedPlaylist === 'private' && (
-              <div className="bg-[#080e1b]/92 border border-sky-500/45 p-2 space-y-1.5">
-                <div className="flex items-center gap-1.5">
+            {/* Contextual Objective / Bot Difficulty / Custom Rules Strip */}
+            {(selectedPlaylist === 'quick_match' || selectedPlaylist === 'versus_bots') && (
+              <div className="bg-[#080e1b]/92 border border-slate-700/80 p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9px] font-mono-num uppercase text-slate-400">OBJECTIVE</span>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'bomb', label: 'Bomb' },
+                        { id: 'secure_zone', label: 'Secure' },
+                        { id: 'hostage', label: 'VIP' },
+                      ] as const
+                    ).map((o) => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() =>
+                          setCustomRules((prev) => ({
+                            ...prev,
+                            objectiveMode: o.id as TacticalObjectiveMode,
+                          }))
+                        }
+                        className={`px-2 py-0.5 text-[9px] font-mono-num font-bold uppercase border cursor-pointer ${
+                          customRules.objectiveMode === o.id
+                            ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                            : 'border-slate-700 bg-[#0b1222] text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {selectedPlaylist === 'versus_bots' && (
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[9px] font-mono-num uppercase text-slate-400">BOT AI</span>
+                    <div className="flex items-center gap-1">
+                      {(['recruit', 'tactical', 'veteran'] as const).map((diff) => (
+                        <button
+                          key={diff}
+                          type="button"
+                          onClick={() =>
+                            setCustomRules((prev) => ({
+                              ...prev,
+                              botDifficulty: diff as BotDifficulty,
+                            }))
+                          }
+                          className={`px-2 py-0.5 text-[9px] font-mono-num font-bold uppercase border cursor-pointer ${
+                            customRules.botDifficulty === diff
+                              ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                              : 'border-slate-700 bg-[#0b1222] text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {diff}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Inline Custom Match Rules & Private Room Controls */}
+            {selectedPlaylist === 'custom' && showCustomConfig && (
+              <div className="bg-[#080e1b]/95 border border-sky-500/55 p-2 space-y-1.5 text-[10px] font-mono-num">
+                <div className="flex items-center justify-between">
+                  <span className="text-sky-300 font-bold uppercase">CUSTOM RULES</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomRules((prev) => ({ ...prev, bansEnabled: !prev.bansEnabled }))
+                      }
+                      className={`px-1.5 py-0.5 border cursor-pointer ${
+                        customRules.bansEnabled
+                          ? 'border-amber-400 text-amber-200 bg-amber-400/15'
+                          : 'border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      BANS {customRules.bansEnabled ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomRules((prev) => ({ ...prev, friendlyFire: !prev.friendlyFire }))
+                      }
+                      className={`px-1.5 py-0.5 border cursor-pointer ${
+                        customRules.friendlyFire
+                          ? 'border-amber-400 text-amber-200 bg-amber-400/15'
+                          : 'border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      FF {customRules.friendlyFire ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  <label className="bg-[#060a14] border border-slate-800 px-1.5 py-1 flex flex-col">
+                    <span className="text-[8px] text-slate-400">ROUNDS</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={6}
+                      value={customRules.roundsToWin}
+                      onChange={(e) =>
+                        setCustomRules((p) => ({
+                          ...p,
+                          roundsToWin: Math.max(2, Math.min(6, Number(e.target.value) || 4)),
+                        }))
+                      }
+                      className="bg-transparent text-amber-300 font-bold focus:outline-none w-full"
+                    />
+                  </label>
+                  <label className="bg-[#060a14] border border-slate-800 px-1.5 py-1 flex flex-col">
+                    <span className="text-[8px] text-slate-400">PREP (S)</span>
+                    <input
+                      type="number"
+                      min={15}
+                      max={60}
+                      value={customRules.prepSec}
+                      onChange={(e) =>
+                        setCustomRules((p) => ({
+                          ...p,
+                          prepSec: Math.max(15, Math.min(60, Number(e.target.value) || 45)),
+                        }))
+                      }
+                      className="bg-transparent text-sky-300 font-bold focus:outline-none w-full"
+                    />
+                  </label>
+                  <label className="bg-[#060a14] border border-slate-800 px-1.5 py-1 flex flex-col">
+                    <span className="text-[8px] text-slate-400">ACTION (S)</span>
+                    <input
+                      type="number"
+                      min={60}
+                      max={300}
+                      value={customRules.actionSec}
+                      onChange={(e) =>
+                        setCustomRules((p) => ({
+                          ...p,
+                          actionSec: Math.max(60, Math.min(300, Number(e.target.value) || 180)),
+                        }))
+                      }
+                      className="bg-transparent text-sky-300 font-bold focus:outline-none w-full"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {MAP_LIST.map((m) => {
+                    const active = customRules.mapPool.includes(m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => toggleMapInPool(m.id)}
+                        className={`px-1.5 py-0.5 text-[8px] uppercase border cursor-pointer ${
+                          active
+                            ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                            : 'border-slate-800 text-slate-500'
+                        }`}
+                      >
+                        {m.id}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5 pt-0.5">
                   <button
                     type="button"
                     data-testid="create-private-room-btn"
-                    onClick={() => onStart({ createPrivate: true })}
-                    className="px-2.5 py-1.5 text-[10px] font-mono-num font-bold uppercase tracking-wider bg-sky-500/20 border border-sky-400/70 text-sky-200 hover:bg-sky-500/30 cursor-pointer shrink-0"
+                    onClick={() => onStart({ createPrivate: true, customRules })}
+                    className="px-2 py-1 text-[9px] font-bold uppercase bg-sky-500/20 border border-sky-400/70 text-sky-200 hover:bg-sky-500/30 cursor-pointer shrink-0"
                   >
-                    Host New
+                    Host
                   </button>
                   <input
                     type="text"
@@ -484,14 +662,14 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                       setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
                     }
                     placeholder="ROOM CODE"
-                    className="flex-1 min-w-0 px-2 py-1.5 text-[11px] font-mono-num uppercase tracking-widest text-slate-100 bg-[#060a14] border border-slate-700 focus:outline-none focus:border-amber-400"
+                    className="flex-1 min-w-0 px-2 py-1 text-[10px] uppercase tracking-widest text-slate-100 bg-[#060a14] border border-slate-700 focus:outline-none focus:border-amber-400"
                   />
                   <button
                     type="button"
                     data-testid="join-room-code-btn"
                     disabled={joinCode.trim().length < 4}
-                    onClick={() => onStart({ roomCode: joinCode.trim() })}
-                    className="px-2.5 py-1.5 text-[10px] font-mono-num font-bold uppercase bg-amber-400/20 border border-amber-400/75 text-amber-200 disabled:opacity-40 cursor-pointer shrink-0"
+                    onClick={() => onStart({ roomCode: joinCode.trim(), customRules })}
+                    className="px-2 py-1 text-[9px] font-bold uppercase bg-amber-400/20 border border-amber-400/75 text-amber-200 disabled:opacity-40 cursor-pointer shrink-0"
                   >
                     Join
                   </button>
@@ -519,21 +697,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                 {PLAYLIST_ITEMS.map((item) => {
                   const active = selectedPlaylist === item.id;
                   const testId =
-                    item.id === 'tactical'
+                    item.id === 'quick_match'
                       ? 'mode-tactical'
                       : item.id === 'classic'
                         ? 'mode-classic'
-                        : item.id === 'range'
-                          ? 'title-open-range-btn'
-                          : undefined;
+                        : `playlist-${item.id}`;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       data-testid={testId}
                       onClick={() => handleSelectPlaylist(item.id)}
-                      className={`px-2 py-1.5 text-left text-[10px] font-display font-bold uppercase tracking-wider border transition-colors cursor-pointer truncate ${
-                        item.id === 'tutorial' ? 'col-span-2' : ''
+                      className={`px-2 py-1 text-left text-[10px] font-display font-bold uppercase tracking-wider border transition-colors cursor-pointer truncate ${
+                        item.id === 'classic' ? 'col-span-2' : ''
                       } ${
                         active
                           ? item.accent === 'yellow'
@@ -553,54 +729,64 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
         {/* RIGHT COLUMN: Slim Translucent Rail (Never Obstructs Center 3D Operator) */}
         <div className="hidden md:flex flex-col justify-end gap-2 w-[238px] xl:w-[262px] pb-1 pointer-events-auto">
-          {/* Card 1: Daily Drills */}
-          <div className="bg-[#080e1c]/68 border border-slate-700/60 border-r-2 border-r-amber-400/80 p-2.5 space-y-1.5">
+          {/* Card 1: Daily Drills (Wired to Real Persisted Daily Challenges) */}
+          <button
+            type="button"
+            onClick={() => onOpenCareer('overview')}
+            className="text-left bg-[#080e1c]/68 border border-slate-700/60 border-r-2 border-r-amber-400/80 hover:border-amber-400/80 p-2.5 space-y-1.5 transition-colors cursor-pointer"
+          >
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-display font-bold uppercase tracking-[0.16em] text-amber-300">
                 DAILY DRILLS
               </span>
               <span className="text-[10px] font-mono-num text-slate-300 tabular-nums">
-                {profile.drillsCompleted}/3
+                {completedDrills}/{dailyList.length}
               </span>
             </div>
             <div className="space-y-1 text-[10px] text-slate-300">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate">Breach 2 Soft Walls</span>
-                <span className="font-mono-num text-sky-300 shrink-0">DONE</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate">Zero Optic in Firing Range</span>
-                <span className="font-mono-num text-amber-300 shrink-0">1/2</span>
-              </div>
+              {dailyList.slice(0, 2).map((ch) => (
+                <div key={ch.id} className="flex items-center justify-between gap-2">
+                  <span className="truncate">{ch.title}</span>
+                  <span
+                    className={`font-mono-num shrink-0 ${
+                      ch.completed ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {ch.completed ? 'DONE' : `${ch.progress}/${ch.target}`}
+                  </span>
+                </div>
+              ))}
             </div>
             <div className="h-1 bg-slate-800/90 overflow-hidden">
               <div
                 className="h-full bg-amber-400"
-                style={{ width: `${Math.round((profile.drillsCompleted / 3) * 100)}%` }}
+                style={{
+                  width: `${Math.round((completedDrills / Math.max(1, dailyList.length)) * 100)}%`,
+                }}
               />
             </div>
-          </div>
+          </button>
 
-          {/* Card 2: Mode Status */}
+          {/* Card 2: Ranked & Leaderboard Quick Card */}
           <button
             type="button"
-            onClick={() => onSelectTab('operators')}
+            onClick={() => onOpenCareer('leaderboard')}
             className="text-left bg-[#080e1c]/68 border border-slate-700/60 border-r-2 border-r-sky-400/80 hover:border-sky-400/75 p-2.5 space-y-1 transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-display font-bold uppercase tracking-[0.16em] text-sky-300">
-                MODE STATUS
+                {profile ? profile.ranked.label : 'GLOBAL RANKINGS'}
               </span>
               <span className="inline-flex items-center gap-1 text-[9px] font-mono-num text-emerald-300">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                ONLINE
+                {profile ? `${profile.ranked.mmr} MMR` : 'ONLINE'}
               </span>
             </div>
             <div className="text-[11px] font-mono-num text-slate-200 tabular-nums">
               5v5 Tactical · {MAP_LIST.length} Sectors · {OPERATOR_LIST.length} Ops
             </div>
             <div className="text-[10px] text-slate-400 truncate">
-              {OPERATOR_LIST.length} Active Units · Click to Customize Lab
+              {profile ? 'Click for Career & Global Leaderboard' : 'Guest Mode · Click to Sign In / Leaderboard'}
             </div>
           </button>
 

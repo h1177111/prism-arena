@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { ArenaSimulation } from '../shared/matchSimulation.ts';
-import type { ClientMessage, GameMode, MapId, ServerMessage } from '../shared/types.ts';
+import type { ClientMessage, CustomMatchRules, GameMode, MapId, ServerMessage } from '../shared/types.ts';
 import { validateClientMessage } from '../shared/validation.ts';
+import type { DatabaseRepository } from './database.ts';
 
 export interface ClientTransport {
   send: (msg: ServerMessage) => void;
@@ -13,12 +14,14 @@ export interface RoomSession {
   playerId: string;
   reconnectToken: string;
   transport: ClientTransport;
+  userId?: string | null;
 }
 
 interface ReconnectSlot {
   playerId: string;
   token: string;
   expiresAt: number;
+  userId?: string | null;
 }
 
 interface ManagedRoom {
@@ -29,6 +32,7 @@ interface ManagedRoom {
   sim: ArenaSimulation;
   clients: Map<string, ClientTransport>;
   tokens: Map<string, string>; // playerId -> token
+  userIds: Map<string, string>; // playerId -> authenticated userId
   reconnectSlots: Map<string, ReconnectSlot>; // token -> slot
   pendingJoinTransport: ClientTransport | null;
 }
@@ -57,12 +61,20 @@ function generateReconnectToken(): string {
 export class RoomManager {
   private rooms = new Map<string, ManagedRoom>();
   private reconnectGraceMs: number;
+  private db?: DatabaseRepository;
 
-  constructor(options?: { reconnectGraceMs?: number }) {
+  constructor(options?: { reconnectGraceMs?: number; db?: DatabaseRepository }) {
     this.reconnectGraceMs = options?.reconnectGraceMs ?? 60_000;
+    this.db = options?.db;
   }
 
-  private createRoom(code: string, isPrivate: boolean, mode: GameMode = 'tactical', mapId?: MapId): ManagedRoom {
+  private createRoom(
+    code: string,
+    isPrivate: boolean,
+    mode: GameMode = 'tactical',
+    mapId?: MapId,
+    customRules?: Partial<CustomMatchRules>
+  ): ManagedRoom {
     let roomRef: ManagedRoom | null = null;
     const sim = new ArenaSimulation(
       {
@@ -95,6 +107,46 @@ export class RoomManager {
       mode,
       mapId
     );
+    if (customRules) {
+      sim.setCustomRules(customRules);
+    }
+    sim.setOnMatchComplete((summary) => {
+      if (!this.db || !roomRef) return;
+      for (const p of summary.players) {
+        if (p.isBot) continue;
+        const uid = roomRef.userIds.get(p.playerId);
+        if (!uid) continue;
+        const outcome = this.db.recordMatchResult({
+          userId: uid,
+          matchId: summary.matchId,
+          playlist: summary.playlist,
+          objectiveMode: summary.objectiveMode,
+          mapId: summary.mapId,
+          operatorId: p.operatorId,
+          won: p.won,
+          draw: p.draw,
+          roundsWon: p.roundsWon,
+          roundsLost: p.roundsLost,
+          kills: p.kills,
+          deaths: p.deaths,
+          headshots: p.headshots,
+          plants: p.plants,
+          defuses: p.defuses,
+          wallsBreached: p.wallsBreached,
+        });
+        const transport = roomRef.clients.get(p.playerId);
+        if (outcome && transport) {
+          transport.send({
+            type: 'progression_update',
+            xpGained: outcome.xpGained,
+            mmrDelta: outcome.mmrDelta,
+            newLevel: outcome.newLevel,
+            newMmr: outcome.newMmr,
+            rankLabel: outcome.rankLabel,
+          });
+        }
+      }
+    });
     roomRef = {
       code,
       isPrivate,
@@ -103,6 +155,7 @@ export class RoomManager {
       sim,
       clients: new Map(),
       tokens: new Map(),
+      userIds: new Map(),
       reconnectSlots: new Map(),
       pendingJoinTransport: null,
     };
@@ -111,8 +164,15 @@ export class RoomManager {
     return roomRef;
   }
 
-  private getOrCreatePublicRoom(mode: GameMode = 'tactical', mapId?: MapId): ManagedRoom {
-    return this.rooms.get(PUBLIC_ROOM_CODE) ?? this.createRoom(PUBLIC_ROOM_CODE, false, mode, mapId);
+  private getOrCreatePublicRoom(
+    mode: GameMode = 'tactical',
+    mapId?: MapId,
+    customRules?: Partial<CustomMatchRules>
+  ): ManagedRoom {
+    return (
+      this.rooms.get(PUBLIC_ROOM_CODE) ??
+      this.createRoom(PUBLIC_ROOM_CODE, false, mode, mapId, customRules)
+    );
   }
 
   private syncRoomMeta(room: ManagedRoom): void {
@@ -127,7 +187,8 @@ export class RoomManager {
   public handleJoin(
     transport: ClientTransport,
     rawMsg: Extract<ClientMessage, { type: 'join' }>,
-    now = Date.now()
+    now = Date.now(),
+    authenticatedUserId: string | null = null
   ): RoomSession | null {
     const validated = validateClientMessage(rawMsg);
     if (!validated || validated.type !== 'join') {
@@ -142,7 +203,13 @@ export class RoomManager {
     let room: ManagedRoom;
     if (validated.createPrivate) {
       const code = generateRoomCode(this.rooms);
-      room = this.createRoom(code, true, validated.mode ?? 'tactical', validated.mapId);
+      room = this.createRoom(
+        code,
+        true,
+        validated.mode ?? 'tactical',
+        validated.mapId,
+        validated.customRules
+      );
     } else if (validated.roomCode) {
       const found = this.rooms.get(validated.roomCode.toUpperCase());
       if (!found) {
@@ -155,7 +222,11 @@ export class RoomManager {
       }
       room = found;
     } else {
-      room = this.getOrCreatePublicRoom(validated.mode ?? 'tactical', validated.mapId);
+      room = this.getOrCreatePublicRoom(
+        validated.mode ?? 'tactical',
+        validated.mapId,
+        validated.customRules
+      );
     }
 
     // Check reconnect token first (allowed even if room is locked!)
@@ -202,7 +273,11 @@ export class RoomManager {
         validated.preferredTeam,
         validated.mode,
         validated.operatorId,
-        { mapId: validated.mapId, useSiegeLobby: validated.useSiegeLobby }
+        {
+          mapId: validated.mapId,
+          useSiegeLobby: validated.useSiegeLobby,
+          customRules: validated.customRules,
+        }
       );
       if (!room.hostPlayerId) {
         room.hostPlayerId = playerId;
@@ -210,6 +285,9 @@ export class RoomManager {
       }
       room.clients.set(playerId, transport);
       room.tokens.set(playerId, token);
+      if (authenticatedUserId) {
+        room.userIds.set(playerId, authenticatedUserId);
+      }
       // Re-send welcome with final roomCode, token, and host status
       transport.send({
         type: 'welcome',
@@ -228,6 +306,7 @@ export class RoomManager {
       playerId,
       reconnectToken: token,
       transport,
+      userId: authenticatedUserId,
     };
   }
 
@@ -266,6 +345,16 @@ export class RoomManager {
       }
       this.applyHostControl(room, msg, now);
       return;
+    }
+
+    if (msg.type === 'report_player' && this.db) {
+      this.db.recordModerationLog({
+        userId: session.userId ?? null,
+        targetId: msg.targetPlayerId,
+        kind: 'player_report',
+        reason: msg.reason,
+        nowMs: now,
+      });
     }
 
     room.sim.handleClientMessage(session.playerId, msg, now);
@@ -320,6 +409,13 @@ export class RoomManager {
         this.broadcastRoomSnapshots(room, now);
         break;
       }
+      case 'set_rules': {
+        if (!msg.customRules) return;
+        room.sim.setCustomRules(msg.customRules);
+        room.sim.initMatch(room.sim.getMode(), room.sim.getMap().id, true);
+        this.broadcastRoomSnapshots(room, now);
+        break;
+      }
       case 'start_match': {
         room.sim.forceStartFromLobby(now);
         this.broadcastRoomSnapshots(room, now);
@@ -340,6 +436,7 @@ export class RoomManager {
       playerId: session.playerId,
       token,
       expiresAt: now + this.reconnectGraceMs,
+      userId: session.userId ?? room.userIds.get(session.playerId) ?? null,
     });
   }
 
@@ -359,6 +456,17 @@ export class RoomManager {
         if (now >= slot.expiresAt) {
           room.reconnectSlots.delete(token);
           room.tokens.delete(slot.playerId);
+          const snap = room.sim.buildSnapshot(now);
+          if (
+            this.db &&
+            slot.userId &&
+            snap.mode === 'tactical' &&
+            snap.phase === 'active' &&
+            snap.rules?.playlist === 'ranked'
+          ) {
+            this.db.recordAbandonPenalty(slot.userId, 'ranked_disconnect_timeout', now);
+          }
+          room.userIds.delete(slot.playerId);
           room.sim.removePlayer(slot.playerId);
           if (room.hostPlayerId === slot.playerId) {
             room.hostPlayerId = room.clients.keys().next().value ?? null;

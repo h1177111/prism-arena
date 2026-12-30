@@ -12,8 +12,11 @@ interface MainTopNavProps {
   squadCount?: number;
   squadMax?: number;
   level: number;
+  rankLabel?: string;
+  accountName?: string | null;
   onSelectTab: (tab: MainNavTab) => void;
   onClickSquad?: () => void;
+  onClickCareer?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -30,8 +33,11 @@ export const MainTopNav: React.FC<MainTopNavProps> = ({
   squadCount = 1,
   squadMax = 5,
   level,
+  rankLabel,
+  accountName,
   onSelectTab,
   onClickSquad,
+  onClickCareer,
   onOpenSettings,
 }) => {
   return (
@@ -95,13 +101,22 @@ export const MainTopNav: React.FC<MainTopNavProps> = ({
           </span>
         </button>
 
-        <div
-          className="flex items-center gap-1.5 px-2 py-0.5 bg-[#0c1322]/90 border border-amber-400/55 text-[11px] font-mono-num"
-          title={`Clearance Level ${level}`}
+        <button
+          type="button"
+          onClick={onClickCareer ?? (() => onSelectTab('career'))}
+          className="flex items-center gap-1.5 px-2 py-0.5 bg-[#0c1322]/90 border border-amber-400/55 hover:border-amber-300 text-[11px] font-mono-num transition-colors cursor-pointer"
+          title={`Clearance Level ${level}${rankLabel ? ` · ${rankLabel}` : ''}`}
         >
+          {accountName ? (
+            <span className="hidden sm:inline text-[10px] text-sky-300 font-bold uppercase max-w-[84px] truncate">
+              {accountName}
+            </span>
+          ) : (
+            <span className="hidden sm:inline text-[9px] text-slate-400 uppercase">GUEST</span>
+          )}
           <span className="text-[9px] uppercase tracking-wider text-slate-400">LVL</span>
           <span className="font-display font-extrabold text-amber-300 tabular-nums">{level}</span>
-        </div>
+        </button>
 
         <button
           type="button"

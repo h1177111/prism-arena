@@ -34,7 +34,11 @@ export class LocalArenaSession {
         msg.preferredTeam,
         msg.mode,
         msg.operatorId,
-        { mapId: msg.mapId, useSiegeLobby: msg.useSiegeLobby }
+        {
+          mapId: msg.mapId,
+          useSiegeLobby: msg.useSiegeLobby,
+          customRules: msg.customRules,
+        }
       );
       return;
     }

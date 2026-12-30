@@ -2,6 +2,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { IncomingMessage } from 'node:http';
 import type { ServerMessage } from '../shared/types.ts';
 import { MAX_CLIENT_MESSAGE_BYTES, validateClientMessage } from '../shared/validation.ts';
+import { SESSION_COOKIE_NAME, parseCookies, verifySignedSessionCookie } from './auth.ts';
+import type { DatabaseRepository } from './database.ts';
 import { RoomManager, type ClientTransport, type RoomSession } from './roomManager.ts';
 
 const RATE_LIMIT_PER_SEC = 75;
@@ -10,14 +12,16 @@ const RATE_LIMIT_BURST = 140;
 export class LaserGameServer {
   private wss: WebSocketServer;
   private rooms: RoomManager;
+  private db?: DatabaseRepository;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
 
-  constructor(wss: WebSocketServer) {
+  constructor(wss: WebSocketServer, db?: DatabaseRepository) {
     this.wss = wss;
-    this.rooms = new RoomManager();
+    this.db = db;
+    this.rooms = new RoomManager({ db });
 
-    this.wss.on('connection', (ws: WebSocket, _req: IncomingMessage) => {
-      this.handleConnection(ws);
+    this.wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
+      this.handleConnection(ws, req);
     });
 
     this.tickInterval = setInterval(() => this.rooms.step(), 50);
@@ -30,10 +34,20 @@ export class LaserGameServer {
     }
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, req: IncomingMessage): void {
     let session: RoomSession | null = null;
     let tokens = RATE_LIMIT_BURST;
     let lastTokenRefillAt = Date.now();
+
+    let authenticatedUserId: string | null = null;
+    if (this.db && req?.headers?.cookie) {
+      const cookies = parseCookies(req.headers.cookie);
+      const rawToken = verifySignedSessionCookie(cookies[SESSION_COOKIE_NAME]);
+      if (rawToken) {
+        const user = this.db.findUserBySessionToken(rawToken);
+        authenticatedUserId = user?.id ?? null;
+      }
+    }
 
     const transport: ClientTransport = {
       send: (msg: ServerMessage) => this.sendTo(ws, msg),
@@ -89,7 +103,7 @@ export class LaserGameServer {
           this.rooms.handleDisconnect(session, now);
           session = null;
         }
-        session = this.rooms.handleJoin(transport, msg, now);
+        session = this.rooms.handleJoin(transport, msg, now, authenticatedUserId);
         return;
       }
 

@@ -575,22 +575,38 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
             <div
               data-testid="hud-objective-pill"
               className={`px-2.5 py-1 bg-[#070b14]/88 border sci-chamfer-sm text-[10px] font-mono-num font-bold uppercase tracking-wider ${
-                tac.plantedSiteId
+                tac.plantedSiteId || tac.secureZone?.contested
                   ? 'border-rose-500/80 text-rose-200'
                   : isAttacker
                     ? 'border-amber-400/60 text-amber-200'
                     : 'border-sky-400/50 text-sky-200'
               }`}
             >
-              {tac.plantedSiteId
-                ? isAttacker
-                  ? 'PROTECT DEFUSER'
-                  : 'DISABLE DEFUSER'
-                : isAttacker
-                  ? tac.objectivesDiscovered
-                    ? 'PLANT AT SITE A/B'
-                    : 'LOCATE BOMB SITES'
-                  : 'DEFEND SITES A/B'}
+              {tac.objectiveMode === 'secure_zone' && tac.secureZone
+                ? tac.secureZone.contested
+                  ? `ZONE CONTESTED · ${Math.round(tac.secureZone.progress)}%`
+                  : tac.secureZone.securingTeam
+                    ? `SECURING ZONE · ${Math.round(tac.secureZone.progress)}%`
+                    : isAttacker
+                      ? `SECURE ZONE (${Math.round(tac.secureZone.progress)}%)`
+                      : 'DEFEND BIO ZONE'
+                : tac.objectiveMode === 'hostage' && tac.hostage
+                  ? tac.hostage.status === 'escorted'
+                    ? isAttacker
+                      ? 'ESCORT VIP TO EXTRACTION'
+                      : 'INTERCEPT VIP ESCORT'
+                    : isAttacker
+                      ? 'LOCATE & EXTRACT VIP [F]'
+                      : 'PROTECT VIP'
+                  : tac.plantedSiteId
+                    ? isAttacker
+                      ? 'PROTECT DEFUSER'
+                      : 'DISABLE DEFUSER'
+                    : isAttacker
+                      ? tac.objectivesDiscovered
+                        ? 'PLANT AT SITE A/B'
+                        : 'LOCATE BOMB SITES'
+                      : 'DEFEND SITES A/B'}
             </div>
           </div>
           {snapshot?.isPrivate && snapshot.roomCode && (
