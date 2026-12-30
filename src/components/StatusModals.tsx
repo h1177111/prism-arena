@@ -1,6 +1,7 @@
 import React from 'react';
 import { OPERATORS } from '../shared/operators.ts';
 import type { MatchSnapshot, ReportReason } from '../shared/types.ts';
+import { OperatorEmblem } from './OperatorEmblem.tsx';
 
 interface PauseModalProps {
   onResume: () => void;
@@ -93,10 +94,11 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
     .filter((p) => p.team === 'crimson')
     .sort((a, b) => b.score - a.score);
 
-  const isTactical = snapshot.mode === 'tactical' && snapshot.tactical;
+  const isTactical = snapshot.mode === 'tactical' && Boolean(snapshot.tactical);
+  const defuserCarrierId = snapshot.tactical?.defuserCarrierId ?? null;
 
-  const renderRoster = (title: string, roleTag: string | null, colorClass: string, list: typeof cobalt) => (
-    <div className="flex-1 min-w-0">
+  const renderRoster = (title: string, roleTag: string | null, colorClass: string, borderAccent: string, list: typeof cobalt) => (
+    <div className={`flex-1 min-w-0 ${isTactical ? `border-t-2 ${borderAccent} pt-2` : ''}`}>
       <div className="flex items-baseline justify-between mb-2">
         <div className={`text-sm font-display font-bold uppercase tracking-wider ${colorClass}`}>
           {title}
@@ -120,6 +122,7 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
           {list.map((p) => {
             const isMe = p.id === localPlayerId;
             const opName = OPERATORS[p.operatorId]?.codename ?? p.operatorId;
+            const hasDefuser = isTactical && defuserCarrierId === p.id;
             return (
               <tr
                 key={p.id}
@@ -127,10 +130,22 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
                   p.eliminated ? 'opacity-50 ' : ''
                 }${isMe ? 'bg-amber-400/15 text-amber-200 font-semibold' : 'text-slate-200'}`}
               >
-                <td className="py-1.5 truncate max-w-[115px]">
-                  {p.name} {isMe ? '· YOU' : ''}
+                <td className="py-1.5 truncate max-w-[125px]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="truncate">{p.name}{isMe ? ' · YOU' : ''}</span>
+                    {hasDefuser && (
+                      <span className="px-1 py-px text-[8px] font-mono-num font-bold bg-amber-400/20 border border-amber-400/70 text-amber-300 uppercase shrink-0">
+                        DEF
+                      </span>
+                    )}
+                  </span>
                 </td>
-                <td className="py-1.5 text-slate-300 font-mono-num text-[11px]">{opName}</td>
+                <td className="py-1.5 text-slate-300 font-mono-num text-[11px]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <OperatorEmblem operatorId={p.operatorId} size={20} eliminated={p.eliminated} />
+                    <span>{opName}</span>
+                  </span>
+                </td>
                 <td className="py-1.5 text-right font-mono-num">{p.kills}</td>
                 <td className="py-1.5 text-right font-mono-num">
                   {isTactical && p.eliminated ? 'ELIM' : p.deaths}
@@ -188,10 +203,10 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#060911]/88 p-4 anim-modal-backdrop">
       <div className="w-full max-w-4xl max-h-[88vh] overflow-y-auto sci-panel sci-chamfer sci-grid-bg sci-corner-brackets p-4 sm:p-6 anim-modal-card">
-        <div className="flex items-center justify-between mb-4 border-b border-cyan-500/20 pb-3">
+        <div className="flex items-center justify-between mb-4 border-b border-sky-500/25 pb-3">
           <h2 className="text-xl font-display font-bold text-slate-100">
             {isTactical
-              ? `Round ${snapshot.tactical!.roundNumber} · Rounds ${snapshot.teamScores.cobalt} – ${snapshot.teamScores.crimson}`
+              ? `Round ${snapshot.tactical!.roundNumber} · Blue ${snapshot.teamScores.cobalt} – ${snapshot.teamScores.crimson} Yellow`
               : `Arena Standings · ${snapshot.teamScores.cobalt} – ${snapshot.teamScores.crimson}`}
           </h2>
           <button
@@ -204,15 +219,17 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {renderRoster(
-            'Cobalt Team',
+            isTactical ? 'Blue Team' : 'Cobalt Team',
             isTactical ? (snapshot.tactical!.attackingTeam === 'cobalt' ? 'ATTACKERS' : 'DEFENDERS') : null,
-            'text-cyan-300',
+            isTactical ? 'text-sky-300' : 'text-cyan-300',
+            'border-sky-400/75',
             cobalt
           )}
           {renderRoster(
-            'Crimson Team',
+            isTactical ? 'Yellow Team' : 'Crimson Team',
             isTactical ? (snapshot.tactical!.attackingTeam === 'crimson' ? 'ATTACKERS' : 'DEFENDERS') : null,
-            'text-rose-300',
+            isTactical ? 'text-amber-300' : 'text-rose-300',
+            'border-amber-400/75',
             crimson
           )}
         </div>

@@ -11,8 +11,87 @@ import type {
 } from '../shared/types.ts';
 import type { ColorBlindMode } from '../shared/settings.ts';
 import { WEAPONS } from '../shared/types.ts';
+import { buildMatchBarSlots, formatChamberedAmmo } from '../shared/hudHelpers.ts';
 import type { EngineHudFrame } from '../game/LaserArenaEngine.ts';
+import { OperatorEmblem } from './OperatorEmblem.tsx';
 import { TouchControls } from './TouchControls.tsx';
+
+const StanceSilhouetteSvg: React.FC<{
+  crouching: boolean;
+  prone: boolean;
+  rappelling: boolean;
+  downed: boolean;
+}> = ({ crouching, prone, rappelling, downed }) => {
+  if (downed) {
+    return (
+      <svg viewBox="0 0 28 28" className="w-6 h-6 text-rose-400 shrink-0" fill="currentColor" aria-label="Downed">
+        <circle cx="9" cy="14" r="3" />
+        <path d="M 11 17 L 19 19 L 24 22 L 22 24 L 16 22 L 9 21 Z" />
+      </svg>
+    );
+  }
+  if (rappelling) {
+    return (
+      <svg viewBox="0 0 28 28" className="w-6 h-6 text-emerald-300 shrink-0" fill="currentColor" aria-label="Rappelling">
+        <line x1="14" y1="2" x2="14" y2="26" stroke="currentColor" strokeWidth="1.6" strokeDasharray="2 2" />
+        <circle cx="14" cy="8" r="2.8" />
+        <path d="M 11 12 L 17 12 L 18 19 L 15 24 L 13 19 L 10 24 L 9 19 Z" />
+      </svg>
+    );
+  }
+  if (prone) {
+    return (
+      <svg viewBox="0 0 28 28" className="w-6 h-6 text-sky-300 shrink-0" fill="currentColor" aria-label="Prone">
+        <circle cx="21" cy="17" r="2.6" />
+        <path d="M 4 21 L 17 18 L 22 21 L 21 23 L 15 21 L 4 23 Z" />
+      </svg>
+    );
+  }
+  if (crouching) {
+    return (
+      <svg viewBox="0 0 28 28" className="w-6 h-6 text-amber-300 shrink-0" fill="currentColor" aria-label="Crouching">
+        <circle cx="14" cy="9" r="2.8" />
+        <path d="M 11 13 L 17 13 L 19 19 L 16 24 L 13 24 L 14 20 L 11 20 L 10 24 L 8 23 L 10 17 Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 28 28" className="w-6 h-6 text-slate-200 shrink-0" fill="currentColor" aria-label="Standing">
+      <circle cx="14" cy="5.5" r="2.8" />
+      <path d="M 10.5 9.5 L 17.5 9.5 L 18 17 L 16 17 L 16.5 25 L 14.3 25 L 14 18 L 13.7 25 L 11.5 25 L 12 17 L 10 17 Z" />
+    </svg>
+  );
+};
+
+const WeaponSilhouetteSvg: React.FC<{ weapon: WeaponId }> = ({ weapon }) => {
+  switch (weapon) {
+    case 'scatter':
+      return (
+        <svg viewBox="0 0 72 22" className="w-16 h-5 text-slate-200 shrink-0" fill="currentColor" aria-hidden="true">
+          <path d="M 4 11 L 18 9 L 48 9 L 48 6 L 68 6 L 68 10 L 52 10 L 52 13 L 36 13 L 34 15 L 22 15 L 17 20 L 12 20 L 15 14 L 4 15 Z" />
+        </svg>
+      );
+    case 'rail':
+      return (
+        <svg viewBox="0 0 76 22" className="w-16 h-5 text-sky-200 shrink-0" fill="currentColor" aria-hidden="true">
+          <path d="M 2 12 L 16 9 L 28 9 L 28 5 L 44 5 L 44 9 L 74 9 L 74 11.5 L 46 12 L 42 15 L 33 15 L 31 20 L 26 20 L 27 14 L 16 14 L 6 17 L 2 16 Z" />
+        </svg>
+      );
+    case 'sidearm':
+      return (
+        <svg viewBox="0 0 48 22" className="w-11 h-5 text-amber-200 shrink-0" fill="currentColor" aria-hidden="true">
+          <path d="M 10 6 L 38 6 L 38 11 L 24 11 L 21 20 L 14 20 L 16 12 L 10 12 Z" />
+        </svg>
+      );
+    case 'pulse':
+    default:
+      return (
+        <svg viewBox="0 0 72 22" className="w-16 h-5 text-slate-100 shrink-0" fill="currentColor" aria-hidden="true">
+          <path d="M 4 10 L 18 8 L 30 8 L 30 5 L 39 5 L 39 8 L 68 8 L 68 11 L 48 12 L 46 19 L 41 19 L 42 13 L 28 13 L 25 20 L 20 20 L 22 13 L 4 14 Z" />
+        </svg>
+      );
+  }
+};
 
 interface GameHudProps {
   hud: EngineHudFrame;
@@ -277,10 +356,42 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         </div>
       )}
 
-      {/* Spectating Teammate Bar */}
+      {/* Spectating Teammate Card */}
       {hud.spectatingName && !hud.replayOverlay && hud.obsCamMode === 'none' && (
-        <div className="fixed bottom-32 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 sci-panel sci-chamfer-sm border border-amber-400/70 text-[11px] font-mono-num text-amber-200">
-          SPECTATING {hud.spectatingName.toUpperCase()} · [Q/E] SWITCH TEAMMATE · [5] CAMS/DRONES
+        <div
+          data-testid="spectator-card"
+          className={`fixed bottom-24 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 sci-panel sci-chamfer-sm border ${
+            hud.team === 'cobalt' ? 'border-sky-400/80' : 'border-amber-400/80'
+          }`}
+        >
+          {hud.spectatingOperatorId && (
+            <OperatorEmblem operatorId={hud.spectatingOperatorId} size={32} />
+          )}
+          <div className="min-w-[140px]">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-display font-bold text-slate-100 uppercase tracking-wide">
+                {hud.spectatingName}
+              </span>
+              <span className="text-[10px] font-mono-num text-slate-300 tabular-nums">
+                {Math.round(hud.spectatingHp)}/{hud.spectatingMaxHp} HP
+              </span>
+            </div>
+            <div className="h-1 bg-slate-800 overflow-hidden mt-1">
+              <div
+                className={`h-full ${hud.team === 'cobalt' ? 'bg-sky-400' : 'bg-amber-400'}`}
+                style={{
+                  width: `${Math.max(0, Math.min(100, (hud.spectatingHp / Math.max(1, hud.spectatingMaxHp)) * 100))}%`,
+                }}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[9px] font-mono-num text-slate-400 mt-1">
+              <span>
+                {hud.spectatingOperatorId ? OPERATORS[hud.spectatingOperatorId].codename.toUpperCase() : ''}{' '}
+                {hud.spectatingWeapon ? `· ${WEAPONS[hud.spectatingWeapon].name}` : ''}
+              </span>
+              <span className="text-sky-300">[Q/E] NEXT · [5] CAMS</span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -442,7 +553,54 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         </div>
       )}
 
-      {/* TOP-LEFT: Corner Radar Minimap */}
+      {/* TOP-LEFT: Tactical Breach compact reinforcement + objective pill | Classic Skirmish radar minimap */}
+      {isTactical && tac ? (
+        <div className="fixed top-2.5 left-2.5 sm:top-3 sm:left-4 z-20 flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5">
+            {!isAttacker && (
+              <div
+                data-testid="hud-reinforce-pool"
+                className="flex items-center gap-1.5 px-2.5 py-1 bg-[#070b14]/88 border border-sky-400/55 sci-chamfer-sm text-[11px] font-mono-num"
+              >
+                <svg viewBox="0 0 20 20" className="w-3.5 h-3.5 text-sky-300 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <rect x="3" y="3" width="14" height="14" rx="1" />
+                  <line x1="7" y1="3" x2="7" y2="17" />
+                  <line x1="13" y1="3" x2="13" y2="17" />
+                </svg>
+                <span className={defenderPool > 0 ? 'text-sky-200 font-bold tabular-nums' : 'text-slate-500 tabular-nums'}>
+                  {defenderPool}/10
+                </span>
+              </div>
+            )}
+            <div
+              data-testid="hud-objective-pill"
+              className={`px-2.5 py-1 bg-[#070b14]/88 border sci-chamfer-sm text-[10px] font-mono-num font-bold uppercase tracking-wider ${
+                tac.plantedSiteId
+                  ? 'border-rose-500/80 text-rose-200'
+                  : isAttacker
+                    ? 'border-amber-400/60 text-amber-200'
+                    : 'border-sky-400/50 text-sky-200'
+              }`}
+            >
+              {tac.plantedSiteId
+                ? isAttacker
+                  ? 'PROTECT DEFUSER'
+                  : 'DISABLE DEFUSER'
+                : isAttacker
+                  ? tac.objectivesDiscovered
+                    ? 'PLANT AT SITE A/B'
+                    : 'LOCATE BOMB SITES'
+                  : 'DEFEND SITES A/B'}
+            </div>
+          </div>
+          {snapshot?.isPrivate && snapshot.roomCode && (
+            <div className="inline-flex items-center gap-2 px-2 py-0.5 bg-[#070b14]/85 border border-slate-700/80 sci-chamfer-sm text-[9px] font-mono-num text-sky-300 w-fit">
+              <span>ROOM {snapshot.roomCode}</span>
+              {snapshot.roomLocked && <span className="text-amber-300">LOCKED</span>}
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="fixed top-2.5 left-2.5 sm:top-4 sm:left-4 z-20 flex flex-col gap-1">
         <div className="relative w-[62px] h-[62px] sm:w-[136px] sm:h-[136px] sci-panel sci-chamfer-sm overflow-hidden">
           <svg
@@ -719,8 +877,179 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           </span>
         </div>
       </div>
+      )}
 
-      {/* TOP-CENTER: Tactical Round / Score Cluster */}
+      {/* TOP-CENTER: Tactical Breach 5v5 Blue vs Yellow Emblem Bar (<6% height) | Classic Score Bar */}
+      {isTactical && tac ? (() => {
+        const blueSlots = buildMatchBarSlots(
+          snapshot?.players ?? [],
+          'cobalt',
+          hud.team,
+          localPlayerId,
+          tac.identifiedEnemyIds ?? [],
+          nowEpoch,
+          5
+        );
+        const yellowSlots = buildMatchBarSlots(
+          snapshot?.players ?? [],
+          'crimson',
+          hud.team,
+          localPlayerId,
+          tac.identifiedEnemyIds ?? [],
+          nowEpoch,
+          5
+        );
+        return (
+          <div
+            data-testid="tactical-match-bar"
+            className="fixed top-2 sm:top-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 max-w-[96vw]"
+          >
+            <div className="flex items-center gap-1 sm:gap-2 px-2 py-1 bg-[#070b14]/90 border border-slate-700/80 sci-chamfer-sm">
+              {/* 5 Blue Operator Emblem Tiles */}
+              <div className="hidden sm:flex items-center gap-1 pr-1.5 border-r border-sky-500/35">
+                {blueSlots.map((slot) => (
+                  <div
+                    key={slot.playerId}
+                    title={slot.unknown ? 'Unidentified' : `${slot.name} (${OPERATORS[slot.operatorId].codename})`}
+                    className={`relative rounded-xs p-0.5 ${
+                      slot.isLocal
+                        ? 'ring-1 ring-sky-300 bg-sky-500/20'
+                        : 'bg-sky-950/40'
+                    }`}
+                  >
+                    <OperatorEmblem
+                      operatorId={slot.operatorId}
+                      size={24}
+                      eliminated={!slot.alive}
+                      unknown={slot.unknown}
+                    />
+                    {slot.downed && (
+                      <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Blue Score */}
+              <div className="flex items-center gap-1 px-1.5 bg-sky-500/15 border border-sky-400/50 rounded-xs">
+                <span className="hidden md:inline text-[9px] font-mono-num uppercase text-sky-300">
+                  {tac.attackingTeam === 'cobalt' ? 'ATK' : 'DEF'}
+                </span>
+                <span
+                  key={`cobalt-${cobaltScore}`}
+                  data-testid="score-cobalt"
+                  className="text-base sm:text-xl font-display font-bold text-sky-300 tabular-nums leading-tight anim-score-bump"
+                >
+                  {cobaltScore}
+                </span>
+              </div>
+
+              {/* Center Round Clock / Post-Plant Red Fuse Bar */}
+              <div className="px-2 sm:px-3 text-center min-w-[92px] sm:min-w-[128px]">
+                {tac.plantedSiteId ? (
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between gap-1.5 text-[9px] font-mono-num font-bold uppercase text-rose-300">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                        ARMED
+                      </span>
+                      <span data-testid="round-clock" className="tabular-nums">
+                        {formatClock(tac.detonateRemainingSec)}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-rose-950/90 border border-rose-500/70 overflow-hidden">
+                      <div
+                        className="h-full bg-rose-500 transition-[width] duration-200"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, (tac.detonateRemainingSec / 45) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-center gap-1.5 text-[8px] sm:text-[9px] font-mono-num uppercase leading-none">
+                      <span data-testid="round-label" className="text-slate-400">
+                        R{tac.roundNumber}
+                      </span>
+                      <span className={isAttacker ? 'text-amber-300 font-bold' : 'text-sky-300 font-bold'}>
+                        {isAttacker ? 'ATK' : 'DEF'}
+                      </span>
+                      <span className="text-slate-300">
+                        {tac.roundPhase === 'prep' ? 'PREP' : tac.roundPhase === 'round_end' ? 'END' : 'ACTION'}
+                      </span>
+                    </div>
+                    <div
+                      data-testid="round-clock"
+                      className="text-sm sm:text-base font-mono-num font-bold leading-none mt-0.5 text-slate-100 tabular-nums"
+                    >
+                      {formatClock(tac.phaseTimeRemainingSec)}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Yellow Score */}
+              <div className="flex items-center gap-1 px-1.5 bg-amber-400/15 border border-amber-400/50 rounded-xs">
+                <span
+                  key={`crimson-${crimsonScore}`}
+                  data-testid="score-crimson"
+                  className="text-base sm:text-xl font-display font-bold text-amber-300 tabular-nums leading-tight anim-score-bump"
+                >
+                  {crimsonScore}
+                </span>
+                <span className="hidden md:inline text-[9px] font-mono-num uppercase text-amber-300">
+                  {tac.attackingTeam === 'crimson' ? 'ATK' : 'DEF'}
+                </span>
+              </div>
+
+              {/* 5 Yellow Operator Emblem Tiles */}
+              <div className="hidden sm:flex items-center gap-1 pl-1.5 border-l border-amber-400/35">
+                {yellowSlots.map((slot) => (
+                  <div
+                    key={slot.playerId}
+                    title={slot.unknown ? 'Unidentified' : `${slot.name} (${OPERATORS[slot.operatorId].codename})`}
+                    className={`relative rounded-xs p-0.5 ${
+                      slot.isLocal
+                        ? 'ring-1 ring-amber-300 bg-amber-400/20'
+                        : 'bg-amber-950/35'
+                    }`}
+                  >
+                    <OperatorEmblem
+                      operatorId={slot.operatorId}
+                      size={24}
+                      eliminated={!slot.alive}
+                      unknown={slot.unknown}
+                    />
+                    {slot.downed && (
+                      <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Active-Only Compact Tactical Alerts (zero clutter when idle) */}
+            <div className="flex items-center gap-1.5">
+              {tac.overtime && (
+                <span className="px-2 py-0.5 bg-amber-950/85 border border-amber-400/70 text-[9px] font-mono-num font-bold text-amber-200 uppercase">
+                  OVERTIME · FIRST TO 5
+                </span>
+              )}
+              {tac.defenderRunoutIds.length > 0 && (
+                <span className="px-2 py-0.5 bg-rose-950/90 border border-rose-400 text-[9px] font-mono-num font-bold text-rose-200 uppercase tracking-wider">
+                  DEFENDER DETECTED OUTSIDE
+                </span>
+              )}
+              {tac.repickLocked && tac.roundPhase === 'prep' && (
+                <span className="px-2 py-0.5 bg-slate-900/90 border border-amber-400/70 text-[9px] font-mono-num font-bold text-amber-300 uppercase">
+                  OPERATORS LOCKED
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })() : (
       <div className="fixed top-2.5 sm:top-4 left-[164px] sm:left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1">
         <div className="flex items-center gap-1 sm:gap-3 px-2 py-1 sm:px-4 sm:py-1.5 sci-panel sci-chamfer-sm">
           <div className="flex items-center gap-1 sm:gap-2">
@@ -737,66 +1066,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           </div>
 
           <div className="px-1.5 sm:px-3 border-x border-slate-700/80 text-center min-w-[68px] sm:min-w-[116px]">
-            {isTactical && tac ? (
-              <>
-                <div className="flex items-center justify-center gap-1 sm:gap-1.5">
-                  <span
-                    data-testid="round-label"
-                    className="text-[8px] sm:text-[10px] font-mono-num uppercase text-slate-400"
-                  >
-                    R{tac.roundNumber}
-                  </span>
-                  <span
-                    className={`text-[8px] sm:text-[10px] font-mono-num font-bold uppercase ${
-                      isAttacker ? 'text-orange-300' : 'text-cyan-300'
-                    }`}
-                  >
-                    {isAttacker ? 'ATK' : 'DEF'}
-                  </span>
-                  <span className="text-[8px] sm:text-[10px] font-mono-num uppercase text-amber-300">
-                    {tac.plantedSiteId
-                      ? 'ARMED'
-                      : tac.roundPhase === 'prep'
-                        ? 'PREP'
-                        : tac.roundPhase === 'round_end'
-                          ? 'END'
-                          : 'LIVE'}
-                  </span>
-                </div>
-                {tac.plantedSiteId ? (
-                  <div className="mt-0.5 space-y-0.5">
-                    <div
-                      data-testid="round-clock"
-                      className="text-[10px] sm:text-xs font-mono-num font-bold leading-none text-rose-300"
-                    >
-                      DEFUSER · {formatClock(tac.detonateRemainingSec)}
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-800 overflow-hidden rounded-xs">
-                      <div
-                        className="h-full bg-rose-500 transition-[width] duration-200"
-                        style={{ width: `${Math.max(0, Math.min(100, (tac.detonateRemainingSec / 45) * 100))}%` }}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    data-testid="round-clock"
-                    className="text-xs sm:text-base font-mono-num font-bold leading-none mt-0.5 text-slate-100"
-                  >
-                    {formatClock(tac.phaseTimeRemainingSec)}
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                <div className="text-xs sm:text-base font-mono-num font-bold text-slate-100 leading-none">
-                  {formatClock(timeRemaining)}
-                </div>
-                <div className="text-[9px] sm:text-[10px] text-slate-400 font-mono-num mt-0.5">
-                  GOAL {targetScore}
-                </div>
-              </>
-            )}
+            <div className="text-xs sm:text-base font-mono-num font-bold text-slate-100 leading-none">
+              {formatClock(timeRemaining)}
+            </div>
+            <div className="text-[9px] sm:text-[10px] text-slate-400 font-mono-num mt-0.5">
+              GOAL {targetScore}
+            </div>
           </div>
 
           <div className="flex items-center gap-1 sm:gap-2">
@@ -812,32 +1087,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
             </span>
           </div>
         </div>
-
-        {isTactical && (
-          <div className="flex items-center gap-2 sm:gap-3 text-[8px] sm:text-[10px] font-mono-num text-slate-300 sci-panel sci-chamfer-sm px-2 sm:px-2.5 py-0.5 whitespace-nowrap">
-            <span className="text-cyan-300">ALIVE {aliveCobalt}</span>
-            <span className="hidden sm:inline text-slate-400">
-              {tac?.overtime ? 'OVERTIME · FIRST TO 5' : `FIRST TO ${tac?.winTargetRounds ?? targetScore}`}
-            </span>
-            <span className="text-rose-300">ALIVE {aliveCrimson}</span>
-          </div>
-        )}
-        {isTactical && tac && tac.defenderRunoutIds.length > 0 && (
-          <div className="px-2.5 py-0.5 bg-rose-950/90 border border-rose-400 text-[10px] font-mono-num font-bold text-rose-200 uppercase tracking-wider">
-            DEFENDER DETECTED OUTSIDE
-          </div>
-        )}
-        {isTactical && tac && isAttacker && !tac.objectivesDiscovered && tac.roundPhase !== 'round_end' && (
-          <div className="px-2.5 py-0.5 bg-[#101828]/90 border border-amber-400/60 text-[10px] font-mono-num text-amber-200 uppercase tracking-wider">
-            LOCATE BOMB SITES
-          </div>
-        )}
-        {isTactical && tac?.repickLocked && tac.roundPhase === 'prep' && (
-          <div className="px-2 py-0.5 bg-slate-900/90 border border-amber-400/70 text-[9px] font-mono-num font-bold text-amber-300 uppercase">
-            OPERATORS LOCKED
-          </div>
-        )}
       </div>
+      )}
 
       {/* TOP-RIGHT: Utility Buttons + Kill Feed + Tactical Event Feed */}
       <div className="fixed top-2.5 right-2.5 sm:top-4 sm:right-4 z-20 flex flex-col items-end gap-1.5 sm:gap-2">
@@ -926,21 +1177,33 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
 
         {/* Kill Feed */}
         <div className="flex flex-col items-end gap-1 mt-0.5">
-          {killFeed.slice(0, 2).map((ev) => (
+          {killFeed.slice(0, 3).map((ev) => (
             <div
               key={ev.id}
-              className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded bg-[#0b101b]/85 border border-slate-800 text-[10px] sm:text-xs font-medium flex items-center gap-1 sm:gap-1.5 anim-feed-in max-w-[155px] sm:max-w-none"
+              className="px-2 py-0.5 sm:px-2.5 sm:py-1 rounded bg-[#070b14]/88 border border-slate-800 text-[10px] sm:text-xs font-medium flex items-center gap-1 sm:gap-1.5 anim-feed-in max-w-[165px] sm:max-w-none"
             >
-              <span className={`truncate ${ev.killerTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}`}>
+              <span
+                className={`truncate ${
+                  ev.killerTeam === 'cobalt'
+                    ? isTactical ? 'text-sky-300' : 'text-cyan-300'
+                    : isTactical ? 'text-amber-300' : 'text-rose-300'
+                }`}
+              >
                 {ev.killerName}
               </span>
-              <span className="text-slate-400 shrink-0">tagged</span>
+              <span className="text-slate-400 shrink-0">→</span>
               {ev.headshot && (
                 <span className="px-1 py-px rounded-sm bg-rose-500/25 border border-rose-400/70 text-[9px] font-mono-num font-bold text-amber-200 shrink-0">
                   HS
                 </span>
               )}
-              <span className={`truncate ${ev.victimTeam === 'cobalt' ? 'text-cyan-300' : 'text-rose-300'}`}>
+              <span
+                className={`truncate ${
+                  ev.victimTeam === 'cobalt'
+                    ? isTactical ? 'text-sky-300' : 'text-cyan-300'
+                    : isTactical ? 'text-amber-300' : 'text-rose-300'
+                }`}
+              >
                 {ev.victimName}
               </span>
             </div>
@@ -1312,7 +1575,141 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         </div>
       ) : null}
 
-      {/* BOTTOM-LEFT: Operator Status Badges + Shield & Hull Integrity */}
+      {/* BOTTOM-LEFT: Tactical Breach HP Ring + Stance Silhouette + Armor Badge | Classic Vitals */}
+      {isTactical && tac ? (() => {
+        const hpFrac = Math.max(0, Math.min(1, hud.hp / Math.max(1, hud.maxHp)));
+        const ringCirc = 2 * Math.PI * 19;
+        const ringOffset = ringCirc * (1 - hpFrac);
+        return (
+          <div className="fixed bottom-2.5 left-2.5 sm:bottom-3.5 sm:left-4 z-20 flex flex-col gap-1">
+            {/* Active-only compact status pills */}
+            <div className="flex flex-wrap items-center gap-1 text-[9px] font-mono-num">
+              {hud.carryingDefuser && (
+                <span data-testid="hud-defuser-badge" className="px-1.5 py-0.5 sci-chamfer-sm bg-amber-950/90 border border-amber-400 text-amber-200 font-bold">
+                  DEFUSER · [U] DROP
+                </span>
+              )}
+              {hud.leanTarget !== 0 && (
+                <span
+                  data-testid="hud-peek-badge"
+                  className={`px-1.5 py-0.5 sci-chamfer-sm border ${
+                    hud.leanTarget < 0
+                      ? 'bg-sky-950/90 border-sky-400/80 text-sky-200'
+                      : 'bg-amber-950/90 border-amber-400/80 text-amber-200'
+                  }`}
+                >
+                  {hud.leanTarget < 0 ? 'LEAN L' : 'LEAN R'}
+                </span>
+              )}
+              {hud.shieldActive && (
+                <span className="px-1.5 py-0.5 sci-chamfer-sm bg-sky-950/90 border border-sky-400 text-sky-200">
+                  SHD {Math.round(hud.shieldDurability)}
+                </span>
+              )}
+              {hud.cloaked && (
+                <span className="px-1.5 py-0.5 sci-chamfer-sm bg-indigo-950/90 border border-indigo-400 text-indigo-200">
+                  CLOAK
+                </span>
+              )}
+              {hud.jammed && (
+                <span className="px-1.5 py-0.5 sci-chamfer-sm bg-purple-950/90 border border-purple-400 text-purple-200">
+                  JAMMED
+                </span>
+              )}
+              {hud.slowed && (
+                <span className="px-1.5 py-0.5 sci-chamfer-sm bg-rose-950/90 border border-rose-400 text-rose-200">
+                  SNARED
+                </span>
+              )}
+            </div>
+
+            <div
+              className={`flex items-center gap-2.5 px-2.5 py-1.5 bg-[#070b14]/88 border sci-chamfer-sm ${
+                lowHp ? 'border-rose-500/80' : hud.team === 'cobalt' ? 'border-sky-500/40' : 'border-amber-400/40'
+              }`}
+            >
+              {/* Circular HP Ring */}
+              <div className="relative w-11 h-11 flex items-center justify-center shrink-0">
+                <svg viewBox="0 0 46 46" className="w-11 h-11 -rotate-90">
+                  <circle cx="23" cy="23" r="19" fill="none" stroke="rgba(148,163,184,0.2)" strokeWidth="3.5" />
+                  <circle
+                    cx="23"
+                    cy="23"
+                    r="19"
+                    fill="none"
+                    stroke={lowHp ? '#f43f5e' : hud.vestArmor ? '#38bdf8' : '#f8fafc'}
+                    strokeWidth="3.5"
+                    strokeDasharray={ringCirc}
+                    strokeDashoffset={ringOffset}
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span
+                  data-testid="hud-hp"
+                  className={`absolute text-sm font-display font-extrabold tabular-nums leading-none ${
+                    lowHp ? 'text-rose-400 anim-low-hp-pulse' : hud.vestArmor ? 'text-sky-300' : 'text-slate-100'
+                  }`}
+                >
+                  {Math.round(hud.hp)}
+                </span>
+              </div>
+
+              {/* Stance Silhouette + Operator Emblem + Shield & Armor-Plate Badge */}
+              <div className="flex flex-col gap-1 min-w-[92px]">
+                <div className="flex items-center gap-1.5">
+                  <StanceSilhouetteSvg
+                    crouching={hud.crouching}
+                    prone={hud.prone}
+                    rappelling={hud.rappelling}
+                    downed={hud.downed}
+                  />
+                  <OperatorEmblem operatorId={hud.operatorId} size={22} />
+                  <span
+                    data-testid="hud-operator"
+                    className="text-[11px] font-display font-bold uppercase text-slate-100 tracking-wide"
+                  >
+                    {opSpec.codename}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="flex-1 h-1.5 bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400 transition-[width] duration-75"
+                      style={{ width: `${Math.max(0, Math.min(100, (hud.shield / Math.max(1, hud.maxShield)) * 100))}%` }}
+                    />
+                  </div>
+                  <span data-testid="hud-shield" className="text-[9px] font-mono-num text-sky-300 tabular-nums">
+                    {Math.round(hud.shield)}
+                  </span>
+                  {hud.vestArmor ? (
+                    <span
+                      data-testid="hud-armor-badge"
+                      className="px-1 py-px text-[8px] font-mono-num font-bold bg-emerald-500/20 border border-emerald-400/75 text-emerald-200 uppercase"
+                    >
+                      ARMOR+
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="hud-armor-badge"
+                      className="inline-flex items-center gap-0.5"
+                      title={`Armor Rating ${opSpec.armorRating}/3`}
+                    >
+                      {[1, 2, 3].map((n) => (
+                        <span
+                          key={n}
+                          className={`w-1.5 h-1.5 inline-block ${
+                            n <= opSpec.armorRating ? 'bg-amber-400' : 'bg-slate-700'
+                          }`}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })() : (
       <div className="fixed bottom-2 left-2.5 sm:bottom-4 sm:left-4 z-20 flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-1 text-[9px] sm:text-[10px] font-mono-num">
           <span
@@ -1458,8 +1855,208 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           )}
         </div>
       </div>
+      )}
 
-      {/* BOTTOM-RIGHT: Operator Gadget + Weapon Selector + Energy Cell */}
+      {/* BOTTOM-CENTER (Tactical Breach only): Rotating Compass + Floor/Room Callout flanked by compact utility keycaps */}
+      {isTactical && tac && !touchEnabled && (
+        <div
+          data-testid="tactical-bottom-center"
+          className="fixed bottom-2.5 sm:bottom-3.5 left-1/2 -translate-x-1/2 z-20 flex items-end gap-1.5"
+        >
+          {/* Left Flank: Camera / Drone / Ping compact slots */}
+          <div className="hidden md:flex items-center gap-1 pointer-events-auto">
+            <div
+              className={`flex flex-col items-center justify-center px-2 py-1 min-w-[44px] bg-[#070b14]/88 border sci-chamfer-sm font-mono-num ${
+                hud.obsCamMode !== 'none'
+                  ? 'border-sky-400 text-sky-200'
+                  : 'border-slate-700/80 text-slate-300'
+              }`}
+              title={isAttacker ? 'Recon Drone Feed [5]' : 'Defender Cams [5]'}
+            >
+              <span className="text-[10px] font-bold leading-none">
+                {isAttacker ? `DRN ${hud.droneCharges}` : `CAM ${hud.placeableCameras}`}
+              </span>
+              <span className="text-[8px] text-slate-400 mt-0.5">[5]</span>
+            </div>
+            <div
+              className="flex flex-col items-center justify-center px-2 py-1 min-w-[40px] bg-[#070b14]/88 border border-slate-700/80 sci-chamfer-sm font-mono-num text-slate-300"
+              title={isAttacker ? 'Throw Drone [6]' : 'Deploy Cam [6]'}
+            >
+              <span className="text-[10px] font-bold leading-none">{isAttacker ? 'THW' : 'PLC'}</span>
+              <span className="text-[8px] text-slate-400 mt-0.5">[6]</span>
+            </div>
+            <div
+              className="flex flex-col items-center justify-center px-2 py-1 min-w-[38px] bg-[#070b14]/88 border border-slate-700/80 sci-chamfer-sm font-mono-num text-amber-300"
+              title="Tactical Ping [B]"
+            >
+              <span className="text-[10px] font-bold leading-none">PNG</span>
+              <span className="text-[8px] text-slate-400 mt-0.5">[B]</span>
+            </div>
+          </div>
+
+          {/* Center: Rotating Compass Strip + Floor/Room Callout */}
+          <div
+            data-testid="siege-compass"
+            className="flex flex-col items-center px-3 py-1 bg-[#070b14]/90 border border-slate-700/85 sci-chamfer-sm min-w-[188px] sm:min-w-[224px]"
+          >
+            <div className="flex items-center justify-between w-full gap-2 text-[10px] font-mono-num">
+              <span className="text-slate-500">◀</span>
+              <span className="font-bold text-amber-300 tabular-nums tracking-wider">
+                {hud.compassCardinal} · {String(hud.compassDeg).padStart(3, '0')}°
+              </span>
+              <span className="text-slate-500">▶</span>
+            </div>
+            <div className="flex items-center justify-center gap-1.5 mt-0.5 max-w-[210px]">
+              <span
+                className={`text-[9px] font-mono-num font-bold px-1 py-px rounded-xs shrink-0 ${
+                  hud.floorLabel === 'EXT'
+                    ? 'bg-slate-700/80 text-slate-200'
+                    : hud.floorLabel === '2F'
+                      ? 'bg-sky-950/90 text-sky-300'
+                      : 'bg-amber-950/90 text-amber-300'
+                }`}
+              >
+                {hud.floorLabel}
+              </span>
+              <span
+                data-testid="room-callout"
+                className="text-[10px] font-display font-semibold tracking-wide text-slate-100 truncate"
+                title={`${hud.floorLabel} · ${hud.roomCallout}`}
+              >
+                {hud.roomCallout}
+              </span>
+            </div>
+          </div>
+
+          {/* Right Flank: Primary & Secondary Gadget compact slots */}
+          <div className="hidden md:flex items-center gap-1 pointer-events-auto">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-gadget"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTriggerGadget();
+              }}
+              title={`${opSpec.gadgetName} [X]`}
+              className={`flex flex-col items-center justify-center px-2 py-1 min-w-[48px] bg-[#070b14]/88 border sci-chamfer-sm font-mono-num cursor-pointer ${
+                hud.jammed
+                  ? 'border-purple-500 text-purple-300'
+                  : hud.gadgetCharges > 0 && hud.gadgetCooldownSec <= 0
+                    ? 'border-sky-400/75 text-sky-200 hover:border-sky-300'
+                    : 'border-slate-700/80 text-slate-500'
+              }`}
+            >
+              <span className="text-[10px] font-bold leading-none">
+                {hud.jammed ? 'JAM' : hud.gadgetCooldownSec > 0 ? `${hud.gadgetCooldownSec}s` : `${hud.gadgetCharges}/${hud.maxGadgetCharges}`}
+              </span>
+              <span className="text-[8px] text-slate-400 mt-0.5">[X] OP</span>
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-breach-charge"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTriggerBreachCharge();
+              }}
+              title={`${secondaryGadgetLabel} [G]`}
+              className={`flex flex-col items-center justify-center px-2 py-1 min-w-[48px] bg-[#070b14]/88 border sci-chamfer-sm font-mono-num cursor-pointer ${
+                hud.breachCharges > 0 && hud.breachCooldownSec <= 0
+                  ? 'border-amber-400/75 text-amber-200 hover:border-amber-300'
+                  : 'border-slate-700/80 text-slate-500'
+              }`}
+            >
+              <span className="text-[10px] font-bold leading-none">
+                {hud.breachCooldownSec > 0 ? `${hud.breachCooldownSec}s` : `${hud.breachCharges}/${hud.maxBreachCharges}`}
+              </span>
+              <span className="text-[8px] text-slate-400 mt-0.5">[G] SEC</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* BOTTOM-RIGHT: Tactical Breach Compact Weapon Silhouette + Chambered +1 Ammo | Classic Full Stack */}
+      {isTactical && tac ? (() => {
+        const chambered = formatChamberedAmmo(hud.energy, hud.weapon);
+        const weaponIds = (
+          hud.sidearmAvailable
+            ? ['pulse', 'scatter', 'rail', 'sidearm']
+            : ['pulse', 'scatter', 'rail']
+        ) as WeaponId[];
+        return (
+          <div
+            data-testid="tactical-weapon-panel"
+            className="fixed bottom-2.5 right-2.5 sm:bottom-3.5 sm:right-4 z-20 flex flex-col items-end gap-1"
+          >
+            {/* Dark-backed readable TAGS/PTS + compact weapon keycap switcher */}
+            <div className="flex items-center gap-1.5 pointer-events-auto">
+              <div className="px-2 py-0.5 bg-[#070b14]/85 border border-slate-700/75 sci-chamfer-sm text-[9px] font-mono-num text-slate-300 tabular-nums">
+                TAGS <span className="text-sky-300 font-bold">{hud.kills}</span> · PTS{' '}
+                <span className="text-amber-300 font-bold">{hud.score}</span>
+              </div>
+              <div className="flex items-center gap-0.5">
+                {weaponIds.map((wid) => {
+                  const w = WEAPONS[wid];
+                  const active = hud.weapon === wid;
+                  return (
+                    <button
+                      key={wid}
+                      type="button"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onSelectWeapon(wid);
+                      }}
+                      title={w.name}
+                      className={`px-1.5 py-0.5 text-[9px] font-mono-num font-bold border cursor-pointer transition-colors ${
+                        active
+                          ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                          : 'border-slate-700/80 bg-[#070b14]/85 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {w.keyHint}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sleek Compact Weapon Silhouette + Chambered +1 Counter (never obstructs blaster viewmodel) */}
+            <div className="flex items-center gap-3 px-3 py-1.5 bg-[#070b14]/90 border border-slate-700/85 sci-chamfer-sm">
+              <div className="flex flex-col items-start">
+                <WeaponSilhouetteSvg weapon={hud.weapon} />
+                <span className="text-[9px] font-mono-num uppercase tracking-wider text-slate-400 leading-none mt-0.5">
+                  {spec.name}
+                </span>
+              </div>
+              <div className="border-l border-slate-700/80 pl-3 text-right">
+                <div className="flex items-baseline justify-end gap-1 leading-none">
+                  <span
+                    data-testid="hud-energy"
+                    className={`text-xl sm:text-2xl font-display font-extrabold tabular-nums ${
+                      hud.reloading
+                        ? 'text-sky-300'
+                        : chambered.magCount <= Math.ceil(chambered.magSize * 0.25)
+                          ? 'text-rose-400'
+                          : 'text-slate-100'
+                    }`}
+                  >
+                    {chambered.magCount}
+                  </span>
+                  {chambered.chamberedPlusOne && (
+                    <span className="text-xs font-mono-num font-bold text-amber-300">+1</span>
+                  )}
+                  <span className="text-[10px] font-mono-num text-slate-400">/{chambered.magSize}</span>
+                </div>
+                <div className="text-[8px] font-mono-num uppercase text-slate-500 mt-0.5">
+                  {hud.reloading ? 'RELOADING' : '[R] RELOAD'}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })() : (
       <div
         className={`fixed z-20 flex flex-col items-end ${
           touchEnabled
@@ -1692,6 +2289,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 });

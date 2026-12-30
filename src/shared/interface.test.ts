@@ -11,7 +11,13 @@ import {
   getColorBlindPalette,
   sanitizeSettings,
 } from './settings.ts';
-import type { ServerMessage } from './types.ts';
+import {
+  OPERATOR_EMBLEM_META,
+  buildMatchBarSlots,
+  formatChamberedAmmo,
+} from './hudHelpers.ts';
+import { OPERATOR_LIST } from './operators.ts';
+import type { PlayerState, ServerMessage } from './types.ts';
 import { validateClientMessage } from './validation.ts';
 
 test('sanitizeSettings clamps FOV, sensitivities, volumes, validates modes and keybinds', () => {
@@ -114,4 +120,53 @@ test('server text chat scopes team messages to teammates only and report_player 
     ),
     'reporter should receive report_ack'
   );
+});
+
+test('all 20 operators have unique emblem metadata and HUD helpers handle 5v5 slots and +1 ammo', () => {
+  assert.equal(OPERATOR_LIST.length, 20);
+  for (const op of OPERATOR_LIST) {
+    const meta = OPERATOR_EMBLEM_META[op.id];
+    assert.ok(meta, `missing emblem metadata for ${op.id}`);
+    assert.ok(meta.primary.startsWith('#') && meta.secondary.startsWith('#'));
+    assert.ok(meta.label.length > 0);
+  }
+
+  const now = 10_000;
+  const makePlayer = (id: string, team: 'cobalt' | 'crimson', op: PlayerState['operatorId'], elim = false): PlayerState =>
+    ({
+      id,
+      name: id,
+      team,
+      isBot: false,
+      archetype: 'striker',
+      operatorId: op,
+      eliminated: elim,
+      deadUntil: 0,
+      revealedUntil: 0,
+      downed: false,
+    }) as PlayerState;
+
+  const players = [
+    makePlayer('c1', 'cobalt', 'cinder'),
+    makePlayer('c2', 'cobalt', 'quell', true),
+    makePlayer('r1', 'crimson', 'plate'),
+    makePlayer('r2', 'crimson', 'volt'),
+    makePlayer('r3', 'crimson', 'aegis', true),
+  ];
+
+  const enemySlots = buildMatchBarSlots(players, 'crimson', 'cobalt', 'c1', ['r2'], now, 5);
+  assert.equal(enemySlots.length, 3);
+  assert.equal(enemySlots.find((s) => s.playerId === 'r1')?.unknown, true, 'unidentified alive enemy should show ?');
+  assert.equal(enemySlots.find((s) => s.playerId === 'r2')?.unknown, false, 'identified enemy should reveal emblem');
+  assert.equal(enemySlots.find((s) => s.playerId === 'r3')?.unknown, false, 'eliminated enemy should reveal emblem');
+  assert.equal(enemySlots.find((s) => s.playerId === 'r3')?.alive, false);
+
+  const pulseFull = formatChamberedAmmo(31, 'pulse');
+  assert.equal(pulseFull.magCount, 30);
+  assert.equal(pulseFull.chamberedPlusOne, true);
+  assert.equal(pulseFull.totalDisplay, '30+1');
+
+  const scatterFull = formatChamberedAmmo(8, 'scatter');
+  assert.equal(scatterFull.chamberedPlusOne, false);
+  assert.equal(scatterFull.totalDisplay, '8');
 });

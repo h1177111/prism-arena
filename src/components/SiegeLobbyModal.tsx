@@ -26,6 +26,7 @@ import {
   type SecondaryGadgetId,
   type WeaponId,
 } from '../shared/types.ts';
+import { OperatorEmblem } from './OperatorEmblem.tsx';
 
 interface SiegeLobbyModalProps {
   snapshot: MatchSnapshot;
@@ -512,19 +513,22 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                   type="button"
                   data-ban-operator={op.id}
                   onClick={() => onBanOperator?.(op.id, false)}
-                  className={`p-2.5 sci-chamfer-sm border text-left transition-colors cursor-pointer ${
+                  className={`p-2 sci-chamfer-sm border text-left transition-colors cursor-pointer flex items-center gap-2 ${
                     selected
-                      ? 'border-rose-400 bg-rose-950/40 text-rose-100'
-                      : 'border-slate-700/80 bg-[#0d1424] text-slate-200 hover:border-rose-400/60'
+                      ? 'border-amber-400 bg-amber-950/40 text-amber-100'
+                      : 'border-slate-700/80 bg-[#0d1424] text-slate-200 hover:border-amber-400/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-display font-bold truncate">{op.codename}</span>
-                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 bg-slate-800 text-rose-300">
-                      {votes}
-                    </span>
+                  <OperatorEmblem operatorId={op.id} size={28} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-display font-bold truncate">{op.codename}</span>
+                      <span className="text-[10px] font-mono-num px-1.5 py-0.5 bg-slate-800 text-amber-300">
+                        {votes}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
                   </div>
-                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
                 </button>
               );
             })}
@@ -549,8 +553,8 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
       <div className="w-full max-w-5xl sci-panel sci-chamfer sci-grid-bg sci-corner-brackets p-4 sm:p-5 space-y-4 my-auto anim-modal-card">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cyan-500/20 pb-3">
           <div>
-            <div className="text-[11px] font-mono-num uppercase tracking-wider text-cyan-300">
-              {activeMap.name} · Phase 2/2 · {myTeam.toUpperCase()}{' '}
+            <div className="text-[11px] font-mono-num uppercase tracking-wider text-sky-300">
+              {activeMap.name} · Phase 2/2 · {isTactical ? (myTeam === 'cobalt' ? 'BLUE' : 'YELLOW') : myTeam.toUpperCase()}{' '}
               {isTactical ? (isAttacker ? '· ATTACKING' : '· DEFENDING') : ''}
             </div>
             <h2 className="text-xl sm:text-2xl font-display font-extrabold text-slate-100">
@@ -625,23 +629,26 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                     disabled={banned}
                     data-operator={op.id}
                     onClick={() => onSelectOperator(op.id)}
-                    className={`px-2 py-1.5 rounded border text-left transition-colors ${
+                    className={`px-2 py-1.5 rounded border text-left transition-colors flex items-center gap-2 ${
                       banned
                         ? 'border-rose-900/70 bg-rose-950/20 opacity-45 cursor-not-allowed'
                         : selected
                           ? 'border-amber-400 bg-[#172235] cursor-pointer'
-                          : 'border-slate-700/80 bg-[#101725] hover:border-slate-500 cursor-pointer'
+                          : 'border-slate-700/80 bg-[#101725] hover:border-sky-400/70 cursor-pointer'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-display font-bold text-slate-100 truncate">
-                        {op.codename}
-                      </span>
-                      <span className={`text-[9px] font-mono-num uppercase ${banned ? 'text-rose-400 font-bold' : roleColor}`}>
-                        {banned ? 'BANNED' : op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
-                      </span>
+                    <OperatorEmblem operatorId={op.id} size={26} eliminated={banned} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-display font-bold text-slate-100 truncate">
+                          {op.codename}
+                        </span>
+                        <span className={`text-[9px] font-mono-num uppercase ${banned ? 'text-rose-400 font-bold' : roleColor}`}>
+                          {banned ? 'BAN' : op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate mt-0.5">{op.gadgetName}</div>
                   </button>
                 );
               })}
@@ -761,25 +768,48 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
 
             <div
               data-testid="lobby-operator-card"
-              className="rounded border border-slate-700/80 bg-[#111928] p-3 space-y-1"
+              className="rounded border border-slate-700/80 bg-[#111928] p-3 space-y-1.5"
             >
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-sm font-display font-bold text-slate-100">
-                  {selectedOp.codename} ·{' '}
-                  <span className="text-xs font-medium text-amber-300">{selectedOp.specialty}</span>
-                </span>
-                <span className="text-[10px] font-mono-num text-slate-400">
-                  HP {selectedOp.maxHp} · SHD {selectedOp.baseShield} · {selectedWeapon.name}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <OperatorEmblem operatorId={selectedOp.id} size={34} />
+                  <div className="min-w-0">
+                    <div className="text-sm font-display font-bold text-slate-100 truncate">
+                      {selectedOp.codename} ·{' '}
+                      <span className="text-xs font-medium text-amber-300">{selectedOp.specialty}</span>
+                    </div>
+                    <div className="flex items-center gap-3 text-[10px] font-mono-num text-slate-400 mt-0.5">
+                      <span className="inline-flex items-center gap-1">
+                        SPD
+                        {[1, 2, 3].map((n) => (
+                          <span
+                            key={n}
+                            className={`w-2 h-1.5 inline-block ${n <= selectedOp.speedRating ? 'bg-sky-400' : 'bg-slate-700'}`}
+                          />
+                        ))}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        ARM
+                        {[1, 2, 3].map((n) => (
+                          <span
+                            key={n}
+                            className={`w-2 h-1.5 inline-block ${n <= selectedOp.armorRating ? 'bg-amber-400' : 'bg-slate-700'}`}
+                          />
+                        ))}
+                      </span>
+                      <span>HP {selectedOp.maxHp}</span>
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[10px] font-mono-num text-sky-300 shrink-0">
+                  {selectedWeapon.name}
                 </span>
               </div>
               <div className="text-xs text-slate-200">
-                <span className="font-semibold text-cyan-300">
+                <span className="font-semibold text-sky-300">
                   [X] {selectedOp.gadgetName} ({selectedOp.maxCharges}×):
                 </span>{' '}
                 {selectedOp.gadgetSummary}
-              </div>
-              <div className="text-[11px] text-amber-200/90">
-                + [G] Breach Charge · [F] Rappel / Objective · [Q]/[E] Peek · [C] Crouch · [Z] Prone
               </div>
             </div>
           </div>

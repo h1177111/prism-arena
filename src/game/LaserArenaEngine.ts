@@ -231,6 +231,10 @@ export interface EngineHudFrame {
   damageArcAlpha: number;
   damageArcAngleDeg: number;
   spectatingName: string | null;
+  spectatingOperatorId: OperatorId | null;
+  spectatingHp: number;
+  spectatingMaxHp: number;
+  spectatingWeapon: WeaponId | null;
   replayOverlay: {
     kind: 'killcam' | 'round_replay';
     killerName: string;
@@ -4522,12 +4526,27 @@ export class LaserArenaEngine {
       damagePulseSeq: this.damagePulseSeq,
       damageArcAlpha: Number(this.damageArcAlpha.toFixed(3)),
       damageArcAngleDeg: Math.round(this.damageArcAngleDeg),
-      spectatingName: (() => {
-        if (!eliminated || this.obsCamMode !== 'none' || this.activeReplay || !me || !this.latestSnapshot) return null;
+      ...(() => {
+        if (!eliminated || this.obsCamMode !== 'none' || this.activeReplay || !me || !this.latestSnapshot) {
+          return {
+            spectatingName: null,
+            spectatingOperatorId: null,
+            spectatingHp: 0,
+            spectatingMaxHp: 100,
+            spectatingWeapon: null,
+          };
+        }
         const mates = this.latestSnapshot.players.filter(
           (p) => p.team === me.team && p.id !== me.id && !p.eliminated && p.deadUntil <= nowEpoch
         );
-        return mates.length > 0 ? mates[this.spectateIndex % mates.length].name : null;
+        const mate = mates.length > 0 ? mates[this.spectateIndex % mates.length] : null;
+        return {
+          spectatingName: mate ? mate.name : null,
+          spectatingOperatorId: mate ? mate.operatorId : null,
+          spectatingHp: mate ? mate.hp : 0,
+          spectatingMaxHp: mate ? mate.maxHp : 100,
+          spectatingWeapon: mate ? mate.weapon : null,
+        };
       })(),
       replayOverlay: this.activeReplay
         ? {

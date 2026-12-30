@@ -7,6 +7,7 @@ import {
   type OperatorRole,
 } from '../shared/operators.ts';
 import { WEAPONS, type WeaponId } from '../shared/types.ts';
+import { OperatorEmblem } from './OperatorEmblem.tsx';
 import { TouchControls } from './TouchControls.tsx';
 
 interface TopNavBarProps {
@@ -238,28 +239,25 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
                     type="button"
                     data-operator={op.id}
                     onClick={() => onSelectOperator(op.id)}
-                    className={`p-2 sci-chamfer-sm border text-left transition-colors cursor-pointer ${
+                    className={`p-2 sci-chamfer-sm border text-left transition-colors cursor-pointer flex items-center gap-2 ${
                       selected
                         ? 'border-amber-400 bg-[#162136]'
                         : 'border-slate-700/80 bg-[#0d1424] hover:border-cyan-400/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="w-1.5 h-3 shrink-0"
-                          style={{ backgroundColor: op.accentHex }}
-                        />
+                    <OperatorEmblem operatorId={op.id} size={26} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-display font-bold text-slate-100 truncate">
                           {op.codename}
                         </span>
-                      </span>
-                      <span className={`text-[9px] font-mono-num uppercase ${roleColor}`}>
-                        {op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate mt-0.5 pl-3">
-                      {op.gadgetName}
+                        <span className={`text-[9px] font-mono-num uppercase ${roleColor}`}>
+                          {op.role === 'attacker' ? 'ATK' : op.role === 'defender' ? 'DEF' : 'FLX'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                        {op.gadgetName}
+                      </div>
                     </div>
                   </button>
                 );
@@ -272,11 +270,8 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
               className="sci-panel-amber sci-chamfer-sm p-3 sm:p-3.5 space-y-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-2.5 h-6"
-                    style={{ backgroundColor: selectedOp.accentHex }}
-                  />
+                <div className="flex items-center gap-2.5">
+                  <OperatorEmblem operatorId={selectedOp.id} size={36} />
                   <div>
                     <div className="text-base font-display font-extrabold text-slate-100 leading-none">
                       {selectedOp.codename}
@@ -471,12 +466,7 @@ export const OperatorsRangeView: React.FC<OperatorsRangeViewProps> = ({
       {/* TOP-CENTER: Operator Emblem + Infinity Reserve Badge + Live Accuracy Telemetry */}
       <div className="fixed top-2.5 sm:top-4 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1">
         <div className="flex items-center gap-2.5 px-3 py-1.5 sci-panel sci-chamfer-sm">
-          <div
-            className="w-6 h-6 flex items-center justify-center border border-slate-600 text-[10px] font-display font-extrabold text-slate-950"
-            style={{ backgroundColor: selectedOp.accentHex }}
-          >
-            {selectedOp.codename.slice(0, 2).toUpperCase()}
-          </div>
+          <OperatorEmblem operatorId={selectedOp.id} size={26} />
           <span className="text-xs sm:text-sm font-display font-bold text-slate-100 uppercase tracking-wider whitespace-nowrap">
             {selectedOp.codename}
           </span>
