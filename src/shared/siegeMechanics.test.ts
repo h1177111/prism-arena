@@ -177,6 +177,13 @@ test('1-tap headshot kills immediately while body lethal triggers DBNO and teamm
   const attId = sim.joinPlayer(null, 'Shooter', 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
   const defId = sim.joinPlayer(null, 'TargetDef', 'crimson', 'tactical', 'plate', { mapId: 'annex' });
   const medicId = sim.joinPlayer(null, 'MedicDef', 'crimson', 'tactical', 'mender', { mapId: 'annex' });
+  // Fill remaining 5v5 slots so AI bots cannot spawn and shoot TargetDef during revive
+  for (let i = 0; i < 4; i++) {
+    sim.joinPlayer(null, `CobaltFiller${i}`, 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
+  }
+  for (let i = 0; i < 3; i++) {
+    sim.joinPlayer(null, `CrimsonFiller${i}`, 'crimson', 'tactical', 'rampart', { mapId: 'annex' });
+  }
 
   // Spawn defenders at East Courtyard (34, 0, 0) and attacker at South Courtyard (-12, 0, 34)
   sim.handleClientMessage(attId, { type: 'select_spawn', spawnId: 'anx-c-balc' }, tStart + 10);
