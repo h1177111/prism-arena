@@ -8,6 +8,7 @@ import {
   TACTICAL_REINFORCE_MS,
   TACTICAL_REVIVE_MS,
 } from './matchSimulation.ts';
+import { formatRappelStatusBadge, parsePromptKeycaps } from './hudHelpers.ts';
 import type { ServerMessage } from './types.ts';
 
 function createHarness(mode: 'tactical' | 'classic' = 'tactical') {
@@ -317,4 +318,105 @@ test('tactical yellow ping and security camera red-ping scan reveal enemies in s
     snapScan.tactical?.pings.some((p) => p.kind === 'red' && p.playerId === attId),
     'cam_scan should place a red tactical ping'
   );
+});
+
+test('HUD keycap parser and rappel status badge format Siege contextual prompts cleanly', () => {
+  assert.deepEqual(parsePromptKeycaps('[SPACE] VAULT WINDOW'), [
+    { kind: 'key', value: 'SPACE' },
+    { kind: 'text', value: ' VAULT WINDOW' },
+  ]);
+  assert.deepEqual(parsePromptKeycaps('HOLD [SPACE] TO RAPPEL'), [
+    { kind: 'text', value: 'HOLD ' },
+    { kind: 'key', value: 'SPACE' },
+    { kind: 'text', value: ' TO RAPPEL' },
+  ]);
+  assert.equal(formatRappelStatusBadge(false, false, false), null);
+  assert.equal(formatRappelStatusBadge(true, true, false), 'INVERTED RAPPEL · [C] UPRIGHT');
+  assert.equal(formatRappelStatusBadge(true, false, true), 'RAPPEL WALL-SPRINT');
+  assert.equal(formatRappelStatusBadge(true, false, false), 'RAPPEL · [C] INVERT · [G] BREACH');
+});
+
+test('server-side state sync accepts smooth crouch-to-vault arc without horizontal snap-back', () => {
+  const { sim } = createHarness('tactical');
+  const t0 = Date.now();
+  const atkId = sim.joinPlayer(null, 'Vaulter', 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
+  const actionNow = t0 + TACTICAL_PREP_MS + 200;
+  sim.step(actionNow);
+
+  const before = sim.buildSnapshot(actionNow).players.find((p) => p.id === atkId)!;
+  // Simulate a smooth 100ms vault step initiated while crouching (rising +0.55m, moving +0.62m horizontally)
+  const targetX = before.x + 0.62;
+  const targetY = before.y + 0.55;
+  sim.handleClientMessage(
+    atkId,
+    {
+      type: 'state',
+      x: targetX,
+      y: targetY,
+      z: before.z,
+      yaw: before.yaw,
+      pitch: 0,
+      vx: 6.2,
+      vz: 0,
+      weapon: before.weapon,
+      crouching: true,
+      prone: false,
+    },
+    actionNow + 100
+  );
+  const after = sim.buildSnapshot(actionNow + 100).players.find((p) => p.id === atkId)!;
+  assert.ok(Math.abs(after.x - targetX) < 0.05, `expected zero horizontal snap-back during crouch-vault, got dx=${Math.abs(after.x - targetX)}`);
+  assert.ok(Math.abs(after.y - targetY) < 0.05, `expected smooth vertical rise during vault, got dy=${Math.abs(after.y - targetY)}`);
+});
+
+test('shooting a wooden doorway barricade deals structural plank damage and collapses it cleanly', () => {
+  const { sim } = createHarness('tactical');
+  const t0 = Date.now();
+  const atkId = sim.joinPlayer(null, 'Breacher', 'cobalt', 'tactical', 'cinder', { mapId: 'annex' });
+  const actionNow = t0 + TACTICAL_PREP_MS + 200;
+  sim.step(actionNow);
+
+  // Move legally near anx-bar-1 (x: 7.4..7.6, z: -2..2) or shoot directly from a valid angle
+  const bar = sim.getMap().boxes.find((b) => b.id === 'anx-bar-1')!;
+  const bx = (bar.minX + bar.maxX) / 2;
+  const bz = (bar.minZ + bar.maxZ) / 2;
+  let now = actionNow;
+  const p0 = sim.buildSnapshot(now).players.find((p) => p.id === atkId)!;
+  const steps = Math.max(1, Math.ceil(Math.hypot(bx - 1.4 - p0.x, bz - p0.z) / 0.8));
+  for (let i = 1; i <= steps; i++) {
+    const f = i / steps;
+    now += 200;
+    sim.handleClientMessage(
+      atkId,
+      {
+        type: 'state',
+        x: p0.x + (bx - 1.4 - p0.x) * f,
+        y: 0,
+        z: p0.z + (bz - p0.z) * f,
+        yaw: -Math.PI / 2,
+        pitch: 0,
+        vx: 0,
+        vz: 0,
+        weapon: 'pulse',
+      },
+      now
+    );
+  }
+  for (let shot = 0; shot < 8; shot++) {
+    now += 220;
+    const dy = -0.24 + shot * 0.08;
+    const dLen = Math.hypot(1, dy);
+    sim.handleClientMessage(
+      atkId,
+      {
+        type: 'shoot',
+        origin: [bx - 1.4, 1.5, bz],
+        dir: [1 / dLen, dy / dLen, 0],
+        weapon: 'pulse',
+      },
+      now
+    );
+  }
+  const dest = sim.buildSnapshot(now + 50).destructibles.find((d) => d.id === 'anx-bar-1');
+  assert.equal(dest?.broken, true, 'shooting a doorway barricade should collapse it cleanly');
 });

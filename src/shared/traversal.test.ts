@@ -728,3 +728,201 @@ test('getMapNavStep avoids 1F node under broken 2F hatch and does not trap actor
     `expected actor on Labyrinth 0.7m dais ramp to advance east, got (${wpFromRamp.x.toFixed(1)},${wpFromRamp.y.toFixed(2)},${wpFromRamp.z.toFixed(1)})`
   );
 });
+
+test('per-50ms continuity audit: cover vault, tall mantle (up to 2.58m), and window vault stay smooth across all 6 maps', () => {
+  // 1. Synthetic max-height 2.58m mid-air mantle + wide 2.5m cover vault + smashed barricade window vault
+  const maxLedge = makeBox({
+    id: 'syn_mantle_258',
+    x: 0,
+    y: 1.29,
+    z: -2.4,
+    w: 3.0,
+    h: 2.58,
+    d: 2.8,
+    kind: 'platform',
+  });
+  const maxMantle = detectTraversalCandidate(
+    0,
+    0,
+    maxLedge.maxZ + PLAYER_RADIUS + 0.05,
+    0,
+    [maxLedge],
+    new Set(),
+    [],
+    false
+  );
+  assert.ok(maxMantle && maxMantle.action === 'mantle', 'expected 2.58m mantle candidate');
+
+  const wideCover = makeBox({
+    id: 'syn_vault_wide',
+    x: 0,
+    y: 0.78,
+    z: -2.5,
+    w: 3.0,
+    h: 1.56,
+    d: 2.5,
+    kind: 'cover',
+  });
+  const wideVault = detectTraversalCandidate(
+    0,
+    0,
+    wideCover.maxZ + PLAYER_RADIUS + 0.05,
+    0,
+    [wideCover],
+    new Set(),
+    [],
+    true
+  );
+  assert.ok(wideVault && wideVault.action === 'vault', 'expected wide 2.5m cover vault candidate');
+
+  const barricadeWin = makeBox({
+    id: 'syn_barricade_win',
+    x: 0,
+    y: 1.65,
+    z: -2.0,
+    w: 2.0,
+    h: 1.5,
+    d: 0.35,
+    kind: 'barricade',
+    maxHp: 60,
+  });
+  const barWinCand = detectTraversalCandidate(
+    0,
+    0,
+    -0.8,
+    0,
+    [barricadeWin],
+    new Set(['syn_barricade_win']),
+    [],
+    true
+  );
+  assert.ok(
+    barWinCand && barWinCand.action === 'window_vault',
+    'expected smashed barricade window_vault candidate'
+  );
+
+  const checkContinuity = (
+    label: string,
+    cand: NonNullable<ReturnType<typeof detectTraversalCandidate>>,
+    boxes: ArenaBox[],
+    brokenIds: ReadonlySet<string>,
+    maxDyLimit: number,
+    maxDxzLimit: number
+  ) => {
+    let prev = sampleTraversalPose(cand, 0);
+    for (let ms = 50; ms <= cand.durationMs + 49; ms += 50) {
+      const t = Math.min(1, ms / cand.durationMs);
+      const pose = sampleTraversalPose(cand, t);
+      const dy = Math.abs(pose.y - prev.y);
+      const dxz = Math.hypot(pose.x - prev.x, pose.z - prev.z);
+      assert.ok(
+        dy <= maxDyLimit,
+        `${label} (${cand.action}) dy spike at ${ms}ms/${cand.durationMs}ms: |dy|=${dy.toFixed(3)}m > ${maxDyLimit}m`
+      );
+      assert.ok(
+        dxz <= maxDxzLimit,
+        `${label} (${cand.action}) dxz spike at ${ms}ms/${cand.durationMs}ms: dxz=${dxz.toFixed(3)}m > ${maxDxzLimit}m`
+      );
+      for (const checkY of [pose.y, prev.y]) {
+        const res = resolveHorizontalCollision(pose.x, checkY, pose.z, PLAYER_RADIUS, boxes, brokenIds);
+        const disp = Math.hypot(res.x - pose.x, res.z - pose.z);
+        assert.ok(
+          disp < 0.05,
+          `${label} (${cand.action}) snap-back at ${ms}ms (checkY=${checkY.toFixed(2)}): disp=${disp.toFixed(3)}m`
+        );
+      }
+      prev = pose;
+      if (t >= 1) break;
+    }
+  };
+
+  checkContinuity('syn_mantle_258', maxMantle, [maxLedge], new Set(), 0.48, 0.55);
+  checkContinuity('syn_vault_wide', wideVault, [wideCover], new Set(), 0.48, 0.58);
+  checkContinuity(
+    'syn_barricade_win',
+    barWinCand,
+    [barricadeWin],
+    new Set(['syn_barricade_win']),
+    0.48,
+    0.58
+  );
+
+  // 2. Audit real vault, mantle, and broken-window traversals across ALL 6 maps
+  let vaultsChecked = 0;
+  let mantlesChecked = 0;
+  let winVaultsChecked = 0;
+
+  for (const mapId of ['annex', 'foundry', 'estate', 'labyrinth', 'harbor', 'observatory'] as const) {
+    const mapDef = getMapDefinition(mapId);
+    const brokenNone = new Set<string>();
+    for (const b of mapDef.boxes) {
+      if (b.kind === 'glass' || b.kind === 'barricade') {
+        if (b.minY >= 0 && b.minY <= 1.5) {
+          const brokenOne = new Set<string>([b.id]);
+          const cx = (b.minX + b.maxX) * 0.5;
+          const cz = (b.minZ + b.maxZ) * 0.5;
+          const bw = b.maxX - b.minX;
+          const bd = b.maxZ - b.minZ;
+          const app =
+            bw >= bd
+              ? { x: cx, z: b.maxZ + PLAYER_RADIUS + 0.15, yaw: 0 }
+              : { x: b.maxX + PLAYER_RADIUS + 0.15, z: cz, yaw: Math.PI / 2 };
+          const cand = detectTraversalCandidate(
+            app.x,
+            0,
+            app.z,
+            app.yaw,
+            mapDef.boxes,
+            brokenOne,
+            mapDef.ramps,
+            true
+          );
+          if (cand && cand.action === 'window_vault' && cand.boxId === b.id) {
+            winVaultsChecked++;
+            checkContinuity(`${mapId}/${b.id}`, cand, mapDef.boxes, brokenOne, 0.48, 0.58);
+          }
+        }
+        continue;
+      }
+
+      if (b.minY > 0.2 || b.maxY < 0.5 || b.maxY > 2.55) continue;
+      const cx = (b.minX + b.maxX) * 0.5;
+      const cz = (b.minZ + b.maxZ) * 0.5;
+      const approaches = [
+        { x: cx, z: b.maxZ + PLAYER_RADIUS + 0.06, yaw: 0 },
+        { x: cx, z: b.minZ - PLAYER_RADIUS - 0.06, yaw: Math.PI },
+        { x: b.maxX + PLAYER_RADIUS + 0.06, z: cz, yaw: Math.PI / 2 },
+        { x: b.minX - PLAYER_RADIUS - 0.06, z: cz, yaw: -Math.PI / 2 },
+      ];
+      for (const app of approaches) {
+        const resStart = resolveHorizontalCollision(app.x, 0, app.z, PLAYER_RADIUS, mapDef.boxes, brokenNone);
+        if (Math.hypot(resStart.x - app.x, resStart.z - app.z) > 0.05) continue;
+        const cand = detectTraversalCandidate(
+          app.x,
+          0,
+          app.z,
+          app.yaw,
+          mapDef.boxes,
+          brokenNone,
+          mapDef.ramps,
+          true
+        );
+        if (!cand || cand.boxId !== b.id) continue;
+        if (cand.action === 'vault') {
+          vaultsChecked++;
+          checkContinuity(`${mapId}/${b.id}`, cand, mapDef.boxes, brokenNone, 0.48, 0.58);
+          break;
+        }
+        if (cand.action === 'mantle') {
+          mantlesChecked++;
+          checkContinuity(`${mapId}/${b.id}`, cand, mapDef.boxes, brokenNone, 0.48, 0.55);
+          break;
+        }
+      }
+    }
+  }
+
+  assert.ok(vaultsChecked >= 6, `expected >= 6 cover vaults audited, got ${vaultsChecked}`);
+  assert.ok(mantlesChecked >= 4, `expected >= 4 mantles audited, got ${mantlesChecked}`);
+  assert.ok(winVaultsChecked >= 1, `expected >= 1 window vault audited, got ${winVaultsChecked}`);
+});

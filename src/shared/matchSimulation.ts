@@ -1640,10 +1640,15 @@ export class ArenaSimulation {
         player.rappelInverted = false;
 
         // Enforce horizontal movement speed cap (prevents teleporting and speed hacks)
+        // Allow full walk speed horizontally while rising during a vault/mantle from crouch to prevent snap-backs
+        const vaultHorizSpeed =
+          !wasRappelling && msg.y > player.y + 0.12 && !player.downed && !wantProne
+            ? Math.max(maxSpeed, BASE_MOVE_SPEED * opMult)
+            : maxSpeed;
         const dxReq = msg.x - player.x;
         const dzReq = msg.z - player.z;
         const distReq = Math.hypot(dxReq, dzReq);
-        const maxStep = maxSpeed * 1.32 * dt + 0.42;
+        const maxStep = vaultHorizSpeed * 1.32 * dt + 0.42;
         const stepScale = distReq > maxStep && distReq > 1e-6 ? maxStep / distReq : 1;
         const targetX = player.x + dxReq * stepScale;
         const targetZ = player.z + dzReq * stepScale;
@@ -5866,6 +5871,9 @@ export class ArenaSimulation {
           } else if (isSoftDestructibleKind(h.box.kind)) {
             const holeShape = spec.id === 'scatter' ? 'shotgun' : 'bullet';
             this.punchHoleOnDestructible(h.box, h.hitX, h.hitY, h.hitZ, holeShape, shooter);
+            if (h.box.kind === 'barricade') {
+              this.damageDestructible(h.box.id, Math.max(18, spec.damage * 0.85), shooter);
+            }
             if (h.dist < bestDist) {
               penetrationDamageMult *= SOFT_PENETRATION_DAMAGE_MULT;
               penetratedSoftLayers += 1;
@@ -7293,17 +7301,18 @@ export class ArenaSimulation {
       this.roundPhase === 'action' &&
       isAttacker &&
       !this.plantedSiteId &&
-      remainingActionMs < 115000;
+      (actionElapsedMs >= 50000 || remainingActionMs < 95000);
 
-    // Identify closest alive non-downed defender to plantPos as dedicated post-plant retaker
+    // Identify closest alive non-downed defender bot to plantPos as dedicated post-plant retaker
+    // Strongly prefer same-floor defenders so a 2F defender doesn't block a 1F defender from retaking
     let designatedDefuserId: string | null = null;
     if (this.mode === 'tactical' && this.plantedSiteId && this.plantPos && !isAttacker) {
       let bestDefDist = Infinity;
       for (const ally of this.players.values()) {
-        if (ally.team !== botPlayer.team || ally.eliminated || ally.downed || ally.deadUntil > now) continue;
+        if (!ally.isBot || ally.team !== botPlayer.team || ally.eliminated || ally.downed || ally.deadUntil > now) continue;
         const d =
           Math.hypot(ally.x - this.plantPos[0], ally.z - this.plantPos[2]) +
-          Math.abs(ally.y - this.plantPos[1]) * 2.5;
+          Math.abs(ally.y - this.plantPos[1]) * 4.5;
         if (d < bestDefDist) {
           bestDefDist = d;
           designatedDefuserId = ally.id;
@@ -7316,12 +7325,38 @@ export class ArenaSimulation {
       isAttacker &&
       Boolean(this.plantedSiteId && this.plantPos) &&
       this.activeChannel?.action === 'defuse';
+    const isAllyPlantingNearby =
+      this.mode === 'tactical' &&
+      isAttacker &&
+      this.activeChannel?.action === 'plant' &&
+      this.activeChannel.playerId !== botPlayer.id &&
+      Math.hypot(botPlayer.x - this.activeChannel.anchorX, botPlayer.z - this.activeChannel.anchorZ) < 20;
     if (
       (isDesignatedDefuser || isAttackerAntiDefuseCollapse) &&
       this.plantPos &&
       Math.hypot(brain.goalX - this.plantPos[0], brain.goalZ - this.plantPos[2]) > 0.5
     ) {
       brain.nextDecisionAt = Math.min(brain.nextDecisionAt, now);
+      brain.repathAt = 0;
+    } else if (isAllyPlantingNearby && this.activeChannel) {
+      if (Math.hypot(brain.goalX - this.activeChannel.anchorX, brain.goalZ - this.activeChannel.anchorZ) > 6.5) {
+        brain.nextDecisionAt = Math.min(brain.nextDecisionAt, now);
+      }
+    }
+
+    // Check if a standing teammate is nearby covering the defuser carrier
+    let hasCoveringAlly = false;
+    if (this.mode === 'tactical' && isAttacker && this.defuserCarrierId === botPlayer.id && !this.plantedSiteId) {
+      for (const ally of this.players.values()) {
+        if (ally.id === botPlayer.id || ally.team !== botPlayer.team || ally.eliminated || ally.downed || ally.deadUntil > now) continue;
+        if (
+          Math.abs(ally.y - botPlayer.y) < 1.8 &&
+          Math.hypot(ally.x - botPlayer.x, ally.z - botPlayer.z) < 9.5
+        ) {
+          hasCoveringAlly = true;
+          break;
+        }
+      }
     }
 
     // Tactical Objective Channeling (Revive / Plant / Defuse) — abort cleanly if spotted closely!
@@ -7330,14 +7365,15 @@ export class ArenaSimulation {
         visibleEnemy !== null &&
         !visibleEnemy.downed &&
         Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 9.0;
+      const plantThreatRadius = hasCoveringAlly ? 4.5 : 6.8;
       const plantVisibleThreat =
         visibleEnemy !== null &&
         !visibleEnemy.downed &&
-        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 5.8;
+        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < plantThreatRadius;
       const defuserAbortThreat =
         visibleEnemy !== null &&
         !visibleEnemy.downed &&
-        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 4.2;
+        Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 4.0;
 
       if (!closeVisibleThreat && !this.activeChannel) {
         const downedAlly = this.findNearbyDownedAlly(botPlayer, now);
@@ -7377,7 +7413,7 @@ export class ArenaSimulation {
       ) {
         const site = findObjectiveSiteAt(botPlayer.x, botPlayer.y, botPlayer.z, this.getActiveObjectiveSites());
         if (site) {
-          const dangerRadius = 5.8;
+          const dangerRadius = hasCoveringAlly ? 4.5 : 6.8;
           let immediateDanger = false;
           for (const o of this.players.values()) {
             if (o.team === botPlayer.team || o.eliminated || o.downed || o.deadUntil > now) continue;
@@ -7400,7 +7436,8 @@ export class ArenaSimulation {
             return;
           }
         }
-      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel && isDesignatedDefuser) {
+      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel) {
+        // Any alive defender bot who reaches the planted defuser can stick the defuse immediately
         const distToPlant = Math.hypot(botPlayer.x - this.plantPos[0], botPlayer.z - this.plantPos[2]);
         if (distToPlant <= 3.6 && Math.abs(botPlayer.y - this.plantPos[1]) <= 1.8) {
           let closeAttackerLos = false;
@@ -7438,9 +7475,9 @@ export class ArenaSimulation {
         const activeSites = this.getActiveObjectiveSites();
         const siteCount = Math.max(1, activeSites.length);
         const bb = this.teamBlackboards[botPlayer.team];
-        // Attacking squad executes together on executeSiteIdx while flankers pinch the off-site; defenders split sites
+        // Attacking squad executes together on executeSiteIdx while non-carrier flankers pinch the off-site; defenders split sites
         const primarySiteIdx = isAttacker
-          ? brain.role === 'flanker'
+          ? brain.role === 'flanker' && this.defuserCarrierId !== botPlayer.id
             ? (bb.executeSiteIdx + 1) % siteCount
             : bb.executeSiteIdx % siteCount
           : botPlayer.spawnIndex % siteCount;
@@ -7516,12 +7553,18 @@ export class ArenaSimulation {
           brain.goalX = woundedAlly.x;
           brain.goalY = woundedAlly.y;
           brain.goalZ = woundedAlly.z;
-        } else if (allyChannel && brain.role !== 'flanker') {
+        } else if (
+          allyChannel &&
+          (brain.role !== 'flanker' ||
+            Math.hypot(botPlayer.x - allyChannel.anchorX, botPlayer.z - allyChannel.anchorZ) < 14)
+        ) {
+          const channelActor = this.players.get(allyChannel.playerId);
+          const channelY = channelActor ? channelActor.y : botPlayer.y;
           const guardX = allyChannel.anchorX + Math.cos(angleSlot) * 3.8;
           const guardZ = allyChannel.anchorZ + Math.sin(angleSlot) * 3.8;
-          const res = resolveHorizontalCollision(guardX, botPlayer.y, guardZ, undefined, map.boxes, this.brokenIds);
+          const res = resolveHorizontalCollision(guardX, channelY, guardZ, undefined, map.boxes, this.brokenIds);
           brain.goalX = res.x;
-          brain.goalY = botPlayer.y;
+          brain.goalY = channelY;
           brain.goalZ = res.z;
           brain.holdYaw = Math.atan2(-(res.x - allyChannel.anchorX), -(res.z - allyChannel.anchorZ));
         } else if (isPrep) {
@@ -7603,13 +7646,44 @@ export class ArenaSimulation {
             brain.goalY = this.plantPos[1];
             brain.goalZ = this.plantPos[2];
           } else {
-            const guardX = this.plantPos[0] + Math.cos(angleSlot) * 4.4;
-            const guardZ = this.plantPos[2] + Math.sin(angleSlot) * 4.4;
-            const res = resolveHorizontalCollision(guardX, this.plantPos[1], guardZ, undefined, map.boxes, this.brokenIds);
-            brain.goalX = res.x;
+            // Post-plant attackers hold tight 4.5-7.5m crossfire angles with verified LOS on the planted defuser
+            const radii = [5.6, 4.6, 6.8, 7.4];
+            let chosenGuard: { x: number; z: number } | null = null;
+            for (const rad of radii) {
+              for (let k = 0; k < 6; k++) {
+                const ang = angleSlot + k * (Math.PI / 3);
+                const candX = this.plantPos[0] + Math.cos(ang) * rad;
+                const candZ = this.plantPos[2] + Math.sin(ang) * rad;
+                const res = resolveHorizontalCollision(candX, this.plantPos[1], candZ, undefined, map.boxes, this.brokenIds);
+                const dPlant = Math.hypot(res.x - this.plantPos[0], res.z - this.plantPos[2]);
+                if (dPlant < 4.2 || dPlant > 7.8) continue;
+                if (
+                  hasLineOfSight(
+                    res.x,
+                    this.plantPos[1] + 1.15,
+                    res.z,
+                    this.plantPos[0],
+                    this.plantPos[1] + 0.85,
+                    this.plantPos[2],
+                    map.boxes,
+                    this.brokenIds
+                  )
+                ) {
+                  chosenGuard = res;
+                  break;
+                }
+              }
+              if (chosenGuard) break;
+            }
+            if (!chosenGuard) {
+              const guardX = this.plantPos[0] + Math.cos(angleSlot) * 5.2;
+              const guardZ = this.plantPos[2] + Math.sin(angleSlot) * 5.2;
+              chosenGuard = resolveHorizontalCollision(guardX, this.plantPos[1], guardZ, undefined, map.boxes, this.brokenIds);
+            }
+            brain.goalX = chosenGuard.x;
             brain.goalY = this.plantPos[1];
-            brain.goalZ = res.z;
-            brain.holdYaw = Math.atan2(-(this.plantPos[0] - res.x), -(this.plantPos[2] - res.z));
+            brain.goalZ = chosenGuard.z;
+            brain.holdYaw = Math.atan2(-(this.plantPos[0] - chosenGuard.x), -(this.plantPos[2] - chosenGuard.z));
           }
         } else if (isAttacker) {
           // If defuser is dropped on the ground, prioritize recovering it!
@@ -7632,11 +7706,28 @@ export class ArenaSimulation {
               }
             }
           }
+          const carrierPlayer = this.defuserCarrierId ? this.players.get(this.defuserCarrierId) : undefined;
+          const carrierOnSite =
+            Boolean(carrierPlayer && !carrierPlayer.eliminated && !carrierPlayer.downed && carrierPlayer.deadUntil <= now) &&
+            findObjectiveSiteAt(carrierPlayer!.x, carrierPlayer!.y, carrierPlayer!.z, activeSites) !== null;
+          const shouldCoverCarrierOnSite =
+            carrierOnSite &&
+            carrierPlayer!.id !== botPlayer.id &&
+            Math.abs(carrierPlayer!.y - botPlayer.y) < 1.8 &&
+            Math.hypot(carrierPlayer!.x - botPlayer.x, carrierPlayer!.z - botPlayer.z) < 14;
           const hasRecentAlert =
             !isUrgentAttackPush &&
+            !shouldCoverCarrierOnSite &&
             now < brain.alertUntil &&
             Math.hypot(brain.lastKnownEnemyX - botPlayer.x, brain.lastKnownEnemyZ - botPlayer.z) < 15;
-          if (hasRecentAlert && (brain.role === 'entry' || brain.role === 'flanker') && this.defuserCarrierId !== botPlayer.id) {
+          if (shouldCoverCarrierOnSite && carrierPlayer) {
+            const coverX = carrierPlayer.x + Math.cos(angleSlot) * 3.8;
+            const coverZ = carrierPlayer.z + Math.sin(angleSlot) * 3.8;
+            const res = resolveHorizontalCollision(coverX, carrierPlayer.y, coverZ, undefined, map.boxes, this.brokenIds);
+            brain.goalX = res.x;
+            brain.goalY = carrierPlayer.y;
+            brain.goalZ = res.z;
+          } else if (hasRecentAlert && (brain.role === 'entry' || brain.role === 'flanker') && this.defuserCarrierId !== botPlayer.id) {
             brain.goalX = brain.lastKnownEnemyX;
             brain.goalY = brain.lastKnownEnemyY;
             brain.goalZ = brain.lastKnownEnemyZ;
@@ -7698,19 +7789,27 @@ export class ArenaSimulation {
           }
           }
         } else {
-          // Defenders: Roamers flank squad callouts; Anchors hold strong crossfire angles around Site A/B
-          const hasAlert = now < brain.alertUntil;
+          // Defenders: Roamers flank interior squad callouts; Anchors hold strong crossfire angles around Site A/B
+          const hasAlert =
+            now < brain.alertUntil &&
+            !this.isOutsideBuilding(map, brain.lastKnownEnemyX, brain.lastKnownEnemyZ);
           if (brain.role === 'roamer') {
             if (hasAlert) {
               brain.goalX = brain.lastKnownEnemyX;
               brain.goalY = brain.lastKnownEnemyY;
               brain.goalZ = brain.lastKnownEnemyZ;
-            } else if (closestEnemy && closestDist < 22) {
+            } else if (
+              closestEnemy &&
+              closestDist < 22 &&
+              !this.isOutsideBuilding(map, closestEnemy.x, closestEnemy.z)
+            ) {
               brain.goalX = closestEnemy.x;
               brain.goalY = closestEnemy.y;
               brain.goalZ = closestEnemy.z;
             } else if (map.navNodes.length > 0) {
-              const patrolNode = map.navNodes[(botPlayer.spawnIndex * 3 + Math.floor(now / 6500)) % map.navNodes.length];
+              const interiorNodes = map.navNodes.filter((n) => !this.isOutsideBuilding(map, n.x, n.z));
+              const pool = interiorNodes.length > 0 ? interiorNodes : map.navNodes;
+              const patrolNode = pool[(botPlayer.spawnIndex * 3 + Math.floor(now / 6500)) % pool.length];
               brain.goalX = patrolNode.x;
               brain.goalY = patrolNode.y;
               brain.goalZ = patrolNode.z;
@@ -7768,6 +7867,16 @@ export class ArenaSimulation {
       !visibleEnemy &&
       now >= brain.retreatUntil;
 
+    const isPostPlantGuarding =
+      this.mode === 'tactical' &&
+      isAttacker &&
+      Boolean(this.plantedSiteId && this.plantPos) &&
+      !isAttackerAntiDefuseCollapse &&
+      distGoal < 2.2 &&
+      Math.abs(brain.goalY - botPlayer.y) < 1.2 &&
+      !visibleEnemy &&
+      now >= brain.retreatUntil;
+
     const isWatchingMemory =
       !visibleEnemy &&
       isAction &&
@@ -7796,7 +7905,7 @@ export class ArenaSimulation {
           botPlayer.prone = false;
         }
         botPlayer.lean = brain.strafeDir * 0.72;
-      } else if (isAnchorHolding || isWatchingMemory) {
+      } else if (isAnchorHolding || isPostPlantGuarding || isWatchingMemory) {
         botPlayer.crouching = true;
         botPlayer.prone = false;
         botPlayer.lean = brain.strafeDir * 0.65;
@@ -7846,19 +7955,21 @@ export class ArenaSimulation {
       : Infinity;
     const carrierPushToSite =
       isDefuserCarrier &&
-      (distGoal < 11.0 || actionElapsedMs >= 8000 || !this.isOutsideBuilding(map, botPlayer.x, botPlayer.z)) &&
-      (visibleEnemyDist > 5.8 || Boolean(visibleEnemy?.downed));
+      (distGoal < 12.5 || actionElapsedMs >= 8000 || !this.isOutsideBuilding(map, botPlayer.x, botPlayer.z)) &&
+      (visibleEnemyDist > (hasCoveringAlly ? 4.8 : 6.8) || Boolean(visibleEnemy?.downed));
     const retakerSprintToPlant =
       isDesignatedDefuser &&
       Boolean(this.plantPos) &&
       (visibleEnemyDist > 4.5 || Boolean(visibleEnemy?.downed));
+    const urgentRetakeWindow =
+      isDesignatedDefuser && Boolean(this.plantedSiteId) && this.detonateAt - now < 15000;
 
     if (now < brain.escapeUntil) {
       moveX = brain.escapeDirX;
       moveZ = brain.escapeDirZ;
       desiredYaw = Math.atan2(-moveX, -moveZ);
       botPlayer.prone = false;
-    } else if (now < brain.retreatUntil) {
+    } else if (now < brain.retreatUntil && !urgentRetakeWindow) {
       // Tactical cover retreat: move rapidly into chosen cover vector while keeping eyes on threat
       moveX = brain.coverDirX;
       moveZ = brain.coverDirZ;
@@ -7881,20 +7992,23 @@ export class ArenaSimulation {
       const rightX = -fwdZ;
       const rightZ = fwdX;
 
-      if (isRetakingDefender && this.plantPos) {
-        // Post-plant retaking defenders never backpedal away from plantPos; advance toward plant while fighting
+      if ((isRetakingDefender || isAttackerAntiDefuseCollapse) && this.plantPos) {
+        // Post-plant retaking defenders & anti-defuse collapsing attackers never backpedal away from plantPos
         const toPlantX = this.plantPos[0] - botPlayer.x;
         const toPlantZ = this.plantPos[2] - botPlayer.z;
         const plantDist = Math.hypot(toPlantX, toPlantZ) || 1;
-        if (dist < 4.5 && !visibleEnemy.downed) {
+        if (dist < 4.5 && !visibleEnemy.downed && !isAttackerAntiDefuseCollapse) {
           moveX -= fwdX * 0.45;
           moveZ -= fwdZ * 0.45;
         } else {
           moveX += (toPlantX / plantDist) * 0.92;
           moveZ += (toPlantZ / plantDist) * 0.92;
         }
-      } else if (isUrgentAttackPush && this.defuserCarrierId === botPlayer.id && dist > 9.5) {
-        // Late-round defuser carrier pushes onto site rather than stalling in long-range duels
+      } else if (
+        isUrgentAttackPush &&
+        (dist > 7.5 || (this.isOutsideBuilding(map, botPlayer.x, botPlayer.z) && dist > 5.5))
+      ) {
+        // Late-round attacker execute: push decisively toward execute site instead of stalling in exterior cover
         const toGoalX = brain.goalX - botPlayer.x;
         const toGoalZ = brain.goalZ - botPlayer.z;
         const gDist = Math.hypot(toGoalX, toGoalZ) || 1;
@@ -7932,8 +8046,8 @@ export class ArenaSimulation {
       // Hold the corner aimed directly at where the enemy just ducked behind cover
       desiredYaw = Math.atan2(-(brain.lastKnownEnemyX - botPlayer.x), -(brain.lastKnownEnemyZ - botPlayer.z));
       turnRate = 7.5;
-    } else if (isAnchorHolding) {
-      // Disciplined anchor: stay posted in cover watching the entry lane (or alerted threat)
+    } else if (isAnchorHolding || isPostPlantGuarding) {
+      // Disciplined anchor or post-plant guard: stay posted in cover watching entry lane / planted defuser
       if (now < brain.alertUntil) {
         desiredYaw = Math.atan2(-(brain.lastKnownEnemyX - botPlayer.x), -(brain.lastKnownEnemyZ - botPlayer.z));
       } else {
@@ -8096,7 +8210,20 @@ export class ArenaSimulation {
           }
         }
 
-        if (isAction && (breachHit.hitBox?.kind === 'glass' || breachHit.hitBox?.kind === 'barricade') && botPlayer.reloadingUntil <= now) {
+        if (
+          isAction &&
+          breachHit.hitBox?.kind === 'barricade' &&
+          breachHit.dist <= MELEE_RANGE + 0.35 &&
+          now - botPlayer.lastMeleeAt >= MELEE_COOLDOWN_MS
+        ) {
+          desiredYaw = Math.atan2(-breachDirX, -breachDirZ);
+          this.handleMelee(
+            botPlayer,
+            [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
+            [breachDirX, 0, breachDirZ],
+            now
+          );
+        } else if (isAction && (breachHit.hitBox?.kind === 'glass' || breachHit.hitBox?.kind === 'barricade') && botPlayer.reloadingUntil <= now) {
           desiredYaw = Math.atan2(-breachDirX, -breachDirZ);
           this.handleShoot(
             botPlayer,

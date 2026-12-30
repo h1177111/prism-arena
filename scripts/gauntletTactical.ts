@@ -59,6 +59,7 @@ import { getDefaultRulesForPlaylist } from '../src/shared/progression.ts';
 import {
   RAPPEL_CORNER_WRAP_MS,
   RAPPEL_CREST_OVER_MS,
+  RAPPEL_INVERT_TRANSITION_MS,
   RAPPEL_WALK_SPEED,
   RAPPEL_WINDOW_ENTRY_MS,
   findAlignedRappelWindow,
@@ -69,6 +70,7 @@ import {
   mapRappelInputs,
   resolveRappelAttachCancel,
   sampleRappelTransition,
+  smoothstep01,
   stepRappelPlanarMovement,
 } from '../src/shared/rappel.ts';
 import { findVisibleCameraTargets } from '../src/shared/siegeCameras.ts';
@@ -142,6 +144,7 @@ interface MovementAuditResult {
   ventsPassed: number;
   ventsTotal: number;
   rappelPassed: boolean;
+  continuityPassed: boolean;
   defects: string[];
 }
 
@@ -900,7 +903,159 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
     ventsPassed: 0,
     ventsTotal: map.droneVents?.length ?? 0,
     rappelPassed: false,
+    continuityPassed: true,
     defects: [],
+  };
+
+  const standH = getHitboxHeightForStance(false, false);
+
+  const checkTraversalContinuity = (
+    label: string,
+    cand: NonNullable<ReturnType<typeof detectTraversalCandidate>>,
+    brokenIds: ReadonlySet<string>
+  ): void => {
+    const dur = Math.max(50, cand.durationMs);
+    const times: number[] = [];
+    for (let ms = 0; ms < dur; ms += 50) times.push(ms);
+    times.push(dur);
+
+    let prev: ReturnType<typeof sampleTraversalPose> | null = null;
+    let maxDy = 0;
+    let maxDxz = 0;
+    let maxDPitch = 0;
+    let maxDRoll = 0;
+    let maxDDip = 0;
+    let endPose: ReturnType<typeof sampleTraversalPose> | null = null;
+
+    for (let i = 0; i < times.length; i++) {
+      const t = times[i] / dur;
+      const pose = sampleTraversalPose(cand, t);
+      if (
+        !Number.isFinite(pose.x) ||
+        !Number.isFinite(pose.y) ||
+        !Number.isFinite(pose.z) ||
+        !Number.isFinite(pose.camPitchOffset) ||
+        !Number.isFinite(pose.camRollOffset) ||
+        !Number.isFinite(pose.camDipY) ||
+        !Number.isFinite(pose.weaponTuck)
+      ) {
+        audit.continuityPassed = false;
+        audit.defects.push(`continuity: ${label} non-finite pose at t=${t.toFixed(2)}`);
+        return;
+      }
+      if (prev) {
+        const dy = Math.abs(pose.y - prev.y);
+        const dxz = Math.hypot(pose.x - prev.x, pose.z - prev.z);
+        const dPitch = Math.abs(pose.camPitchOffset - prev.camPitchOffset);
+        const dRoll = Math.abs(pose.camRollOffset - prev.camRollOffset);
+        const dDip = Math.abs(pose.camDipY - prev.camDipY);
+        if (dy > maxDy) maxDy = dy;
+        if (dxz > maxDxz) maxDxz = dxz;
+        if (dPitch > maxDPitch) maxDPitch = dPitch;
+        if (dRoll > maxDRoll) maxDRoll = dRoll;
+        if (dDip > maxDDip) maxDDip = dDip;
+      }
+      prev = pose;
+      if (i === times.length - 1) endPose = pose;
+    }
+
+    const issues: string[] = [];
+    if (maxDy > 0.55) issues.push(`maxDy=${maxDy.toFixed(2)}>0.55`);
+    if (maxDxz > 0.65) issues.push(`maxDxz=${maxDxz.toFixed(2)}>0.65`);
+    if (maxDPitch > 0.15) issues.push(`maxDPitch=${maxDPitch.toFixed(3)}>0.15`);
+    if (maxDRoll > 0.15) issues.push(`maxDRoll=${maxDRoll.toFixed(3)}>0.15`);
+    if (maxDDip > 0.12) issues.push(`maxDDip=${maxDDip.toFixed(3)}>0.12`);
+    if (endPose) {
+      if (Math.abs(endPose.camPitchOffset) > 0.02) {
+        issues.push(`endPitch=${endPose.camPitchOffset.toFixed(3)}`);
+      }
+      if (Math.abs(endPose.camRollOffset) > 0.02) {
+        issues.push(`endRoll=${endPose.camRollOffset.toFixed(3)}`);
+      }
+      if (Math.abs(endPose.weaponTuck) > 0.05) {
+        issues.push(`endTuck=${endPose.weaponTuck.toFixed(3)}`);
+      }
+    }
+    const landingClip = findClippingBox(
+      cand.endX,
+      cand.endY,
+      cand.endZ,
+      standH,
+      map.boxes,
+      brokenIds,
+      new Map()
+    );
+    if (landingClip) {
+      issues.push(`landingClip=${landingClip.id}`);
+    }
+    if (issues.length > 0) {
+      audit.continuityPassed = false;
+      audit.defects.push(`continuity: ${label} ${issues.join(' ')}`);
+    }
+  };
+
+  const checkRappelTransitionContinuity = (
+    label: string,
+    tr: Parameters<typeof sampleRappelTransition>[0],
+    maxDxzLimit: number,
+    checkLandingClip: boolean,
+    brokenIds: ReadonlySet<string>
+  ): void => {
+    const dur = Math.max(50, tr.durationMs);
+    const times: number[] = [];
+    for (let ms = 0; ms < dur; ms += 50) times.push(ms);
+    times.push(dur);
+
+    let prev: ReturnType<typeof sampleRappelTransition> | null = null;
+    let maxDy = 0;
+    let maxDxz = 0;
+
+    for (let i = 0; i < times.length; i++) {
+      const pose = sampleRappelTransition(tr, tr.startedAt + times[i]);
+      if (
+        !Number.isFinite(pose.x) ||
+        !Number.isFinite(pose.y) ||
+        !Number.isFinite(pose.z) ||
+        !Number.isFinite(pose.yaw) ||
+        !Number.isFinite(pose.camPitchOffset) ||
+        !Number.isFinite(pose.camRollOffset) ||
+        !Number.isFinite(pose.camDip) ||
+        !Number.isFinite(pose.weaponTuck)
+      ) {
+        audit.continuityPassed = false;
+        audit.defects.push(`continuity: ${label} non-finite pose at ${times[i]}ms`);
+        return;
+      }
+      if (prev) {
+        const dy = Math.abs(pose.y - prev.y);
+        const dxz = Math.hypot(pose.x - prev.x, pose.z - prev.z);
+        if (dy > maxDy) maxDy = dy;
+        if (dxz > maxDxz) maxDxz = dxz;
+      }
+      prev = pose;
+    }
+
+    const issues: string[] = [];
+    if (maxDy > 0.55) issues.push(`maxDy=${maxDy.toFixed(2)}>0.55`);
+    if (maxDxz > maxDxzLimit) issues.push(`maxDxz=${maxDxz.toFixed(2)}>${maxDxzLimit}`);
+    if (checkLandingClip) {
+      const landingClip = findClippingBox(
+        tr.endX,
+        tr.endY,
+        tr.endZ,
+        standH,
+        map.boxes,
+        brokenIds,
+        new Map()
+      );
+      if (landingClip) {
+        issues.push(`landingClip=${landingClip.id}`);
+      }
+    }
+    if (issues.length > 0) {
+      audit.continuityPassed = false;
+      audit.defects.push(`continuity: ${label} ${issues.join(' ')}`);
+    }
   };
 
   // 1. Stair / Ramp Traversal (every ramp in map.ramps)
@@ -972,6 +1127,8 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
     const ctx = createCleanAuditSim(map.id);
     let coverVaultOk = false;
     let windowVaultOk = false;
+    let testedVaultCont = false;
+    let testedMantleCont = false;
 
     // Try finding a reachable cover/ledge with valid detectTraversalCandidate
     const coverCandidates = map.boxes.filter(
@@ -993,6 +1150,9 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
         const p0 = getPlayer(ctx.sim, ctx.playerId, ctx.now);
         const liveCand = detectTraversalCandidate(p0.x, p0.y, p0.z, yaw, map.boxes, new Set(), map.ramps, true);
         if (!liveCand) continue;
+        checkTraversalContinuity(`${liveCand.action}:${box.id}`, liveCand, new Set());
+        if (liveCand.action === 'vault') testedVaultCont = true;
+        if (liveCand.action === 'mantle') testedMantleCont = true;
         const steps = Math.max(4, Math.ceil(liveCand.durationMs / 50));
         for (let s = 1; s <= steps; s++) {
           const pose = sampleTraversalPose(liveCand, s / steps);
@@ -1009,6 +1169,42 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
         break;
       }
       if (coverVaultOk) break;
+    }
+
+    // Continuity probe for any missing vault or tall mantle candidate on the map
+    if (!testedVaultCont || !testedMantleCont) {
+      const emptyBroken = new Set<string>();
+      const emptyHoles = new Map<string, readonly WallHole[]>();
+      for (const box of map.boxes) {
+        if (box.kind === 'light_prop' || box.kind === 'glass' || box.kind === 'barricade') continue;
+        const h = box.maxY - box.minY;
+        if (h < 0.45 || h > 2.4) continue;
+        const cx = (box.minX + box.maxX) / 2;
+        const cz = (box.minZ + box.maxZ) / 2;
+        const approaches: Array<[number, number, number]> = [
+          [cx, box.maxZ + 0.75, 0],
+          [cx, box.minZ - 0.75, Math.PI],
+          [box.maxX + 0.75, cz, Math.PI / 2],
+          [box.minX - 0.75, cz, -Math.PI / 2],
+        ];
+        for (const [ax, az, yaw] of approaches) {
+          if (!isInBounds(ax, box.minY, az)) continue;
+          const floorY = groundHeightAt(ax, az, box.minY, map.boxes, map.ramps, emptyBroken);
+          if (Math.abs(floorY - box.minY) > 0.35) continue;
+          if (findClippingBox(ax, floorY, az, standH, map.boxes, emptyBroken, emptyHoles)) continue;
+          const cand = detectTraversalCandidate(ax, floorY, az, yaw, map.boxes, emptyBroken, map.ramps, true);
+          if (!cand || cand.boxId !== box.id) continue;
+          if (!testedVaultCont && cand.action === 'vault') {
+            checkTraversalContinuity(`vault:${box.id}`, cand, emptyBroken);
+            testedVaultCont = true;
+          } else if (!testedMantleCont && cand.action === 'mantle') {
+            checkTraversalContinuity(`mantle:${box.id}`, cand, emptyBroken);
+            testedMantleCont = true;
+          }
+          if (testedVaultCont && testedMantleCont) break;
+        }
+        if (testedVaultCont && testedMantleCont) break;
+      }
     }
 
     // Try finding a 1F glass window, break it, then vault through
@@ -1046,6 +1242,7 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
           const brokenNow = buildDestructibleLookups(ctxW.sim.buildSnapshot(ctxW.now).destructibles).brokenIds;
           const liveCand = detectTraversalCandidate(p0.x, p0.y, p0.z, yaw, map.boxes, brokenNow, map.ramps, true);
           if (!liveCand) continue;
+          checkTraversalContinuity(`window_vault:${win.id}`, liveCand, brokenNow);
           const steps = Math.max(4, Math.ceil(liveCand.durationMs / 50));
           for (let s = 1; s <= steps; s++) {
             const pose = sampleTraversalPose(liveCand, s / steps);
@@ -1468,6 +1665,52 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
         }
       }
 
+      // 6-cont. [C] Invert blend continuity (strictly monotonic 0 -> 1, max per-50ms step <= 0.25)
+      {
+        const invDur = Math.max(50, RAPPEL_INVERT_TRANSITION_MS);
+        const invTimes: number[] = [];
+        for (let ms = 0; ms < invDur; ms += 50) invTimes.push(ms);
+        invTimes.push(invDur);
+        let prevBlend = -1;
+        let maxBlendStep = 0;
+        let invContOk = true;
+        for (let i = 0; i < invTimes.length; i++) {
+          const b = smoothstep01(invTimes[i] / RAPPEL_INVERT_TRANSITION_MS);
+          if (!Number.isFinite(b)) {
+            invContOk = false;
+            audit.defects.push(`continuity: rappel-invert non-finite at ${invTimes[i]}ms`);
+            break;
+          }
+          if (i === 0 && Math.abs(b) > 1e-6) {
+            invContOk = false;
+            audit.defects.push(`continuity: rappel-invert start=${b.toFixed(3)}!==0`);
+            break;
+          }
+          if (i === invTimes.length - 1 && Math.abs(b - 1) > 1e-6) {
+            invContOk = false;
+            audit.defects.push(`continuity: rappel-invert end=${b.toFixed(3)}!==1`);
+            break;
+          }
+          if (i > 0) {
+            const step = b - prevBlend;
+            if (step <= 0) {
+              invContOk = false;
+              audit.defects.push(
+                `continuity: rappel-invert non-monotonic at ${invTimes[i]}ms (step=${step.toFixed(4)})`
+              );
+              break;
+            }
+            if (step > maxBlendStep) maxBlendStep = step;
+          }
+          prevBlend = b;
+        }
+        if (invContOk && maxBlendStep > 0.25) {
+          invContOk = false;
+          audit.defects.push(`continuity: rappel-invert maxStep=${maxBlendStep.toFixed(3)}>0.25`);
+        }
+        if (!invContOk) audit.continuityPassed = false;
+      }
+
       // 6b. 90° Corner Wrap (find an anchor + corner direction with a valid perpendicular target)
       let wrapAnchor: RappelAnchor | null = null;
       let wrapTarget: ReturnType<typeof findCornerWrapTarget> = null;
@@ -1495,28 +1738,27 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
         cornerWrapOk = true; // no wrap-eligible corner on map
       } else {
         const wb = getRappelWallBasis(wrapAnchor);
-        const midWrap = sampleRappelTransition(
-          {
-            kind: 'corner_wrap',
-            startedAt: 1000,
-            durationMs: RAPPEL_CORNER_WRAP_MS,
-            startX: wrapCornerX,
-            startY: 2.0,
-            startZ: wrapCornerZ,
-            ctrlX: wrapTarget.cornerX,
-            ctrlY: 2.0,
-            ctrlZ: wrapTarget.cornerZ,
-            endX: wrapTarget.endX,
-            endY: 2.0,
-            endZ: wrapTarget.endZ,
-            startYaw: wb.wallFacingYaw,
-            endYaw: wrapTarget.endYaw,
-            anchorId: wrapAnchor.id,
-            targetAnchorId: wrapTarget.targetAnchor.id,
-            rollDir: 1,
-          },
-          1500
-        );
+        const wrapTr = {
+          kind: 'corner_wrap' as const,
+          startedAt: 1000,
+          durationMs: RAPPEL_CORNER_WRAP_MS,
+          startX: wrapCornerX,
+          startY: 2.0,
+          startZ: wrapCornerZ,
+          ctrlX: wrapTarget.cornerX,
+          ctrlY: 2.0,
+          ctrlZ: wrapTarget.cornerZ,
+          endX: wrapTarget.endX,
+          endY: 2.0,
+          endZ: wrapTarget.endZ,
+          startYaw: wb.wallFacingYaw,
+          endYaw: wrapTarget.endYaw,
+          anchorId: wrapAnchor.id,
+          targetAnchorId: wrapTarget.targetAnchor.id,
+          rollDir: 1 as const,
+        };
+        checkRappelTransitionContinuity('rappel-wrap', wrapTr, 0.65, false, new Set());
+        const midWrap = sampleRappelTransition(wrapTr, 1500);
         const ctxW = createCleanAuditSim(map.id);
         if (walkExteriorToPoint(ctxW, wrapCornerX, wrapCornerZ)) {
           // Attach at corner and climb to y=2.0
@@ -1580,6 +1822,7 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
           anchorId: a.id,
         };
         const midCrest = sampleRappelTransition(crestTr, 2350);
+        checkRappelTransitionContinuity('rappel-crest', crestTr, 0.65, true, new Set());
         if (walkExteriorToPoint(ctxC, a.x, a.z)) {
           let cy = a.bottomY;
           const climbSteps = Math.ceil((a.topY - a.bottomY) / (RAPPEL_WALK_SPEED * 0.05)) + 2;
@@ -1663,7 +1906,8 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
       }
 
       if (!winAnchor || !winMatch) {
-        windowHotBreachOk = true; // no exterior rappel-aligned window on this map
+        windowHotBreachOk = false;
+        audit.defects.push(`rappel-win: no aligned exterior rappel window found on ${map.id}`);
       } else {
         const wb = getRappelWallBasis(winAnchor);
         const entryTr = {
@@ -1685,6 +1929,13 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
           windowId: winMatch.box.id,
           impactFired: false,
         };
+        checkRappelTransitionContinuity(
+          'rappel-win',
+          { ...entryTr, impactFired: false },
+          0.85,
+          true,
+          new Set([winMatch.box.id])
+        );
         const smash = sampleRappelTransition(entryTr, 5450);
         const ctxH = createCleanAuditSim(map.id);
         if (walkExteriorToPoint(ctxH, winAlignX, winAlignZ)) {
@@ -1741,6 +1992,10 @@ function runMovementStressAudit(map: MapDefinition): MovementAuditResult {
         );
       }
     }
+  }
+
+  if (!audit.continuityPassed) {
+    audit.maneuverFailures += 1;
   }
 
   return audit;
@@ -2764,6 +3019,7 @@ function main(): void {
     'Breach'.padStart(6),
     'Vents'.padStart(7),
     'Rappel'.padStart(6),
+    'Cont'.padStart(5),
   ].join(' | ');
   console.log(movHeader);
   console.log('-'.repeat(movHeader.length));
@@ -2782,9 +3038,16 @@ function main(): void {
         (m.breachHolePassed ? 'PASS' : 'FAIL').padStart(6),
         `${m.ventsPassed}/${m.ventsTotal}`.padStart(7),
         (m.rappelPassed ? 'PASS' : 'FAIL').padStart(6),
+        (m.continuityPassed ? 'PASS' : 'FAIL').padStart(5),
       ].join(' | ')
     );
-    if (m.nanCount > 0 || m.oobClipCount > 0 || m.snapBackCount > 0 || m.maneuverFailures > 0) {
+    if (
+      m.nanCount > 0 ||
+      m.oobClipCount > 0 ||
+      m.snapBackCount > 0 ||
+      m.maneuverFailures > 0 ||
+      !m.continuityPassed
+    ) {
       failures.push(
         `[${m.mapId}] Movement Audit: NaN=${m.nanCount} OOB/Clip=${m.oobClipCount} SnapBack=${m.snapBackCount} Failures=${m.maneuverFailures}`
       );

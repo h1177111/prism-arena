@@ -51,21 +51,21 @@ export const RANGE_ATMOSPHERE = {
 };
 
 export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
-  // Consulate / Bank crisp European overcast daylight compound
+  // Consulate / Bank crisp European overcast daylight compound (cool exterior vs warm-ivory interior)
   annex: {
     id: 'annex',
     isSiegeCompound: true,
-    skyHex: 0x8ea9c4,
-    fogHex: 0x9db4cb,
+    skyHex: 0x82a0bf,
+    fogHex: 0x94aec8,
     fogDensity: 0.0042,
-    hemiSkyHex: 0xe2effc,
+    hemiSkyHex: 0xd8eafc,
     hemiGroundHex: 0x475569,
-    hemiIntensity: 1.38,
+    hemiIntensity: 1.34,
     sunHex: 0xfff3de,
     sunIntensity: 1.95,
     sunPos: [30, 44, 24],
-    interiorLightHex: 0xf8fafc,
-    interiorLightIntensity: 40,
+    interiorLightHex: 0xfff4e0,
+    interiorLightIntensity: 46,
     environmentIntensity: 0.62,
     exposure: 1.08,
     exteriorGroundTint: 0x525a64,
@@ -82,21 +82,21 @@ export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
     buildingBounds: { minX: -20, maxX: 20, minZ: -18, maxZ: 18, roofY: 7.2 },
   },
 
-  // Clubhouse / Kanal moody industrial dusk compound
+  // Clubhouse / Kanal moody industrial dusk compound (cool dusk exterior vs warm sodium-amber interior)
   foundry: {
     id: 'foundry',
     isSiegeCompound: true,
-    skyHex: 0x2c3b4f,
-    fogHex: 0x344356,
+    skyHex: 0x26354a,
+    fogHex: 0x2e3d52,
     fogDensity: 0.0052,
-    hemiSkyHex: 0x9ec0e6,
+    hemiSkyHex: 0x94b8e2,
     hemiGroundHex: 0x2c2a29,
-    hemiIntensity: 1.18,
+    hemiIntensity: 1.16,
     sunHex: 0xffc994,
-    sunIntensity: 1.75,
+    sunIntensity: 1.78,
     sunPos: [-34, 26, 26],
-    interiorLightHex: 0xffd28a,
-    interiorLightIntensity: 48,
+    interiorLightHex: 0xffcc75,
+    interiorLightIntensity: 54,
     environmentIntensity: 0.56,
     exposure: 1.12,
     exteriorGroundTint: 0x45494e,
@@ -113,21 +113,21 @@ export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
     buildingBounds: { minX: -22, maxX: 22, minZ: -19, maxZ: 19, roofY: 7.0 },
   },
 
-  // Villa / Chalet / Kafe warm golden Mediterranean afternoon manor
+  // Villa / Chalet / Kafe warm golden Mediterranean afternoon manor (crisp azure sky vs warm candle-cream interior)
   estate: {
     id: 'estate',
     isSiegeCompound: true,
-    skyHex: 0xa6bfd6,
-    fogHex: 0xc4bca9,
+    skyHex: 0x9cb9d6,
+    fogHex: 0xc2b9a5,
     fogDensity: 0.0044,
     hemiSkyHex: 0xfef3dc,
     hemiGroundHex: 0x5c5349,
-    hemiIntensity: 1.34,
+    hemiIntensity: 1.32,
     sunHex: 0xffdfab,
-    sunIntensity: 2.0,
+    sunIntensity: 2.02,
     sunPos: [32, 34, 26],
-    interiorLightHex: 0xffedd5,
-    interiorLightIntensity: 42,
+    interiorLightHex: 0xffe6c2,
+    interiorLightIntensity: 46,
     environmentIntensity: 0.62,
     exposure: 1.07,
     exteriorGroundTint: 0x7a7368,
@@ -144,22 +144,22 @@ export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
     buildingBounds: { minX: -18, maxX: 18, minZ: -16, maxZ: 16, roofY: 7.0 },
   },
 
-  // Stadium Bravo tactical training facility (keeps arena core + trusses)
+  // Stadium Bravo tactical training facility (keeps arena core + trusses, crisp cool-vs-amber contrast)
   labyrinth: {
     id: 'labyrinth',
     isSiegeCompound: false,
-    skyHex: 0x162336,
-    fogHex: 0x1a283d,
-    fogDensity: 0.0056,
-    hemiSkyHex: 0xcbe2ff,
+    skyHex: 0x132033,
+    fogHex: 0x18263b,
+    fogDensity: 0.0054,
+    hemiSkyHex: 0xc6e0ff,
     hemiGroundHex: 0x1e293b,
-    hemiIntensity: 1.28,
+    hemiIntensity: 1.26,
     sunHex: 0xffe9cf,
-    sunIntensity: 1.65,
+    sunIntensity: 1.68,
     sunPos: [24, 38, 18],
-    interiorLightHex: 0xf59e0b,
-    interiorLightIntensity: 34,
-    environmentIntensity: 0.54,
+    interiorLightHex: 0xfbbf24,
+    interiorLightIntensity: 40,
+    environmentIntensity: 0.56,
     exposure: 1.14,
     exteriorGroundTint: 0xffffff,
     interiorFloorTint: 0xb8c5d6,
@@ -175,21 +175,21 @@ export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
     buildingBounds: { minX: -15.5, maxX: 15.5, minZ: -14.5, maxZ: 14.5, roofY: 7.0 },
   },
 
-  // Vanguard Harbor — coastal maritime overcast twilight vault
+  // Vanguard Harbor — coastal maritime overcast twilight vault (cool ocean slate vs bright vault interior)
   harbor: {
     id: 'harbor',
     isSiegeCompound: true,
-    skyHex: 0x4b6a84,
-    fogHex: 0x5c7c96,
-    fogDensity: 0.0046,
-    hemiSkyHex: 0xcbe4f7,
+    skyHex: 0x43627d,
+    fogHex: 0x547591,
+    fogDensity: 0.0045,
+    hemiSkyHex: 0xc5e1f7,
     hemiGroundHex: 0x2a3b4c,
-    hemiIntensity: 1.28,
+    hemiIntensity: 1.26,
     sunHex: 0xffe4bd,
-    sunIntensity: 1.85,
+    sunIntensity: 1.88,
     sunPos: [-32, 34, 24],
-    interiorLightHex: 0xe0f2fe,
-    interiorLightIntensity: 44,
+    interiorLightHex: 0xe6f4ff,
+    interiorLightIntensity: 50,
     environmentIntensity: 0.6,
     exposure: 1.09,
     exteriorGroundTint: 0x4a5562,
@@ -206,21 +206,21 @@ export const MAP_THEMES: Record<MapId, MapAtmosphereTheme> = {
     buildingBounds: { minX: -20, maxX: 20, minZ: -17, maxZ: 17, roofY: 7.2 },
   },
 
-  // Solstice Observatory — crisp high-altitude alpine sunrise chalet
+  // Solstice Observatory — crisp high-altitude alpine sunrise chalet (cool alpine snow vs warm hearth interior)
   observatory: {
     id: 'observatory',
     isSiegeCompound: true,
-    skyHex: 0x62749e,
-    fogHex: 0x7b8db5,
-    fogDensity: 0.0043,
-    hemiSkyHex: 0xebe4ff,
+    skyHex: 0x576b99,
+    fogHex: 0x7284b0,
+    fogDensity: 0.0042,
+    hemiSkyHex: 0xe4dfff,
     hemiGroundHex: 0x474a59,
-    hemiIntensity: 1.32,
+    hemiIntensity: 1.3,
     sunHex: 0xffd5b0,
-    sunIntensity: 1.92,
+    sunIntensity: 1.95,
     sunPos: [30, 32, -26],
-    interiorLightHex: 0xfff0db,
-    interiorLightIntensity: 42,
+    interiorLightHex: 0xffe8c8,
+    interiorLightIntensity: 48,
     environmentIntensity: 0.6,
     exposure: 1.08,
     exteriorGroundTint: 0xcbd5e1,
@@ -501,9 +501,29 @@ export function createSiegeDrywallTexture(maxAnisotropy: number): {
     bCtx.fillRect(0, ry, size, 22);
   }
 
-  // Subtle amber-chalk contractor breach marks on studs (grounded, non-neon visual affordance)
-  ctx.fillStyle = 'rgba(217, 155, 42, 0.72)';
-  ctx.fillRect(0, 248, size, 10);
+  // Diagonal timber cross-bracing silhouette between studs for crisp breachable-wall readability
+  ctx.save();
+  ctx.strokeStyle = 'rgba(78, 54, 33, 0.42)';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(40, 24);
+  ctx.lineTo(166, 240);
+  ctx.moveTo(292, 240);
+  ctx.lineTo(418, 24);
+  ctx.moveTo(166, 266);
+  ctx.lineTo(292, size - 24);
+  ctx.stroke();
+  ctx.restore();
+
+  // Crisp perimeter framing trim & dual amber-chalk contractor breach bands (grounded visual affordance)
+  ctx.strokeStyle = '#2b1d11';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, size - 6, size - 6);
+  ctx.fillStyle = 'rgba(229, 168, 46, 0.84)';
+  ctx.fillRect(0, 246, size, 12);
+  ctx.fillStyle = 'rgba(30, 22, 14, 0.65)';
+  ctx.fillRect(0, 244, size, 2);
+  ctx.fillRect(0, 258, size, 2);
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
@@ -1569,9 +1589,13 @@ export function buildSiegeMapDressing(
       }
     }
   } else {
-    // PRISM LABYRINTH: keep open stadium roof, add Bomb Chassis at Site A & B edges
+    // PRISM LABYRINTH: keep open stadium roof, add Bomb Chassis at Site A & B edges + under-deck soffit lights
     addBombChassisProp(buckets, -4.4, 0.7, -4.4, 0.7);
     addBombChassisProp(buckets, 4.4, 2.6, -27.5, -0.3);
+    for (const lx of [-5, 5]) {
+      ceilingLightPositions.push([lx, 2.16, -26, 2.2, 0.45]);
+      ceilingLightPositions.push([lx, 2.16, 26, 2.2, 0.45]);
+    }
   }
 
   // Add dark recessed steel troffer housings around every fluorescent ceiling light fixture
@@ -1747,12 +1771,20 @@ export function buildSiegeMapDressing(
   // ==========================================================================
   if (ceilingLightPositions.length > 0) {
     const lightGeo = new THREE.BoxGeometry(1, 0.05, 1);
+    const fixtureEmissive =
+      mapDef.id === 'foundry'
+        ? 0xffd58a
+        : mapDef.id === 'estate' || mapDef.id === 'observatory'
+          ? 0xffe8c2
+          : mapDef.id === 'labyrinth'
+            ? 0xfcd34d
+            : 0xf8fafc;
     const lightMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: mapDef.id === 'foundry' ? 0xffe4b5 : 0xf1f5f9,
-      emissiveIntensity: 1.45,
-      roughness: 0.2,
-      metalness: 0.1,
+      emissive: fixtureEmissive,
+      emissiveIntensity: 1.65,
+      roughness: 0.18,
+      metalness: 0.08,
     });
     const inst = new THREE.InstancedMesh(lightGeo, lightMat, ceilingLightPositions.length);
     const dummy = new THREE.Object3D();

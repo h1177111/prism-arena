@@ -360,11 +360,16 @@ const FOUNDRY_BOXES: ArenaBox[] = [
   { id: 'fnd-cov-core-se', minX: 1.3, maxX: 3.4, minY: 0, maxY: 1.45, minZ: 3.0, maxZ: 4.2, kind: 'cover' },
   // Anchor cover flanking Turbine Core so Foundry defenders aren't exposed in open bay
   { id: 'fnd-cov-core-w', minX: -4.2, maxX: -2.8, minY: 0, maxY: 1.5, minZ: -2.2, maxZ: 1.8, kind: 'cover' },
-  { id: 'fnd-cov-core-e', minX: 2.8, maxX: 4.2, minY: 0, maxY: 1.5, minZ: -2.2, maxZ: 1.8, kind: 'cover' },
+  { id: 'fnd-cov-core-e', minX: 2.8, maxX: 4.2, minY: 0, maxY: 1.85, minZ: -2.2, maxZ: 1.8, kind: 'cover' },
   // North Loading defender anchor cover (clear of North Door x=-2.2..2.2 & n-door nav node at (0,0,-15))
   { id: 'fnd-cov-load', minX: 1.2, maxX: 4.2, minY: 0, maxY: 1.4, minZ: -15.5, maxZ: -14.5, kind: 'cover' },
 
-  // Foundry Ceiling Light (North Door kept open so Site B North Loading pushes flow cleanly)
+  // Foundry Interior Cover, Doorway Barricades & Ceiling Light
+  { id: 'fnd-core-baffle-w', minX: -6.8, maxX: -6.2, minY: 0, maxY: 2.2, minZ: 0.8, maxZ: 4.8, kind: 'wall' },
+  { id: 'fnd-core-baffle-e', minX: 5.8, maxX: 6.4, minY: 0, maxY: 2.4, minZ: -0.2, maxZ: 3.8, kind: 'wall' },
+  { id: 'fnd-cov-core-n', minX: 1.8, maxX: 4.4, minY: 0, maxY: 1.65, minZ: -8.6, maxZ: -7.6, kind: 'cover' },
+  { id: 'fnd-bar-nw', minX: -21.7, maxX: -21.5, minY: 0, maxY: 2.75, minZ: -13, maxZ: -9, kind: 'barricade', maxHp: 90 },
+  { id: 'fnd-bar-sw', minX: -21.7, maxX: -21.5, minY: 0, maxY: 2.75, minZ: 9, maxZ: 13, kind: 'barricade', maxHp: 90 },
   { id: 'fnd-light-1', minX: -0.8, maxX: 0.8, minY: 3.1, maxY: 3.35, minZ: -10.4, maxZ: -9.6, kind: 'light_prop', maxHp: 15 },
 
   // 2F Control Mezzanine Slabs, Hatches & Soft Floor (strictly non-overlapping flush seams)
@@ -386,6 +391,9 @@ const FOUNDRY_BOXES: ArenaBox[] = [
   { id: 'fnd-2f-wall-ne', minX: 4, maxX: 21.2, minY: 3.8, maxY: 7.0, minZ: -19, maxZ: -18.2, kind: 'wall' },
   { id: 'fnd-2f-wall-nhdr', minX: -4, maxX: 4, minY: 6.4, maxY: 7.0, minZ: -19, maxZ: -18.2, kind: 'wall' },
   { id: 'fnd-2f-soft-n', minX: -4, maxX: 4, minY: 3.8, maxY: 7.0, minZ: -13, maxZ: -12.4, kind: 'soft_wall', maxHp: 140 },
+  // 2F Overlook defender anchor cover watching West Catwalk & Central Gantry Stair
+  { id: 'fnd-2f-cov-w', minX: -5.6, maxX: -4.4, minY: 3.8, maxY: 5.45, minZ: -11.4, maxZ: -9.0, kind: 'cover' },
+  { id: 'fnd-2f-cov-e', minX: 4.4, maxX: 5.6, minY: 3.8, maxY: 5.45, minZ: -11.6, maxZ: -8.4, kind: 'cover' },
   // 2F Rappel Landing Terrace (flush with north exterior wall at z = -19) + West/East 2F rappel windows
   { id: 'fnd-balc-n', minX: -6, maxX: 6, minY: 3.4, maxY: 3.8, minZ: -21.5, maxZ: -19, kind: 'floor_slab', walkableTop: true },
   { id: 'fnd-glass-2fn', minX: -4, maxX: 4, minY: 3.8, maxY: 6.4, minZ: -18.8, maxZ: -18.4, kind: 'glass', maxHp: 30 },
@@ -433,8 +441,10 @@ const ESTATE_BOXES: ArenaBox[] = [
   { id: 'est-glass-e1', minX: 17.4, maxX: 17.8, minY: 0, maxY: 2.8, minZ: 4, maxZ: 9, kind: 'glass', maxHp: 30 },
   { id: 'est-e4', minX: 17.2, maxX: 18, minY: 0, maxY: 3.4, minZ: 9, maxZ: 16, kind: 'wall' },
 
-  // North & South Walls
-  { id: 'est-n1', minX: -17.2, maxX: -2.2, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'wall' },
+  // North & South Walls (North Parlor features a soft-breach panel for attacker entry flow)
+  { id: 'est-n1a', minX: -17.2, maxX: -12.5, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'wall' },
+  { id: 'est-soft-n1', minX: -12.5, maxX: -8.5, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'soft_wall', maxHp: 140 },
+  { id: 'est-n1b', minX: -8.5, maxX: -2.2, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'wall' },
   { id: 'est-n2', minX: 2.2, maxX: 17.2, minY: 0, maxY: 3.4, minZ: -16, maxZ: -15.2, kind: 'wall' },
   { id: 'est-s1', minX: -17.2, maxX: -2.2, minY: 0, maxY: 3.4, minZ: 15.2, maxZ: 16, kind: 'wall' },
   { id: 'est-s2', minX: 2.2, maxX: 17.2, minY: 0, maxY: 3.4, minZ: 15.2, maxZ: 16, kind: 'wall' },
@@ -448,13 +458,14 @@ const ESTATE_BOXES: ArenaBox[] = [
   { id: 'est-int-3', minX: 5.9, maxX: 6.5, minY: 0, maxY: 3.4, minZ: 4, maxZ: 15.2, kind: 'wall' },
   { id: 'est-table-1', minX: -2.4, maxX: 2.4, minY: 0, maxY: 1.25, minZ: -1.2, maxZ: 1.2, kind: 'cover' },
   { id: 'est-parlor-cov-w', minX: -14.2, maxX: -12.8, minY: 0, maxY: 1.45, minZ: -5.2, maxZ: -2.4, kind: 'cover' },
+  // 1F Parlor plant-pocket cover shielding North Parlor planters from Foyer/Dining crossfire
+  { id: 'est-parlor-plant-cov', minX: -12.2, maxX: -10.8, minY: 0, maxY: 1.45, minZ: -8.2, maxZ: -6.6, kind: 'cover' },
   // Foyer CQB sightline baffles preventing instant cross-manor wipes
   { id: 'est-baffle-n', minX: -2.2, maxX: 2.2, minY: 0, maxY: 1.85, minZ: -8.2, maxZ: -7.2, kind: 'cover' },
   { id: 'est-baffle-s', minX: -2.2, maxX: 2.2, minY: 0, maxY: 1.85, minZ: 6.2, maxZ: 7.2, kind: 'cover' },
   { id: 'est-soft-rot-1', minX: -3.2, maxX: 3.2, minY: 0, maxY: 3.4, minZ: -11.6, maxZ: -11.0, kind: 'soft_wall', maxHp: 140 },
 
-  // Estate North Doorway Barricade & Ceiling Light (balanced 43.8/56.3 in Pass 2!)
-  { id: 'est-bar-1', minX: -2.2, maxX: 2.2, minY: 0, maxY: 2.75, minZ: -15.7, maxZ: -15.5, kind: 'barricade', maxHp: 90 },
+  // Estate Ceiling Light (North Door kept open for attacker flow into Foyer/Parlor)
   { id: 'est-light-1', minX: -0.8, maxX: 0.8, minY: 3.1, maxY: 3.35, minZ: 1.5, maxZ: 2.3, kind: 'light_prop', maxHp: 15 },
 
   // 2F Gallery Slabs, Hatches & Soft Floor (strictly non-overlapping flush seams)
@@ -476,6 +487,7 @@ const ESTATE_BOXES: ArenaBox[] = [
   { id: 'est-glass-2fe', minX: 17.4, maxX: 17.8, minY: 3.8, maxY: 6.4, minZ: 4.5, maxZ: 8.5, kind: 'glass', maxHp: 30 },
   { id: 'est-2f-soft', minX: -0.3, maxX: 0.3, minY: 3.8, maxY: 7.0, minZ: -12, maxZ: -4, kind: 'soft_wall', maxHp: 140 },
   { id: 'est-2f-cov', minX: 6, maxX: 10, minY: 3.8, maxY: 5.0, minZ: -8, maxZ: -6.8, kind: 'cover' },
+  { id: 'est-2f-plant-cov', minX: 4.2, maxX: 5.2, minY: 3.8, maxY: 5.15, minZ: -6.8, maxZ: -4.4, kind: 'cover' },
   { id: 'est-2f-cov-w', minX: -10, maxX: -6, minY: 3.8, maxY: 5.0, minZ: -8, maxZ: -6.8, kind: 'cover' },
 ];
 
@@ -491,28 +503,29 @@ const ESTATE_RAMPS: ArenaRamp[] = [
 const LABYRINTH_BOXES: ArenaBox[] = [
   ...makePerimeterWalls(),
 
-  // Cobalt West Staging Baffle Wall (blocks cross-map spawn sightlines completely!)
-  { id: 'lab-baf-w1', minX: -27, maxX: -25.8, minY: 0, maxY: 4.0, minZ: -20, maxZ: -6, kind: 'wall', team: 'cobalt' },
-  { id: 'lab-baf-w2', minX: -27, maxX: -25.8, minY: 0, maxY: 4.0, minZ: 6, maxZ: 20, kind: 'wall', team: 'cobalt' },
+  // Cobalt West Staging Baffle Wall (blocks cross-map spawn sightlines while keeping clean exterior approach to rappels!)
+  { id: 'lab-baf-w1', minX: -27, maxX: -25.8, minY: 0, maxY: 4.0, minZ: -20, maxZ: -11.2, kind: 'wall', team: 'cobalt' },
+  { id: 'lab-baf-w2', minX: -27, maxX: -25.8, minY: 0, maxY: 4.0, minZ: 11.2, maxZ: 20, kind: 'wall', team: 'cobalt' },
   { id: 'lab-cov-w0', minX: -28, maxX: -25.8, minY: 0, maxY: 2.1, minZ: -2.5, maxZ: 2.5, kind: 'cover', team: 'cobalt' },
 
   // Crimson East Staging Baffle Wall
-  { id: 'lab-baf-e1', minX: 25.8, maxX: 27, minY: 0, maxY: 4.0, minZ: -20, maxZ: -6, kind: 'wall', team: 'crimson' },
-  { id: 'lab-baf-e2', minX: 25.8, maxX: 27, minY: 0, maxY: 4.0, minZ: 6, maxZ: 20, kind: 'wall', team: 'crimson' },
+  { id: 'lab-baf-e1', minX: 25.8, maxX: 27, minY: 0, maxY: 4.0, minZ: -20, maxZ: -11.2, kind: 'wall', team: 'crimson' },
+  { id: 'lab-baf-e2', minX: 25.8, maxX: 27, minY: 0, maxY: 4.0, minZ: 11.2, maxZ: 20, kind: 'wall', team: 'crimson' },
   { id: 'lab-cov-e0', minX: 25.8, maxX: 28, minY: 0, maxY: 2.1, minZ: -2.5, maxZ: 2.5, kind: 'cover', team: 'crimson' },
 
-  // Inner Labyrinth Ring Walls with Doorways, Glass Windows & Soft Breach Shortcuts
-  { id: 'lab-ring-w1', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: -24, maxZ: -11, kind: 'wall' },
+  // Inner Labyrinth Ring Walls aligned to buildingBounds (-15.5..15.5, -14.5..14.5) with Doorways, Glass Windows & Soft Breaches
+  { id: 'lab-ring-w1', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: -14.5, maxZ: -11, kind: 'wall' },
   { id: 'lab-glass-w1', minX: -15.3, maxX: -14.9, minY: 0, maxY: 2.8, minZ: -11, maxZ: -5, kind: 'glass', maxHp: 30 },
-  { id: 'lab-soft-w0', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: -5, maxZ: -1.8, kind: 'soft_wall', maxHp: 140 },
+  { id: 'lab-soft-w0', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: -5, maxZ: -1.8, kind: 'wall' },
+  { id: 'lab-soft-w2', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: 1.8, maxZ: 5, kind: 'wall' },
   { id: 'lab-soft-w1', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: 5, maxZ: 10, kind: 'soft_wall', maxHp: 140 },
-  { id: 'lab-ring-w2', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: 10, maxZ: 24, kind: 'wall' },
+  { id: 'lab-ring-w2', minX: -15.5, maxX: -14.7, minY: 0, maxY: 3.8, minZ: 10, maxZ: 14.5, kind: 'wall' },
 
-  { id: 'lab-ring-e1', minX: 14.7, maxX: 15.5, minY: 0, maxY: 3.8, minZ: -24, maxZ: -10, kind: 'wall' },
+  { id: 'lab-ring-e1', minX: 14.7, maxX: 15.5, minY: 0, maxY: 3.8, minZ: -14.5, maxZ: -10, kind: 'wall' },
   { id: 'lab-soft-e1', minX: 14.7, maxX: 15.5, minY: 0, maxY: 3.8, minZ: -10, maxZ: -5, kind: 'soft_wall', maxHp: 140 },
   { id: 'lab-soft-e0', minX: 14.7, maxX: 15.5, minY: 0, maxY: 3.8, minZ: 1.8, maxZ: 5, kind: 'soft_wall', maxHp: 140 },
   { id: 'lab-glass-e1', minX: 14.9, maxX: 15.3, minY: 0, maxY: 2.8, minZ: 5, maxZ: 11, kind: 'glass', maxHp: 30 },
-  { id: 'lab-ring-e2', minX: 14.7, maxX: 15.5, minY: 0, maxY: 3.8, minZ: 11, maxZ: 24, kind: 'wall' },
+  { id: 'lab-ring-e2', minX: 14.7, maxX: 15.5, minY: 0, maxY: 3.8, minZ: 11, maxZ: 14.5, kind: 'wall' },
 
   // Core Perimeter Soft Walls (reinforceable & breachable CQB baffles around Prism Core, clear of CCTV cameras)
   { id: 'lab-soft-core-nw', minX: -6.5, maxX: -2.5, minY: 0, maxY: 3.4, minZ: -10.8, maxZ: -10.2, kind: 'soft_wall', maxHp: 140 },
@@ -530,14 +543,20 @@ const LABYRINTH_BOXES: ArenaBox[] = [
   // Central Prism Junction (walkable dais + angled interior cover pillars with 3.6m center walkways)
   { id: 'center-dais', minX: -6.2, maxX: 6.2, minY: 0, maxY: 0.7, minZ: -6.2, maxZ: 6.2, kind: 'platform', walkableTop: true },
   { id: 'center-spire-base', minX: -1.4, maxX: 1.4, minY: 0.7, maxY: 3.1, minZ: -1.4, maxZ: 1.4, kind: 'pillar' },
-  { id: 'lab-core-cov-en', minX: 2.6, maxX: 3.6, minY: 0.7, maxY: 2.0, minZ: -4.0, maxZ: -2.0, kind: 'cover' },
-  { id: 'lab-core-cov-es', minX: 2.6, maxX: 3.6, minY: 0.7, maxY: 2.0, minZ: 2.0, maxZ: 4.0, kind: 'cover' },
+  { id: 'lab-core-cov-en', minX: 2.6, maxX: 3.6, minY: 0.7, maxY: 2.4, minZ: -4.4, maxZ: -2.0, kind: 'cover' },
+  { id: 'lab-core-cov-es', minX: 2.6, maxX: 3.6, minY: 0.7, maxY: 2.4, minZ: 2.0, maxZ: 4.4, kind: 'cover' },
+  { id: 'lab-core-cov-emid', minX: 2.8, maxX: 3.8, minY: 0.7, maxY: 2.25, minZ: -1.2, maxZ: 1.2, kind: 'cover' },
+  { id: 'lab-dais-baffle-wn', minX: -4.2, maxX: -3.2, minY: 0.7, maxY: 2.05, minZ: -4.2, maxZ: -2.0, kind: 'cover' },
+  { id: 'lab-dais-baffle-ws', minX: -4.2, maxX: -3.2, minY: 0.7, maxY: 2.05, minZ: 2.0, maxZ: 4.2, kind: 'cover' },
+  { id: 'lab-ndeck-cov-e', minX: 2.6, maxX: 3.8, minY: 2.6, maxY: 4.05, minZ: -28.2, maxZ: -26.8, kind: 'cover' },
+  { id: 'lab-ndeck-cov-w', minX: -4.5, maxX: -3.3, minY: 2.6, maxY: 4.0, minZ: -29.2, maxZ: -27.4, kind: 'cover' },
+  { id: 'lab-sdeck-cov-e', minX: 3.3, maxX: 4.5, minY: 2.6, maxY: 4.0, minZ: 25.4, maxZ: 27.6, kind: 'cover' },
   { id: 'lab-mid-cov-wn', minX: -10.5, maxX: -8.8, minY: 0, maxY: 1.75, minZ: -6.2, maxZ: -1.8, kind: 'cover' },
   { id: 'lab-mid-cov-ws', minX: -10.5, maxX: -8.8, minY: 0, maxY: 1.75, minZ: 1.8, maxZ: 6.2, kind: 'cover' },
   { id: 'lab-mid-cov-en', minX: 8.8, maxX: 10.5, minY: 0, maxY: 1.75, minZ: -6.2, maxZ: -1.8, kind: 'cover' },
   { id: 'lab-mid-cov-es', minX: 8.8, maxX: 10.5, minY: 0, maxY: 1.75, minZ: 1.8, maxZ: 6.2, kind: 'cover' },
 
-  // Labyrinth Doorway Barricade & Ceiling Light
+  // Labyrinth Doorway Barricade & Ceiling Light (West mid doorway kept unobstructed for ramp & Classic flow)
   { id: 'lab-bar-1', minX: 0, maxX: 4.5, minY: 0, maxY: 2.75, minZ: -14.2, maxZ: -14.0, kind: 'barricade', maxHp: 90 },
   { id: 'lab-light-1', minX: -0.6, maxX: 0.6, minY: 3.4, maxY: 3.65, minZ: -10, maxZ: -9.2, kind: 'light_prop', maxHp: 15 },
 
@@ -626,17 +645,18 @@ const HARBOR_BOXES: ArenaBox[] = [
   { id: 'har-soft-rot-c', minX: -0.3, maxX: 0.3, minY: 0, maxY: 3.4, minZ: -12.5, maxZ: -7.5, kind: 'soft_wall', maxHp: 140 },
   { id: 'har-int-c2', minX: -0.3, maxX: 0.3, minY: 0, maxY: 3.4, minZ: -3.5, maxZ: -1.5, kind: 'wall' },
 
-  // South-North Vault Bulkhead z = -1.5 with three doors (-11..-7, -2.5..2.5, 7..11) and rotation soft wall (3.5..7)
+  // South-North Vault Bulkhead z = -1.5 with three doors (-11..-6.2, -2.5..2.5, 7..11) and rotation soft wall (2.5..7)
   { id: 'har-int-b1', minX: -19.2, maxX: -11, minY: 0, maxY: 3.4, minZ: -1.8, maxZ: -1.2, kind: 'wall' },
-  { id: 'har-int-b2', minX: -7, maxX: -2.5, minY: 0, maxY: 3.4, minZ: -1.8, maxZ: -1.2, kind: 'wall' },
+  { id: 'har-int-b2', minX: -6.2, maxX: -2.5, minY: 0, maxY: 3.4, minZ: -1.8, maxZ: -1.2, kind: 'wall' },
   { id: 'har-soft-rot-s', minX: 2.5, maxX: 7, minY: 0, maxY: 3.4, minZ: -1.8, maxZ: -1.2, kind: 'soft_wall', maxHp: 140 },
   { id: 'har-int-b4', minX: 11, maxX: 19.2, minY: 0, maxY: 3.4, minZ: -1.8, maxZ: -1.2, kind: 'wall' },
 
-  // 1F Tactical Cover Crates & Pillars (clear 3.5m+ nav lanes)
+  // 1F Tactical Cover Crates & Pillars (clear 3.5m+ nav lanes & balanced post-plant pockets)
   { id: 'har-cov-vault', minX: -12.5, maxX: -9.5, minY: 0, maxY: 1.45, minZ: -7.5, maxZ: -6.0, kind: 'cover' },
   { id: 'har-cov-vault-n', minX: -5.5, maxX: -3.5, minY: 0, maxY: 1.45, minZ: -11.8, maxZ: -10.0, kind: 'cover' },
+  { id: 'har-cov-vault-e', minX: -4.4, maxX: -3.2, minY: 0, maxY: 1.55, minZ: -10.4, maxZ: -8.4, kind: 'cover' },
   { id: 'har-cov-hydro', minX: 9.5, maxX: 12.5, minY: 0, maxY: 1.45, minZ: -7.5, maxZ: -6.0, kind: 'cover' },
-  { id: 'har-cov-slip-w', minX: -7.5, maxX: -5.2, minY: 0, maxY: 1.5, minZ: 3.2, maxZ: 5.5, kind: 'cover' },
+  { id: 'har-cov-slip-w', minX: -7.5, maxX: -5.2, minY: 0, maxY: 1.5, minZ: 5.2, maxZ: 7.2, kind: 'cover' },
   { id: 'har-cov-slip-e', minX: 5.2, maxX: 7.5, minY: 0, maxY: 1.5, minZ: 3.2, maxZ: 5.5, kind: 'cover' },
   { id: 'har-cov-slip-entry', minX: -14.2, maxX: -12.8, minY: 0, maxY: 1.45, minZ: 1.8, maxZ: 4.5, kind: 'cover' },
 
@@ -687,6 +707,7 @@ const HARBOR_BOXES: ArenaBox[] = [
   { id: 'har-soft-2f-w', minX: -7.8, maxX: -7.2, minY: 3.8, maxY: 7.0, minZ: -12, maxZ: -6, kind: 'soft_wall', maxHp: 140 },
   { id: 'har-soft-2f-e', minX: 7.2, maxX: 7.8, minY: 3.8, maxY: 7.0, minZ: -12, maxZ: -6, kind: 'soft_wall', maxHp: 140 },
   { id: 'har-2f-cov-1', minX: -2.4, maxX: 2.4, minY: 3.8, maxY: 5.1, minZ: -5.2, maxZ: -4.2, kind: 'cover' },
+  { id: 'har-2f-cov-bridge-e', minX: 3.6, maxX: 4.8, minY: 3.8, maxY: 5.2, minZ: -10.2, maxZ: -7.8, kind: 'cover' },
   { id: 'har-2f-cov-2', minX: -12.5, maxX: -9.5, minY: 3.8, maxY: 5.1, minZ: 0.2, maxZ: 1.2, kind: 'cover' },
 ];
 
@@ -757,12 +778,14 @@ const OBSERVATORY_BOXES: ArenaBox[] = [
   { id: 'obs-int-e2', minX: 6.2, maxX: 6.8, minY: 0, maxY: 3.4, minZ: -1.8, maxZ: 2.2, kind: 'wall' },
   { id: 'obs-soft-int5', minX: 6.2, maxX: 6.8, minY: 0, maxY: 3.4, minZ: 2.2, maxZ: 6.5, kind: 'soft_wall', maxHp: 140 },
 
-  { id: 'obs-int-mid-s', minX: -6.2, maxX: -2.4, minY: 0, maxY: 3.4, minZ: -4.8, maxZ: -4.2, kind: 'wall' },
+  // Widened West/Timber Lodge -> Cryo Lab choke (clear 2.0m entry at x=-6.2..-4.2) + soft partition
+  { id: 'obs-int-mid-s', minX: -4.2, maxX: -2.2, minY: 0, maxY: 3.4, minZ: -4.8, maxZ: -4.2, kind: 'soft_wall', maxHp: 140 },
   { id: 'obs-soft-int3', minX: 2.4, maxX: 6.2, minY: 0, maxY: 3.4, minZ: -4.8, maxZ: -4.2, kind: 'soft_wall', maxHp: 140 },
 
-  // 1F Interior Cover
+  // 1F Interior Cover (with safe Cryo Lab plant-pocket cover)
   { id: 'obs-cov-cryo-w', minX: -3.0, maxX: -1.1, minY: 0, maxY: 1.4, minZ: -12.2, maxZ: -11.0, kind: 'cover' },
   { id: 'obs-cov-cryo-e', minX: 1.1, maxX: 3.0, minY: 0, maxY: 1.4, minZ: -12.2, maxZ: -11.0, kind: 'cover' },
+  { id: 'obs-cov-cryo-plant', minX: -4.2, maxX: -2.6, minY: 0, maxY: 1.45, minZ: -9.2, maxZ: -7.8, kind: 'cover' },
   { id: 'obs-cov-lodge', minX: -12.5, maxX: -9.5, minY: 0, maxY: 1.4, minZ: -1.5, maxZ: -0.2, kind: 'cover' },
   { id: 'obs-cov-gen', minX: 9.5, maxX: 12.5, minY: 0, maxY: 1.4, minZ: -1.5, maxZ: -0.2, kind: 'cover' },
   { id: 'obs-cov-hearth', minX: -2.2, maxX: 2.2, minY: 0, maxY: 1.45, minZ: 2.4, maxZ: 3.6, kind: 'cover' },
@@ -814,6 +837,7 @@ const OBSERVATORY_BOXES: ArenaBox[] = [
   { id: 'obs-soft-2f-w', minX: -7.2, maxX: -6.6, minY: 3.8, maxY: 7.0, minZ: -11, maxZ: -5, kind: 'soft_wall', maxHp: 140 },
   { id: 'obs-soft-2f-e', minX: 6.6, maxX: 7.2, minY: 3.8, maxY: 7.0, minZ: -11, maxZ: -5, kind: 'soft_wall', maxHp: 140 },
   { id: 'obs-2f-cov-dome', minX: -2.2, maxX: 2.2, minY: 3.8, maxY: 5.05, minZ: -4.2, maxZ: -3.2, kind: 'cover' },
+  { id: 'obs-2f-cov-dome-w', minX: -4.6, maxX: -3.4, minY: 3.8, maxY: 5.15, minZ: -9.8, maxZ: -7.4, kind: 'cover' },
   { id: 'obs-2f-cov-study', minX: 8.5, maxX: 11.5, minY: 3.8, maxY: 5.05, minZ: -0.5, maxZ: 0.5, kind: 'cover' },
 ];
 
@@ -848,8 +872,8 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
         label: '1F Archive & Central Atrium',
         floorLabel: '1F',
         sites: [
-          { id: 'site-a', code: 'A', label: 'Site A · 1F Archive', x: 0, y: 0, z: -12, radius: 5.0 },
-          { id: 'site-b', code: 'B', label: 'Site B · 1F Atrium', x: 0, y: 0, z: 0, radius: 4.8 },
+          { id: 'site-a', code: 'A', label: 'Site A · 1F Archive', x: 0, y: 0, z: -12, radius: 5.5 },
+          { id: 'site-b', code: 'B', label: 'Site B · 1F Atrium', x: 0, y: 0, z: 0, radius: 5.2 },
         ],
         defenderSpawns: [
           { id: 'anx-r-archive', label: '1F Archive Vault', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -14, yaw: Math.PI / 2 },
@@ -986,8 +1010,8 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
           { id: 'site-b', code: 'B', label: 'Site B · North Loading', x: 0, y: 0, z: -13, radius: 4.8 },
         ],
         defenderSpawns: [
-          { id: 'fnd-r-core', label: '1F Turbine Core', side: 'crimson', floorLabel: '1F', x: -1.5, y: 0, z: 4.8, yaw: Math.PI / 2 },
-          { id: 'fnd-r-east-bay', label: '1F East Core', side: 'crimson', floorLabel: '1F', x: 5.0, y: 0, z: -2.0, yaw: Math.PI / 2 },
+          { id: 'fnd-r-core', label: '1F Turbine Core', side: 'crimson', floorLabel: '1F', x: 1.5, y: 0, z: 4.8, yaw: Math.PI / 2 },
+          { id: 'fnd-r-east-bay', label: '1F East Core', side: 'crimson', floorLabel: '1F', x: 5.0, y: 0, z: -0.5, yaw: Math.PI / 2 },
           { id: 'fnd-r-load', label: '1F North Loading', side: 'crimson', floorLabel: '1F', x: 2.5, y: 0, z: -13.5, yaw: Math.PI / 2 },
         ],
       },
@@ -1001,14 +1025,15 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
         ],
         defenderSpawns: [
           { id: 'fnd-r-ctrl', label: '2F Control Deck', side: 'crimson', floorLabel: '2F', x: 0, y: 3.8, z: -11, yaw: Math.PI / 2 },
+          { id: 'fnd-r-overlook-e', label: '2F Overlook East', side: 'crimson', floorLabel: '2F', x: 6.8, y: 3.8, z: -10, yaw: Math.PI / 2 },
           { id: 'fnd-r-cat', label: '2F East Catwalk', side: 'crimson', floorLabel: '2F', x: 16.5, y: 3.8, z: -2, yaw: Math.PI / 2 },
         ],
       },
     ],
     cobaltSpawns: [
-      { id: 'fnd-c-west', label: 'West Loading Yard', side: 'cobalt', floorLabel: 'EXT', x: -35, y: 0, z: 0, yaw: -Math.PI / 2 },
-      { id: 'fnd-c-nw', label: 'North Gantry Gate', side: 'cobalt', floorLabel: 'EXT', x: -24, y: 0, z: -26, yaw: -Math.PI * 0.75 },
-      { id: 'fnd-c-sw', label: 'South Rail Yard', side: 'cobalt', floorLabel: 'EXT', x: -24, y: 0, z: 26, yaw: -Math.PI / 4 },
+      { id: 'fnd-c-west', label: 'West Loading Yard', side: 'cobalt', floorLabel: 'EXT', x: -38, y: 0, z: 0, yaw: -Math.PI / 2 },
+      { id: 'fnd-c-nw', label: 'North Gantry Gate', side: 'cobalt', floorLabel: 'EXT', x: -27, y: 0, z: -29, yaw: -Math.PI * 0.75 },
+      { id: 'fnd-c-sw', label: 'South Rail Yard', side: 'cobalt', floorLabel: 'EXT', x: -27, y: 0, z: 29, yaw: -Math.PI / 4 },
     ],
     crimsonSpawns: [
       { id: 'fnd-r-core', label: '1F Turbine Core', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: 1, yaw: Math.PI / 2 },
@@ -1108,11 +1133,11 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
         label: '1F Parlor & East Dining',
         floorLabel: '1F',
         sites: [
-          { id: 'site-a', code: 'A', label: 'Site A · 1F Parlor', x: -11, y: 0, z: 0, radius: 4.8 },
+          { id: 'site-a', code: 'A', label: 'Site A · 1F Parlor', x: -10.5, y: 0, z: -9.5, radius: 5.0 },
           { id: 'site-b', code: 'B', label: 'Site B · 1F East Dining', x: 11, y: 0, z: -2, radius: 4.6 },
         ],
         defenderSpawns: [
-          { id: 'est-r-parlor', label: '1F Parlor Anchor', side: 'crimson', floorLabel: '1F', x: -7.5, y: 0, z: -8.5, yaw: Math.PI / 2 },
+          { id: 'est-r-parlor', label: '1F North Foyer', side: 'crimson', floorLabel: '1F', x: 2.0, y: 0, z: -13.2, yaw: Math.PI / 2 },
           { id: 'est-r-foyer', label: '1F Central Foyer', side: 'crimson', floorLabel: '1F', x: 1.5, y: 0, z: -6.5, yaw: Math.PI / 2 },
           { id: 'est-r-dining', label: '1F East Dining', side: 'crimson', floorLabel: '1F', x: 10.5, y: 0, z: -3.5, yaw: Math.PI / 2 },
         ],
@@ -1127,14 +1152,14 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
         ],
         defenderSpawns: [
           { id: 'est-r-gallery', label: '2F Gallery', side: 'crimson', floorLabel: '2F', x: 8, y: 3.8, z: -6, yaw: Math.PI / 2 },
-          { id: 'est-r-study', label: '2F Master Study', side: 'crimson', floorLabel: '2F', x: -9, y: 3.8, z: -6, yaw: Math.PI / 2 },
+          { id: 'est-r-study', label: '2F North Study', side: 'crimson', floorLabel: '2F', x: -3.5, y: 3.8, z: -10.5, yaw: Math.PI / 2 },
         ],
       },
     ],
     cobaltSpawns: [
-      { id: 'est-c-west', label: 'West Veranda', side: 'cobalt', floorLabel: 'EXT', x: -33, y: 0, z: 0, yaw: -Math.PI / 2 },
-      { id: 'est-c-north', label: 'North Pergola', side: 'cobalt', floorLabel: 'EXT', x: -14, y: 0, z: -28, yaw: Math.PI },
-      { id: 'est-c-south', label: 'South Fountain', side: 'cobalt', floorLabel: 'EXT', x: -14, y: 0, z: 28, yaw: 0 },
+      { id: 'est-c-west', label: 'West Veranda', side: 'cobalt', floorLabel: 'EXT', x: -29, y: 0, z: 0, yaw: -Math.PI / 2 },
+      { id: 'est-c-north', label: 'North Pergola', side: 'cobalt', floorLabel: 'EXT', x: -11, y: 0, z: -24, yaw: Math.PI },
+      { id: 'est-c-south', label: 'South Fountain', side: 'cobalt', floorLabel: 'EXT', x: -11, y: 0, z: 24, yaw: 0 },
     ],
     crimsonSpawns: [
       { id: 'est-r-parlor', label: '1F Parlor', side: 'crimson', floorLabel: '1F', x: -11, y: 0, z: 0, yaw: Math.PI / 2 },
@@ -1157,16 +1182,18 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     navNodes: [
       { id: 'w-ext', x: -24, y: 0, z: 0, neighbors: ['w-door', 'nw-ext', 'sw-ext', 'w-breach-ext'] },
       { id: 'w-breach-ext', x: -20.2, y: 0, z: 8.5, neighbors: ['w-ext', 'sw-ext', 'parlor-sw'] },
-      { id: 'nw-ext', x: -22, y: 0, z: -18, neighbors: ['w-ext', 'n-ext'] },
+      { id: 'nw-ext', x: -22, y: 0, z: -18, neighbors: ['w-ext', 'n-breach-ext', 'n-ext'] },
+      { id: 'n-breach-ext', x: -10.5, y: 0, z: -18.5, neighbors: ['nw-ext', 'n-ext', 'parlor-n'] },
+      { id: 'parlor-n', x: -10.5, y: 0, z: -12.5, neighbors: ['n-breach-ext', 'w-door', 'parlor-s'] },
       { id: 'sw-ext', x: -22, y: 0, z: 18, neighbors: ['w-ext', 'w-breach-ext', 's-ext'] },
       { id: 'e-ext', x: 24, y: 0, z: 0, neighbors: ['e-door', 'ne-ext', 'se-ext'] },
       { id: 'ne-ext', x: 22, y: 0, z: -18, neighbors: ['e-ext', 'n-ext'] },
       { id: 'se-ext', x: 22, y: 0, z: 18, neighbors: ['e-ext', 's-ext'] },
-      { id: 'n-ext', x: 0, y: 0, z: -22, neighbors: ['nw-ext', 'ne-ext', 'n-door'] },
+      { id: 'n-ext', x: 0, y: 0, z: -22, neighbors: ['nw-ext', 'n-breach-ext', 'ne-ext', 'n-door'] },
       { id: 's-ext', x: 0, y: 0, z: 22, neighbors: ['sw-ext', 'se-ext', 's-door'] },
-      { id: 'w-door', x: -14, y: 0, z: 0, neighbors: ['w-ext', 'parlor-s', 'parlor-sw', 'w-stair-bot'] },
+      { id: 'w-door', x: -14, y: 0, z: 0, neighbors: ['w-ext', 'parlor-n', 'parlor-s', 'parlor-sw', 'w-stair-bot'] },
       { id: 'parlor-sw', x: -12.5, y: 0, z: 6.5, neighbors: ['w-breach-ext', 'w-door', 'parlor-s', 'w-stair-bot'] },
-      { id: 'parlor-s', x: -6.2, y: 0, z: -1, neighbors: ['w-door', 'parlor-sw', 'foyer-n', 'foyer-s'] },
+      { id: 'parlor-s', x: -6.2, y: 0, z: -1, neighbors: ['w-door', 'parlor-n', 'parlor-sw', 'foyer-n', 'foyer-s'] },
       { id: 'e-door', x: 14, y: 0, z: 0, neighbors: ['e-ext', 'east-gap', 'e-stair-bot'] },
       { id: 'east-gap', x: 6.2, y: 0, z: 1, neighbors: ['e-door', 'foyer-n', 'foyer-s'] },
       { id: 'n-door', x: 0, y: 0, z: -13, neighbors: ['n-ext', 'foyer-n'] },
@@ -1233,10 +1260,11 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
           { id: 'site-b', code: 'B', label: 'Site B · North Deck', x: 0, y: 2.6, z: -26, radius: 4.8 },
         ],
         defenderSpawns: [
-          { id: 'lab-r-mid', label: '1F East Core North', side: 'crimson', floorLabel: '1F', x: 5.4, y: 0.7, z: -3.2, yaw: Math.PI / 2 },
-          { id: 'lab-r-core-s', label: '1F East Core South', side: 'crimson', floorLabel: '1F', x: 5.4, y: 0.7, z: 3.2, yaw: Math.PI / 2 },
-          { id: 'lab-r-east-flank', label: '1F East Chamber', side: 'crimson', floorLabel: '1F', x: 11.5, y: 0, z: -4.0, yaw: Math.PI / 2 },
-          { id: 'lab-r-core-n', label: '1F North Core', side: 'crimson', floorLabel: '1F', x: 0, y: 0.7, z: -5.0, yaw: Math.PI / 2 },
+          { id: 'lab-r-mid', label: '1F East Core North', side: 'crimson', floorLabel: '1F', x: 5.2, y: 0.7, z: -3.0, yaw: Math.PI / 2 },
+          { id: 'lab-r-core-s', label: '1F East Core South', side: 'crimson', floorLabel: '1F', x: 5.2, y: 0.7, z: 3.0, yaw: Math.PI / 2 },
+          { id: 'lab-r-east-flank', label: '1F East Chamber North', side: 'crimson', floorLabel: '1F', x: 11.2, y: 0, z: -3.5, yaw: Math.PI / 2 },
+          { id: 'lab-r-core-e', label: '1F East Chamber South', side: 'crimson', floorLabel: '1F', x: 11.2, y: 0, z: 3.5, yaw: Math.PI / 2 },
+          { id: 'lab-r-ndeck-core', label: '2F North Deck', side: 'crimson', floorLabel: '2F', x: 3.5, y: 2.6, z: -26, yaw: Math.PI / 2 },
         ],
       },
       {
@@ -1248,8 +1276,10 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
           { id: 'site-b', code: 'B', label: 'Site B · South Deck', x: 0, y: 2.6, z: 26, radius: 4.8 },
         ],
         defenderSpawns: [
-          { id: 'lab-r-n', label: 'North-East Wing', side: 'crimson', floorLabel: '1F', x: 33, y: 0, z: -18, yaw: Math.PI / 2 - 0.15 },
-          { id: 'lab-r-s', label: 'South-East Wing', side: 'crimson', floorLabel: '1F', x: 33, y: 0, z: 18, yaw: Math.PI / 2 + 0.15 },
+          { id: 'lab-r-ndeck-1', label: '2F North Deck East', side: 'crimson', floorLabel: '2F', x: 2, y: 2.6, z: -26, yaw: Math.PI / 2 },
+          { id: 'lab-r-sdeck-1', label: '2F South Deck West', side: 'crimson', floorLabel: '2F', x: -2, y: 2.6, z: 26, yaw: Math.PI / 2 },
+          { id: 'lab-r-ndeck-2', label: '2F North Deck Anchor', side: 'crimson', floorLabel: '2F', x: 4, y: 2.6, z: -25, yaw: Math.PI / 2 },
+          { id: 'lab-r-ne-ramp', label: '1F North-East Ramp', side: 'crimson', floorLabel: '1F', x: 16, y: 0, z: -26, yaw: Math.PI / 2 },
         ],
       },
     ],
@@ -1265,10 +1295,11 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     ],
     rappels: [
       { id: 'lab-rap-n', label: 'North Deck Rappel', x: 0, z: -31.2, bottomY: 0, topY: 2.6, topX: 0, topZ: -28.8, normalX: 0, normalZ: -1 },
-      { id: 'lab-rap-nw', label: 'North Deck West Rappel', x: -9.8, z: -26, bottomY: 0, topY: 2.6, topX: -7.8, topZ: -26, normalX: -1, normalZ: 0 },
       { id: 'lab-rap-s', label: 'South Deck Rappel', x: 0, z: 31.2, bottomY: 0, topY: 2.6, topX: 0, topZ: 28.8, normalX: 0, normalZ: 1 },
       { id: 'lab-rap-w', label: 'West Core Rappel', x: -16.8, z: 0, bottomY: 0, topY: 3.4, topX: -14.8, topZ: 0, normalX: -1, normalZ: 0 },
       { id: 'lab-rap-e', label: 'East Core Rappel', x: 16.8, z: 0, bottomY: 0, topY: 3.4, topX: 14.8, topZ: 0, normalX: 1, normalZ: 0 },
+      { id: 'lab-rap-nc', label: 'North Core Rappel', x: 0, z: -15.8, bottomY: 0, topY: 3.4, topX: 0, topZ: -13.8, normalX: 0, normalZ: -1 },
+      { id: 'lab-rap-sc', label: 'South Core Rappel', x: 0, z: 15.8, bottomY: 0, topY: 3.4, topX: 0, topZ: 13.8, normalX: 0, normalZ: 1 },
     ],
     pickups: [
       { id: 'pk-lab-1', kind: 'overcharge', x: 0, y: 0.7, z: -4.0 },
@@ -1377,7 +1408,7 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
           { id: 'site-b', code: 'B', label: 'Site B · 1F Hydro Bay', x: 9, y: 0, z: -9, radius: 5.0 },
         ],
         defenderSpawns: [
-          { id: 'har-r-vault', label: '1F Cargo Vault', side: 'crimson', floorLabel: '1F', x: -5.5, y: 0, z: -13.5, yaw: Math.PI / 2 },
+          { id: 'har-r-vault', label: '1F North Connector', side: 'crimson', floorLabel: '1F', x: 5.5, y: 0, z: -13.5, yaw: Math.PI / 2 },
           { id: 'har-r-hydro', label: '1F Hydro Bay', side: 'crimson', floorLabel: '1F', x: 12.5, y: 0, z: -11, yaw: Math.PI / 2 },
           { id: 'har-r-slip', label: '1F East Hydro', side: 'crimson', floorLabel: '1F', x: 12, y: 0, z: -3.5, yaw: Math.PI / 2 },
         ],
@@ -1507,12 +1538,12 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
         label: '1F Cryo Lab & Generator Room',
         floorLabel: '1F',
         sites: [
-          { id: 'site-a', code: 'A', label: 'Site A · 1F Cryo Lab', x: 0, y: 0, z: -10, radius: 5.0 },
-          { id: 'site-b', code: 'B', label: 'Site B · 1F Generator Room', x: 10, y: 0, z: -2, radius: 4.8 },
+          { id: 'site-a', code: 'A', label: 'Site A · 1F Cryo Lab', x: 0, y: 0, z: -10, radius: 5.5 },
+          { id: 'site-b', code: 'B', label: 'Site B · 1F Generator Room', x: 10, y: 0, z: -2, radius: 5.0 },
         ],
         defenderSpawns: [
-          { id: 'obs-r-cryo', label: '1F Cryo Lab', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -10.5, yaw: Math.PI },
-          { id: 'obs-r-lodge', label: '1F Central Cryo', side: 'crimson', floorLabel: '1F', x: 2.5, y: 0, z: -5.5, yaw: Math.PI / 2 },
+          { id: 'obs-r-cryo', label: '1F Cryo Lab', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -13.5, yaw: Math.PI },
+          { id: 'obs-r-lodge', label: '1F Central Cryo', side: 'crimson', floorLabel: '1F', x: 4.0, y: 0, z: -10.5, yaw: Math.PI / 2 },
           { id: 'obs-r-gen', label: '1F Generator Room', side: 'crimson', floorLabel: '1F', x: 10, y: 0, z: -5, yaw: Math.PI / 2 },
         ],
       },
@@ -1527,15 +1558,15 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
         defenderSpawns: [
           { id: 'obs-r-dome', label: '2F Dome Deck', side: 'crimson', floorLabel: '2F', x: 0, y: 3.8, z: -8, yaw: Math.PI / 2 },
           { id: 'obs-r-study', label: '2F Relay Study', side: 'crimson', floorLabel: '2F', x: 10, y: 3.8, z: 2, yaw: Math.PI / 2 },
-          { id: 'obs-r-wgal', label: '2F West Gallery', side: 'crimson', floorLabel: '2F', x: -10, y: 3.8, z: 2, yaw: Math.PI / 2 },
+          { id: 'obs-r-wgal', label: '2F North Dome', side: 'crimson', floorLabel: '2F', x: -3.5, y: 3.8, z: -11.0, yaw: Math.PI / 2 },
         ],
       },
     ],
     cobaltSpawns: [
-      { id: 'obs-c-west', label: 'West Ridge', side: 'cobalt', floorLabel: 'EXT', x: -33, y: 0, z: 0, yaw: -Math.PI / 2 },
-      { id: 'obs-c-nw', label: 'North-West Summit', side: 'cobalt', floorLabel: 'EXT', x: -26, y: 0, z: -24, yaw: -Math.PI / 2 - 0.6 },
-      { id: 'obs-c-sw', label: 'South-West Trail', side: 'cobalt', floorLabel: 'EXT', x: -26, y: 0, z: 24, yaw: -Math.PI / 2 + 0.6 },
-      { id: 'obs-c-south', label: 'South Snow Court', side: 'cobalt', floorLabel: 'EXT', x: -8, y: 0, z: 31, yaw: 0 },
+      { id: 'obs-c-west', label: 'West Ridge', side: 'cobalt', floorLabel: 'EXT', x: -29, y: 0, z: 0, yaw: -Math.PI / 2 },
+      { id: 'obs-c-nw', label: 'North-West Summit', side: 'cobalt', floorLabel: 'EXT', x: -22, y: 0, z: -21, yaw: -Math.PI / 2 - 0.6 },
+      { id: 'obs-c-sw', label: 'South-West Trail', side: 'cobalt', floorLabel: 'EXT', x: -22, y: 0, z: 21, yaw: -Math.PI / 2 + 0.6 },
+      { id: 'obs-c-south', label: 'South Snow Court', side: 'cobalt', floorLabel: 'EXT', x: -7.5, y: 0, z: 27.5, yaw: 0 },
     ],
     crimsonSpawns: [
       { id: 'obs-r-cryo', label: '1F Cryo Lab', side: 'crimson', floorLabel: '1F', x: 0, y: 0, z: -13, yaw: Math.PI / 2 },
@@ -1557,21 +1588,24 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
       { id: 'pk-obs-4', kind: 'overcharge', x: 12, y: 0, z: -11 },
     ],
     navNodes: [
-      { id: 'w-ext', x: -23, y: 0, z: 0, neighbors: ['w-door', 'nw-ext', 'sw-ext'] },
-      { id: 'nw-ext', x: -23, y: 0, z: -19, neighbors: ['w-ext', 'n-ext'] },
+      { id: 'w-ext', x: -23, y: 0, z: 0, neighbors: ['w-door', 'nw-ext', 'sw-ext', 'w-breach-ext'] },
+      { id: 'w-breach-ext', x: -21, y: 0, z: -7.2, neighbors: ['w-ext', 'nw-ext', 'lodge-nw'] },
+      { id: 'nw-ext', x: -23, y: 0, z: -19, neighbors: ['w-ext', 'w-breach-ext', 'nw-breach-ext', 'n-ext'] },
+      { id: 'nw-breach-ext', x: -9.5, y: 0, z: -19.2, neighbors: ['nw-ext', 'n-ext', 'lodge-nw'] },
+      { id: 'lodge-nw', x: -9.5, y: 0, z: -13.5, neighbors: ['nw-breach-ext', 'w-breach-ext', 'lodge-gap', 'w-door'] },
       { id: 'sw-ext', x: -23, y: 0, z: 19, neighbors: ['w-ext', 's-ext'] },
-      { id: 'n-ext', x: 0, y: 0, z: -21, neighbors: ['nw-ext', 'ne-ext', 'n-door'] },
+      { id: 'n-ext', x: 0, y: 0, z: -21, neighbors: ['nw-ext', 'nw-breach-ext', 'ne-ext', 'n-door'] },
       { id: 's-ext', x: 0, y: 0, z: 21, neighbors: ['sw-ext', 'se-ext', 's-door'] },
       { id: 'ne-ext', x: 23, y: 0, z: -19, neighbors: ['n-ext', 'e-ext'] },
       { id: 'se-ext', x: 23, y: 0, z: 19, neighbors: ['s-ext', 'e-ext'] },
       { id: 'e-ext', x: 23, y: 0, z: 0, neighbors: ['ne-ext', 'se-ext', 'e-door'] },
-      { id: 'w-door', x: -14, y: 0, z: 0, neighbors: ['w-ext', 'lodge-mid', 'w-stair-bot'] },
+      { id: 'w-door', x: -14, y: 0, z: 0, neighbors: ['w-ext', 'lodge-mid', 'lodge-nw', 'w-stair-bot'] },
       { id: 'e-door', x: 14, y: 0, z: 0, neighbors: ['e-ext', 'gen-mid', 'e-stair-bot'] },
       { id: 'n-door', x: 0, y: 0, z: -14, neighbors: ['n-ext', 'cryo-mid'] },
       { id: 's-door', x: 0, y: 0, z: 13, neighbors: ['s-ext', 'hearth-mid', 'w-stair-bot', 's-hall-e'] },
       { id: 's-hall-e', x: 8.5, y: 0, z: 11.5, neighbors: ['s-door', 'e-stair-bot'] },
       { id: 'lodge-mid', x: -10, y: 0, z: 2, neighbors: ['w-door', 'lodge-gap', 'w-stair-bot'] },
-      { id: 'lodge-gap', x: -6.5, y: 0, z: -4, neighbors: ['lodge-mid', 'cryo-mid', 'hearth-mid'] },
+      { id: 'lodge-gap', x: -5.4, y: 0, z: -4.8, neighbors: ['lodge-mid', 'lodge-nw', 'cryo-mid', 'hearth-mid'] },
       { id: 'gen-mid', x: 10, y: 0, z: 2, neighbors: ['e-door', 'gen-gap', 'e-stair-bot'] },
       { id: 'gen-door', x: 4.5, y: 0, z: -3.2, neighbors: ['hearth-mid', 'gen-gap'] },
       { id: 'gen-gap', x: 8.0, y: 0, z: -3.5, neighbors: ['gen-mid', 'gen-door'] },

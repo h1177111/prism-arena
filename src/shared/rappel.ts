@@ -9,7 +9,7 @@ export const RAPPEL_ADS_SPEED = 1.4;
 export const RAPPEL_CORNER_WRAP_MS = 1000;
 export const RAPPEL_CREST_OVER_MS = 700;
 export const RAPPEL_INVERT_TRANSITION_MS = 600;
-export const RAPPEL_WINDOW_ENTRY_MS = 850;
+export const RAPPEL_WINDOW_ENTRY_MS = 950;
 export const RAPPEL_GADGET_DEPLOY_MS = 1200;
 export const RAPPEL_YAW_CONE_RAD = (85 * Math.PI) / 180;
 export const RAPPEL_PITCH_CONE_RAD = (75 * Math.PI) / 180;
@@ -35,6 +35,19 @@ export function wrapAngleRad(rad: number): number {
 export function smoothstep01(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c * c * (3 - 2 * c);
+}
+
+/**
+ * C1-continuous smooth trapezoid ease for bounded per-50ms rappel transition deltas.
+ */
+function easeRappelTrapezoid(t: number, ramp = 0.18): number {
+  const c = Math.max(0, Math.min(1, t));
+  const r = Math.max(0.05, Math.min(0.45, ramp));
+  const v = 1 / (1 - r);
+  if (c < r) return 0.5 * (v / r) * c * c;
+  if (c <= 1 - r) return 0.5 * v * r + v * (c - r);
+  const rem = 1 - c;
+  return 1 - 0.5 * (v / r) * rem * rem;
 }
 
 /**
@@ -377,6 +390,25 @@ export function findCornerWrapTarget(
   };
 }
 
+export function computeCornerWrapDurationMs(
+  startX: number,
+  startZ: number,
+  cornerX: number,
+  cornerZ: number,
+  endX: number,
+  endZ: number
+): number {
+  const leg1 = Math.hypot(cornerX - startX, cornerZ - startZ);
+  const leg2 = Math.hypot(endX - cornerX, endZ - cornerZ);
+  const maxLeg = Math.max(leg1, leg2);
+  const totalDist = leg1 + leg2;
+  return Math.max(
+    RAPPEL_CORNER_WRAP_MS,
+    Math.round(totalDist * 155),
+    Math.round(maxLeg * 240)
+  );
+}
+
 export interface AlignedRappelWindow {
   box: ArenaBox;
   intact: boolean;
@@ -494,15 +526,15 @@ export interface RappelTransitionSample {
 }
 
 /**
- * Samples smooth continuous motion for corner wrap (1.0s), rooftop crest-over (0.7s),
- * and feet-first window breach entry (0.85s).
+ * Samples smooth continuous motion for corner wrap (1.0s+), rooftop crest-over (0.7s),
+ * and feet-first window breach entry (0.95s).
  */
 export function sampleRappelTransition(
   tr: ActiveRappelTransition,
   nowMs: number
 ): RappelTransitionSample {
   const rawT = Math.max(0, Math.min(1, (nowMs - tr.startedAt) / Math.max(1, tr.durationMs)));
-  const s = smoothstep01(rawT);
+  const s = easeRappelTrapezoid(rawT, 0.18);
   const done = rawT >= 1;
 
   if (tr.kind === 'corner_wrap') {
@@ -549,12 +581,12 @@ export function sampleRappelTransition(
     };
   }
 
-  // Feet-first window breach / entry (0.85s):
-  // Phase 1 (0..0.28): backward push-off along outward normal (ctrl point)
-  // Phase 2 (0.28..0.72): forward surge smashing straight through window center
-  // Phase 3 (0.72..1.00): damped landing dip inside + weapon snaps straight to ready
-  if (rawT < 0.28) {
-    const p = smoothstep01(rawT / 0.28);
+  // Feet-first window breach / entry (0.95s):
+  // Phase 1 (0..0.22): backward push-off along outward normal (ctrl point)
+  // Phase 2 (0.22..0.82): wide smooth forward surge smashing straight through window center
+  // Phase 3 (0.82..1.00): damped landing dip inside + weapon snaps straight to ready
+  if (rawT < 0.22) {
+    const p = easeRappelTrapezoid(rawT / 0.22, 0.16);
     return {
       x: tr.startX + (tr.ctrlX - tr.startX) * p,
       y: tr.startY + (tr.ctrlY - tr.startY) * p,
@@ -570,12 +602,14 @@ export function sampleRappelTransition(
     };
   }
 
-  if (rawT < 0.72) {
-    const p = smoothstep01((rawT - 0.28) / 0.44);
+  if (rawT < 0.82) {
+    const p = easeRappelTrapezoid((rawT - 0.22) / 0.6, 0.18);
     const arc = Math.sin(p * Math.PI);
+    const verticalDrop = Math.max(0, tr.ctrlY - tr.endY);
+    const arcLift = Math.max(0.04, 0.2 - verticalDrop * 0.045);
     return {
       x: tr.ctrlX + (tr.endX - tr.ctrlX) * p,
-      y: tr.ctrlY + (tr.endY - tr.ctrlY) * p + arc * 0.22,
+      y: tr.ctrlY + (tr.endY - tr.ctrlY) * p + arc * arcLift,
       z: tr.ctrlZ + (tr.endZ - tr.ctrlZ) * p,
       yaw: tr.startYaw,
       camPitchOffset: 0.1 * (1 - p) - 0.09 * arc,
@@ -583,12 +617,12 @@ export function sampleRappelTransition(
       camDip: 0,
       weaponTuck: 0.75 * (1 - p * 0.45),
       progress: rawT,
-      shouldTriggerImpact: rawT >= 0.48 && !tr.impactFired,
+      shouldTriggerImpact: rawT >= 0.46 && !tr.impactFired,
       done: false,
     };
   }
 
-  const p = smoothstep01((rawT - 0.72) / 0.28);
+  const p = smoothstep01((rawT - 0.82) / 0.18);
   const landDip = Math.sin(p * Math.PI) * 0.11;
   return {
     x: tr.endX,

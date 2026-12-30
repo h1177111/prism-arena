@@ -1658,6 +1658,16 @@ class SoundEngine {
       freqEnd: 95,
       gain: 0.14,
     });
+    // Taut braided cable bite & lock settle
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.06,
+      duration: 0.09,
+      gain: 0.085,
+      filterType: 'bandpass',
+      freqStart: 1950,
+      freqEnd: 2650,
+      q: 3.0,
+    });
   }
 
   public playRappelWallStep(sprint = false, worldPos?: WorldSoundOrigin): void {
@@ -1684,15 +1694,15 @@ class SoundEngine {
       freqEnd: 240,
       q: 1.5,
     });
-    // Subtle braided rope creak
+    // Subtle braided rope creak & taut nylon pulley slide
     this.playNoiseBurst(ctx, bus, {
-      start: now + 0.02,
-      duration: 0.06,
-      gain: sprint ? 0.05 : 0.03,
+      start: now + 0.015,
+      duration: sprint ? 0.08 : 0.065,
+      gain: sprint ? 0.065 : 0.04,
       filterType: 'bandpass',
-      freqStart: 1600,
-      freqEnd: 1950,
-      q: 4.0,
+      freqStart: sprint ? 1750 : 1550,
+      freqEnd: sprint ? 2300 : 1950,
+      q: 3.6,
     });
   }
 
@@ -1979,20 +1989,29 @@ class SoundEngine {
     if (!ctx) return;
     const now = ctx.currentTime;
     const bus = this.createVoiceBus(ctx, { reverbMix: 0.05 });
+    // Crisp tactical shoulder-shift & rifle sling rustle
     this.playNoiseBurst(ctx, bus, {
       start: now,
-      duration: 0.048,
-      gain: 0.045,
+      duration: 0.052,
+      gain: 0.054,
       filterType: 'bandpass',
-      freqStart: 1450,
-      freqEnd: 880,
-      q: 1.6,
+      freqStart: 1520,
+      freqEnd: 860,
+      q: 1.5,
       pink: true,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.018,
+      duration: 0.024,
+      gain: 0.028,
+      filterType: 'bandpass',
+      freqStart: 2450,
+      q: 2.8,
     });
   }
 
   /**
-   * Subtle tactical rifle shoulder cheek-weld & sling cloth rustle when raising/lowering ADS optic.
+   * Subtle tactical rifle shoulder cheek-weld & optic-mount snap when raising/lowering ADS optic.
    */
   public playAds(entering = true): void {
     const ctx = this.ensureContext();
@@ -2002,21 +2021,29 @@ class SoundEngine {
     this.playNoiseBurst(ctx, bus, {
       start: now,
       duration: entering ? 0.065 : 0.052,
-      gain: entering ? 0.052 : 0.038,
+      gain: entering ? 0.058 : 0.042,
       filterType: 'bandpass',
-      freqStart: entering ? 920 : 1520,
-      freqEnd: entering ? 1680 : 760,
+      freqStart: entering ? 960 : 1560,
+      freqEnd: entering ? 1760 : 780,
       q: 1.4,
       pink: true,
     });
     if (entering) {
       this.playNoiseBurst(ctx, bus, {
-        start: now + 0.042,
-        duration: 0.018,
-        gain: 0.04,
+        start: now + 0.038,
+        duration: 0.02,
+        gain: 0.048,
         filterType: 'bandpass',
-        freqStart: 2750,
-        q: 2.6,
+        freqStart: 2950,
+        q: 2.8,
+      });
+      this.playTone(ctx, bus, {
+        type: 'triangle',
+        start: now + 0.036,
+        duration: 0.022,
+        freqStart: 1620,
+        freqEnd: 1180,
+        gain: 0.026,
       });
     }
   }
@@ -2260,36 +2287,47 @@ class SoundEngine {
     });
   }
 
-  /** Iconic sharp R6 Siege 1-tap headshot helmet crunch + crystalline ping. */
+  /** Iconic sharp R6 Siege 1-tap headshot helmet crunch + crystalline ping + tight impact thump. */
   public playHeadshot(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const bus = this.createVoiceBus(ctx, { reverbMix: 0.12 });
+    // Visceral helmet-crunch transient
     this.playNoiseBurst(ctx, bus, {
       start: now,
-      duration: 0.042,
-      gain: 0.22,
+      duration: 0.046,
+      gain: 0.25,
       filterType: 'bandpass',
-      freqStart: 3800,
-      freqEnd: 1600,
+      freqStart: 3900,
+      freqEnd: 1550,
       q: 1.8,
+      saturate: true,
+    });
+    // Tight sub-impact punch
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: 0.065,
+      freqStart: 185,
+      freqEnd: 56,
+      gain: 0.16,
     });
     this.playTone(ctx, bus, {
       type: 'triangle',
       start: now,
       duration: 0.11,
-      freqStart: 1960,
-      freqEnd: 1320,
-      gain: 0.16,
+      freqStart: 2040,
+      freqEnd: 1360,
+      gain: 0.17,
     });
     this.playTone(ctx, bus, {
       type: 'sine',
-      start: now + 0.015,
-      duration: 0.14,
-      freqStart: 2680,
-      freqEnd: 2420,
-      gain: 0.11,
+      start: now + 0.014,
+      duration: 0.145,
+      freqStart: 2780,
+      freqEnd: 2480,
+      gain: 0.12,
     });
   }
 

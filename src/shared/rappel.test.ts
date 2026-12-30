@@ -14,6 +14,7 @@ import {
   RAPPEL_WINDOW_ENTRY_MS,
   RAPPEL_YAW_CONE_RAD,
   clampRappelLook,
+  computeCornerWrapDurationMs,
   findAlignedRappelWindow,
   findCornerWrapTarget,
   findRappelCandidate,
@@ -335,7 +336,7 @@ test('90° exterior corner wrap, 0.7s rooftop crest-over, and 0.60s inverted tog
   assert.equal(invMapped.lookDy, 8, 'vertical mouse look aligns to screen-space when inverted');
 });
 
-test('feet-first window breach entry swings through in 0.85s and triggers planted window hot-breach on server', () => {
+test('feet-first window breach entry swings through in 0.95s and triggers planted window hot-breach on server', () => {
   const annex = MAP_DEFINITIONS.annex;
   const westAnchor = annex.rappels[0]!;
   // Align right outside 2F West window anx-glass-2fw (minX=-19.8, minY=3.8, maxY=6.4, minZ=-3, maxZ=3)
@@ -380,7 +381,10 @@ test('feet-first window breach entry swings through in 0.85s and triggers plante
   const smash = sampleRappelTransition(entryTr, 5450);
   assert.equal(smash.shouldTriggerImpact, true, 'phase 2 surge must trigger barricade impact');
 
-  const landed = sampleRappelTransition({ ...entryTr, impactFired: true }, 5860);
+  const landed = sampleRappelTransition(
+    { ...entryTr, impactFired: true },
+    5000 + RAPPEL_WINDOW_ENTRY_MS + 10
+  );
   assert.equal(landed.done, true);
   assert.equal(landed.x, aligned!.landX);
 
@@ -444,4 +448,170 @@ test('feet-first window breach entry swings through in 0.85s and triggers plante
   assert.equal(meAfter.eliminated, false, 'hot-breach self-blast protection keeps breacher alive');
   assert.equal(snapAfter.destructibles.find((d) => d.id === 'anx-glass-2fw')?.broken, true);
   assert.ok(messages.some((m) => m.type === 'explosion'), 'window hot-breach must trigger planted charge explosion');
+});
+
+test('per-50ms continuity audit: corner wrap, rooftop crest-over, and window breach swing-in stay smooth across all 6 maps', () => {
+  let wrapsAudited = 0;
+  let crestsAudited = 0;
+  let winEntriesAudited = 0;
+
+  for (const [mapId, mapDef] of Object.entries(MAP_DEFINITIONS)) {
+    for (const anchor of mapDef.rappels) {
+      const basis = getRappelWallBasis(anchor);
+
+      // 1. Rooftop crest-over continuity
+      const crestTr = {
+        kind: 'crest_over' as const,
+        startedAt: 1000,
+        durationMs: RAPPEL_CREST_OVER_MS,
+        startX: anchor.x,
+        startY: anchor.topY,
+        startZ: anchor.z,
+        ctrlX: (anchor.x + anchor.topX) * 0.5,
+        ctrlY: anchor.topY + 0.52,
+        ctrlZ: (anchor.z + anchor.topZ) * 0.5,
+        endX: anchor.topX,
+        endY: anchor.topY,
+        endZ: anchor.topZ,
+        startYaw: basis.wallFacingYaw,
+        endYaw: basis.wallFacingYaw,
+        anchorId: anchor.id,
+      };
+      let prevCrest = sampleRappelTransition(crestTr, 1000);
+      for (let ms = 50; ms <= crestTr.durationMs + 49; ms += 50) {
+        const s = sampleRappelTransition(crestTr, 1000 + Math.min(ms, crestTr.durationMs));
+        const dxz = Math.hypot(s.x - prevCrest.x, s.z - prevCrest.z);
+        const dy = Math.abs(s.y - prevCrest.y);
+        assert.ok(
+          dxz <= 0.58,
+          `${mapId}/${anchor.id} crest_over dxz spike at ${ms}ms: ${dxz.toFixed(3)}m`
+        );
+        assert.ok(
+          dy <= 0.45,
+          `${mapId}/${anchor.id} crest_over dy spike at ${ms}ms: ${dy.toFixed(3)}m`
+        );
+        prevCrest = s;
+        if (s.done) break;
+      }
+      crestsAudited++;
+
+      // 2. Corner wrap continuity
+      for (const dir of [-1, 1] as const) {
+        const wrap = findCornerWrapTarget(
+          anchor.x,
+          anchor.z,
+          anchor,
+          dir,
+          mapDef.rappels,
+          mapDef.buildingBounds
+        );
+        if (!wrap) continue;
+        const wrapTr = {
+          kind: 'corner_wrap' as const,
+          startedAt: 2000,
+          durationMs: computeCornerWrapDurationMs(
+            anchor.x,
+            anchor.z,
+            wrap.cornerX,
+            wrap.cornerZ,
+            wrap.endX,
+            wrap.endZ
+          ),
+          startX: anchor.x,
+          startY: 2.0,
+          startZ: anchor.z,
+          ctrlX: wrap.cornerX,
+          ctrlY: 2.0,
+          ctrlZ: wrap.cornerZ,
+          endX: wrap.endX,
+          endY: 2.0,
+          endZ: wrap.endZ,
+          startYaw: basis.wallFacingYaw,
+          endYaw: wrap.endYaw,
+          anchorId: anchor.id,
+          targetAnchorId: wrap.targetAnchor.id,
+          rollDir: dir,
+        };
+        let prevWrap = sampleRappelTransition(wrapTr, 2000);
+        for (let ms = 50; ms <= wrapTr.durationMs + 49; ms += 50) {
+          const s = sampleRappelTransition(wrapTr, 2000 + Math.min(ms, wrapTr.durationMs));
+          const dxz = Math.hypot(s.x - prevWrap.x, s.z - prevWrap.z);
+          const dy = Math.abs(s.y - prevWrap.y);
+          assert.ok(
+            dxz <= 0.58,
+            `${mapId}/${anchor.id} corner_wrap dxz spike at ${ms}ms: ${dxz.toFixed(3)}m`
+          );
+          assert.ok(
+            dy <= 0.45,
+            `${mapId}/${anchor.id} corner_wrap dy spike at ${ms}ms: ${dy.toFixed(3)}m`
+          );
+          prevWrap = s;
+          if (s.done) break;
+        }
+        wrapsAudited++;
+      }
+
+      // 3. Window breach entry continuity (check aligned exterior windows along facade)
+      for (const box of mapDef.boxes) {
+        if (box.kind !== 'glass' && box.kind !== 'barricade') continue;
+        const cx = (box.minX + box.maxX) * 0.5;
+        const cz = (box.minZ + box.maxZ) * 0.5;
+        const lat = (cx - anchor.x) * basis.rightX + (cz - anchor.z) * basis.rightZ;
+        const px = anchor.x + basis.rightX * lat;
+        const pz = anchor.z + basis.rightZ * lat;
+        const py = Math.max(anchor.bottomY, Math.min(anchor.topY, box.minY - 0.1));
+        const aligned = findAlignedRappelWindow(px, py, pz, anchor, mapDef.boxes, new Set(), mapDef.ramps);
+        if (!aligned || aligned.box.id !== box.id) continue;
+
+        for (const pushOff of [0.55, 0.85]) {
+          const winTr = {
+            kind: 'window_entry' as const,
+            startedAt: 5000,
+            durationMs: RAPPEL_WINDOW_ENTRY_MS,
+            startX: px,
+            startY: py,
+            startZ: pz,
+            ctrlX: px + basis.nx * pushOff,
+            ctrlY: py + 0.14,
+            ctrlZ: pz + basis.nz * pushOff,
+            endX: aligned.landX,
+            endY: aligned.landY,
+            endZ: aligned.landZ,
+            startYaw: basis.wallFacingYaw,
+            endYaw: basis.wallFacingYaw,
+            anchorId: anchor.id,
+            windowId: aligned.box.id,
+            impactFired: false,
+          };
+          let prevWin = sampleRappelTransition(winTr, 5000);
+          let impactCount = 0;
+          for (let ms = 50; ms <= winTr.durationMs + 49; ms += 50) {
+            const s = sampleRappelTransition(winTr, 5000 + Math.min(ms, winTr.durationMs));
+            if (s.shouldTriggerImpact) {
+              winTr.impactFired = true;
+              impactCount++;
+            }
+            const dxz = Math.hypot(s.x - prevWin.x, s.z - prevWin.z);
+            const dy = Math.abs(s.y - prevWin.y);
+            assert.ok(
+              dxz <= 0.72,
+              `${mapId}/${box.id} window_entry (pushOff=${pushOff}) dxz spike at ${ms}ms: ${dxz.toFixed(3)}m`
+            );
+            assert.ok(
+              dy <= 0.45,
+              `${mapId}/${box.id} window_entry (pushOff=${pushOff}) dy spike at ${ms}ms: ${dy.toFixed(3)}m`
+            );
+            prevWin = s;
+            if (s.done) break;
+          }
+          assert.equal(impactCount, 1, `${mapId}/${box.id} window_entry must trigger impact exactly once`);
+          winEntriesAudited++;
+        }
+      }
+    }
+  }
+
+  assert.ok(crestsAudited >= 20, `expected >= 20 crest-overs audited, got ${crestsAudited}`);
+  assert.ok(wrapsAudited >= 10, `expected >= 10 corner wraps audited, got ${wrapsAudited}`);
+  assert.ok(winEntriesAudited >= 6, `expected >= 6 window entries audited, got ${winEntriesAudited}`);
 });

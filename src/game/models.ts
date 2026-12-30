@@ -4344,38 +4344,193 @@ const _ropeDir = new THREE.Vector3();
 const _ropeMid = new THREE.Vector3();
 const _ropeUp = new THREE.Vector3(0, 1, 0);
 
+let _braidedRopeBaseTextures: { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } | null = null;
+
+function getBraidedRopeBaseTextures(): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } | null {
+  if (_braidedRopeBaseTextures) return _braidedRopeBaseTextures;
+  if (typeof document === 'undefined') return null;
+
+  const w = 128;
+  const h = 128;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = w;
+  colorCanvas.height = h;
+  const ctx = colorCanvas.getContext('2d');
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bCtx = bumpCanvas.getContext('2d');
+  if (!ctx || !bCtx) return null;
+
+  // Tactical kernmantle charcoal/olive-slate braided cordage
+  ctx.fillStyle = '#242b35';
+  ctx.fillRect(0, 0, w, h);
+  bCtx.fillStyle = '#686868';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Diagonal braided strands & ribbed relief
+  const step = 16;
+  for (let offset = -h; offset < w + h; offset += step) {
+    // Primary braided cord ridge
+    ctx.strokeStyle = '#384352';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(offset, 0);
+    ctx.lineTo(offset + h, h);
+    ctx.stroke();
+
+    // Counter-weave groove shadow
+    ctx.strokeStyle = '#141920';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(offset + 6, 0);
+    ctx.lineTo(offset + 6 - h, h);
+    ctx.stroke();
+
+    // High-contrast bump rib
+    bCtx.strokeStyle = '#dcdcdc';
+    bCtx.lineWidth = 6;
+    bCtx.beginPath();
+    bCtx.moveTo(offset, 0);
+    bCtx.lineTo(offset + h, h);
+    bCtx.stroke();
+
+    bCtx.strokeStyle = '#242424';
+    bCtx.lineWidth = 2.5;
+    bCtx.beginPath();
+    bCtx.moveTo(offset + 6, 0);
+    bCtx.lineTo(offset + 6 - h, h);
+    bCtx.stroke();
+  }
+
+  // Subtle tactical amber safety tracer filament woven into the braid
+  ctx.strokeStyle = 'rgba(217, 155, 38, 0.72)';
+  ctx.lineWidth = 2.2;
+  for (let offset = -h; offset < w + h; offset += step * 4) {
+    ctx.beginPath();
+    ctx.moveTo(offset + 2, 0);
+    ctx.lineTo(offset + 2 + h, h);
+    ctx.stroke();
+  }
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+
+  const bump = new THREE.CanvasTexture(bumpCanvas);
+  bump.wrapS = THREE.RepeatWrapping;
+  bump.wrapT = THREE.RepeatWrapping;
+
+  _braidedRopeBaseTextures = { map, bump };
+  return _braidedRopeBaseTextures;
+}
+
 /**
- * Taut braided 3D rappel rope stretching from operator harness up to rooftop anchor clamp.
+ * Taut braided 3D tactical rappel rope stretching from operator harness clip
+ * up to a rugged metallic rooftop parapet grapple anchor clamp & locking carabiner.
  * Used for both 1P local peripheral rope and 3P teammate/enemy visibility.
  */
 export function buildRappelRopeVisual(): RappelRopeVisual {
   const group = new THREE.Group();
   group.visible = false;
 
-  const ropeGeo = new THREE.CylinderGeometry(0.017, 0.017, 1, 8, 1, false);
+  const baseTex = getBraidedRopeBaseTextures();
+  const ropeMap = baseTex ? baseTex.map.clone() : null;
+  const ropeBump = baseTex ? baseTex.bump.clone() : null;
+  if (ropeMap) {
+    ropeMap.needsUpdate = true;
+    ropeMap.repeat.set(1, 8);
+  }
+  if (ropeBump) {
+    ropeBump.needsUpdate = true;
+    ropeBump.repeat.set(1, 8);
+  }
+
+  const ropeGeo = new THREE.CylinderGeometry(0.019, 0.019, 1, 12, 1, false);
   const ropeMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
+    color: ropeMap ? 0xdbe4ee : 0x334155,
+    map: ropeMap ?? undefined,
+    bumpMap: ropeBump ?? undefined,
+    bumpScale: ropeBump ? 0.018 : 0,
     emissive: 0x0f172a,
-    emissiveIntensity: 0.35,
-    roughness: 0.82,
-    metalness: 0.18,
+    emissiveIntensity: 0.25,
+    roughness: 0.86,
+    metalness: 0.14,
   });
   const ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
   ropeMesh.frustumCulled = false;
   group.add(ropeMesh);
 
-  // Metallic carabiner / grapple hook anchor at rooftop edge
-  const hookGeo = new THREE.TorusGeometry(0.065, 0.018, 8, 16);
-  const hookMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xd97706,
-    emissiveIntensity: 0.45,
-    roughness: 0.3,
-    metalness: 0.82,
+  // Shared hardware materials for parapet grapple clamp & operator harness clip
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0x2a323d,
+    roughness: 0.34,
+    metalness: 0.86,
   });
-  const hookMesh = new THREE.Mesh(hookGeo, hookMat);
+  const carabinerMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xb45309,
+    emissiveIntensity: 0.32,
+    roughness: 0.26,
+    metalness: 0.84,
+  });
+  const gateMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.24,
+    metalness: 0.9,
+  });
+
+  // Rooftop Parapet Grapple Anchor Clamp + Locking Carabiner
+  const anchorGroup = new THREE.Group();
+  const clampPlateGeo = new THREE.BoxGeometry(0.14, 0.06, 0.16);
+  const clampPlate = new THREE.Mesh(clampPlateGeo, steelMat);
+  clampPlate.frustumCulled = false;
+  anchorGroup.add(clampPlate);
+
+  const clawGeo = new THREE.BoxGeometry(0.032, 0.13, 0.045);
+  const leftClaw = new THREE.Mesh(clawGeo, steelMat);
+  leftClaw.position.set(-0.048, -0.055, -0.062);
+  leftClaw.rotation.x = 0.22;
+  leftClaw.frustumCulled = false;
+  anchorGroup.add(leftClaw);
+
+  const rightClaw = new THREE.Mesh(clawGeo, steelMat);
+  rightClaw.position.set(0.048, -0.055, -0.062);
+  rightClaw.rotation.x = 0.22;
+  rightClaw.frustumCulled = false;
+  anchorGroup.add(rightClaw);
+
+  const hookGeo = new THREE.TorusGeometry(0.055, 0.014, 8, 16);
+  const hookMesh = new THREE.Mesh(hookGeo, carabinerMat);
+  hookMesh.position.set(0, -0.052, 0.042);
+  hookMesh.rotation.y = Math.PI / 2;
   hookMesh.frustumCulled = false;
-  group.add(hookMesh);
+  anchorGroup.add(hookMesh);
+
+  const lockSleeveGeo = new THREE.CylinderGeometry(0.019, 0.019, 0.046, 8);
+  const lockSleeve = new THREE.Mesh(lockSleeveGeo, gateMat);
+  lockSleeve.position.set(0, -0.052, 0.095);
+  lockSleeve.frustumCulled = false;
+  anchorGroup.add(lockSleeve);
+
+  group.add(anchorGroup);
+
+  // Operator Harness Clip & Tactical Ascender at bottom end
+  const harnessGroup = new THREE.Group();
+  const ascenderGeo = new THREE.BoxGeometry(0.052, 0.088, 0.044);
+  const ascenderMesh = new THREE.Mesh(ascenderGeo, steelMat);
+  ascenderMesh.position.set(0, 0.044, 0);
+  ascenderMesh.frustumCulled = false;
+  harnessGroup.add(ascenderMesh);
+
+  const clipRingGeo = new THREE.TorusGeometry(0.036, 0.01, 8, 14);
+  const clipRing = new THREE.Mesh(clipRingGeo, gateMat);
+  clipRing.position.set(0, -0.012, 0);
+  clipRing.frustumCulled = false;
+  harnessGroup.add(clipRing);
+
+  group.add(harnessGroup);
 
   const update = (
     fromX: number,
@@ -4399,8 +4554,22 @@ export function buildRappelRopeVisual(): RappelRopeVisual {
     _ropeDir.divideScalar(len);
     ropeMesh.quaternion.setFromUnitVectors(_ropeUp, _ropeDir);
 
-    hookMesh.position.copy(_ropeTo);
-    hookMesh.rotation.x = Math.PI / 2;
+    if (ropeMap && ropeBump) {
+      const repY = Math.max(2, len * 3.8);
+      ropeMap.repeat.set(1, repY);
+      ropeBump.repeat.set(1, repY);
+    }
+
+    // Seat rooftop parapet grapple clamp facing horizontally toward operator
+    anchorGroup.position.copy(_ropeTo);
+    const horizLen = Math.hypot(_ropeFrom.x - _ropeTo.x, _ropeFrom.z - _ropeTo.z);
+    if (horizLen > 0.01) {
+      anchorGroup.rotation.set(0, Math.atan2(_ropeFrom.x - _ropeTo.x, _ropeFrom.z - _ropeTo.z), 0);
+    }
+
+    // Seat operator harness ascender clip aligned cleanly to taut cable
+    harnessGroup.position.copy(_ropeFrom);
+    harnessGroup.quaternion.copy(ropeMesh.quaternion);
   };
 
   const setVisible = (visible: boolean) => {
@@ -4410,8 +4579,17 @@ export function buildRappelRopeVisual(): RappelRopeVisual {
   const dispose = () => {
     ropeGeo.dispose();
     ropeMat.dispose();
+    ropeMap?.dispose();
+    ropeBump?.dispose();
+    steelMat.dispose();
+    carabinerMat.dispose();
+    gateMat.dispose();
+    clampPlateGeo.dispose();
+    clawGeo.dispose();
     hookGeo.dispose();
-    hookMat.dispose();
+    lockSleeveGeo.dispose();
+    ascenderGeo.dispose();
+    clipRingGeo.dispose();
   };
 
   return { group, update, setVisible, dispose };

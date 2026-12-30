@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAP_DEFINITIONS, MAP_LIST } from './maps.ts';
-import { findCornerWrapTarget } from './rappel.ts';
+import {
+  RAPPEL_CORNER_WRAP_MS,
+  findAlignedRappelWindow,
+  findCornerWrapTarget,
+  getRappelFacadeSpan,
+  getRappelWallBasis,
+  sampleRappelTransition,
+} from './rappel.ts';
+import { PLAYER_RADIUS, resolveHorizontalCollision } from './arena.ts';
 import {
   ArenaSimulation,
   TACTICAL_PREP_MS,
@@ -205,4 +213,84 @@ test('rappel detach at topY enforces zero upward boost and bot Prep reinforcemen
     afterDetach.y <= beforeDetach.y + 0.001,
     `Expected zero upward boost on rappel detach at topY, before=${beforeDetach.y}, after=${afterDetach.y}`
   );
+});
+
+test('all 6 maps have >= 1 exterior rappel anchor aligned with a breachable window, smooth corner wrap, and unobstructed sitePair spawns', () => {
+  for (const map of MAP_LIST) {
+    let alignedCount = 0;
+    for (const anchor of map.rappels) {
+      const basis = getRappelWallBasis(anchor);
+      const span = getRappelFacadeSpan(anchor, map.buildingBounds);
+      for (const box of map.boxes) {
+        if (box.kind !== 'glass' && box.kind !== 'barricade') continue;
+        const bx = (box.minX + box.maxX) / 2;
+        const bz = (box.minZ + box.maxZ) / 2;
+        const lat = (bx - anchor.x) * basis.rightX + (bz - anchor.z) * basis.rightZ;
+        if (lat < span.minOffset - 0.5 || lat > span.maxOffset + 0.5) continue;
+        const clampedLat = Math.max(span.minOffset, Math.min(span.maxOffset, lat));
+        const ax = anchor.x + basis.rightX * clampedLat;
+        const az = anchor.z + basis.rightZ * clampedLat;
+        const ay = Math.max(anchor.bottomY + 0.2, Math.min(anchor.topY - 0.2, box.minY - 0.2));
+        const aligned = findAlignedRappelWindow(ax, ay, az, anchor, map.boxes, new Set(), map.ramps);
+        if (aligned) {
+          alignedCount++;
+          break;
+        }
+      }
+    }
+    assert.ok(
+      alignedCount >= 1,
+      `${map.id} must have >= 1 exterior rappel anchor aligned with a breachable exterior window`
+    );
+
+    // Verify all sitePair defender spawns are unobstructed
+    for (const pair of map.sitePairs) {
+      for (const sp of pair.defenderSpawns) {
+        const res = resolveHorizontalCollision(sp.x, sp.y, sp.z, PLAYER_RADIUS, map.boxes);
+        const drift = Math.hypot(res.x - sp.x, res.z - sp.z);
+        assert.ok(
+          drift < 0.05,
+          `${map.id}:${pair.id}:${sp.id} defender spawn overlaps geometry (drift=${drift.toFixed(3)})`
+        );
+      }
+    }
+  }
+
+  // Verify Labyrinth 90° corner wrap continuity stays strictly <= 0.65m per 50ms tick
+  const lab = MAP_DEFINITIONS.labyrinth;
+  const wrapAnchor = lab.rappels.find((r) => r.id === 'lab-rap-w')!;
+  const wb = getRappelWallBasis(wrapAnchor);
+  const span = getRappelFacadeSpan(wrapAnchor, lab.buildingBounds);
+  const ex = wrapAnchor.x + wb.rightX * span.minOffset;
+  const ez = wrapAnchor.z + wb.rightZ * span.minOffset;
+  const wrapTarget = findCornerWrapTarget(ex, ez, wrapAnchor, -1, lab.rappels, lab.buildingBounds);
+  assert.ok(wrapTarget, 'labyrinth lab-rap-w should wrap cleanly around NW corner to lab-rap-nc');
+  const tr = {
+    kind: 'corner_wrap' as const,
+    startedAt: 1000,
+    durationMs: RAPPEL_CORNER_WRAP_MS,
+    startX: ex,
+    startY: 2.0,
+    startZ: ez,
+    ctrlX: wrapTarget.cornerX,
+    ctrlY: 2.0,
+    ctrlZ: wrapTarget.cornerZ,
+    endX: wrapTarget.endX,
+    endY: 2.0,
+    endZ: wrapTarget.endZ,
+    startYaw: wb.wallFacingYaw,
+    endYaw: wrapTarget.endYaw,
+    anchorId: wrapAnchor.id,
+    targetAnchorId: wrapTarget.targetAnchor.id,
+    rollDir: 1 as const,
+  };
+  let prev = sampleRappelTransition(tr, 1000);
+  let maxDxz = 0;
+  for (let t = 1050; t <= 1000 + RAPPEL_CORNER_WRAP_MS; t += 50) {
+    const cur = sampleRappelTransition(tr, t);
+    const dxz = Math.hypot(cur.x - prev.x, cur.z - prev.z);
+    if (dxz > maxDxz) maxDxz = dxz;
+    prev = cur;
+  }
+  assert.ok(maxDxz <= 0.65, `Expected labyrinth corner wrap maxDxz <= 0.65, got ${maxDxz.toFixed(3)}`);
 });

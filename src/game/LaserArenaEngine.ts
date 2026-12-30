@@ -56,9 +56,11 @@ import {
   RAPPEL_INVERT_TRANSITION_MS,
   RAPPEL_WINDOW_ENTRY_MS,
   clampRappelLook,
+  computeCornerWrapDurationMs,
   findAlignedRappelWindow,
   findCornerWrapTarget,
   findRappelCandidate,
+  getRappelFacadeSpan,
   getRappelWallBasis,
   mapRappelInputs,
   resolveRappelAttachCancel,
@@ -3538,9 +3540,11 @@ export class LaserArenaEngine {
           const rAnchor = mapDef3p.rappels.find((r) => r.id === snapPlayer.rappelAnchorId);
           if (rAnchor) {
             const rBasis = getRappelWallBasis(rAnchor);
-            const rLat =
+            const rSpan = getRappelFacadeSpan(rAnchor, mapDef3p.buildingBounds);
+            const rawLat =
               (vis.currX - rAnchor.x) * rBasis.rightX +
               (vis.currZ - rAnchor.z) * rBasis.rightZ;
+            const rLat = Math.max(rSpan.minOffset, Math.min(rSpan.maxOffset, rawLat));
             const ropeTopX = rAnchor.topX + rBasis.rightX * rLat;
             const ropeTopZ = rAnchor.topZ + rBasis.rightZ * rLat;
             vis.rappelRope.setVisible(true);
@@ -3549,7 +3553,7 @@ export class LaserArenaEngine {
               vis.currY + 0.95,
               vis.currZ,
               ropeTopX,
-              rAnchor.topY + 0.35,
+              rAnchor.topY + 0.04,
               ropeTopZ
             );
           } else {
@@ -3922,10 +3926,19 @@ export class LaserArenaEngine {
 
         if (sample.shouldTriggerImpact && tr.kind === 'window_entry') {
           tr.impactFired = true;
-          this.trauma = Math.min(1, this.trauma + 0.38);
+          this.trauma = Math.min(1, this.trauma + 0.42);
+          this.hitFovKick = Math.min(6, this.hitFovKick + 3.2);
           soundEngine.playWindowBreachCrash();
-          this.emitParticles(tr.endX, tr.endY + 1.1, tr.endZ, 22, 0xd97706);
-          this.emitParticles(tr.endX, tr.endY + 1.1, tr.endZ, 12, 0x38bdf8);
+          const winBox = tr.windowId ? mapDef.boxes.find((b) => b.id === tr.windowId) : undefined;
+          if (tr.windowIntact && (!winBox || winBox.kind === 'glass')) {
+            soundEngine.playGlassBreak(0.92);
+          }
+          const burstX = winBox ? (winBox.minX + winBox.maxX) * 0.5 : (tr.startX + tr.endX) * 0.5;
+          const burstY = winBox ? (winBox.minY + winBox.maxY) * 0.5 : tr.endY + 1.1;
+          const burstZ = winBox ? (winBox.minZ + winBox.maxZ) * 0.5 : (tr.startZ + tr.endZ) * 0.5;
+          this.emitParticles(burstX, burstY, burstZ, 24, 0xd97706);
+          this.emitParticles(burstX, burstY, burstZ, 16, 0x38bdf8);
+          this.emitParticles(tr.endX, tr.endY + 1.0, tr.endZ, 12, 0xe0f2fe);
           this.callbacks.onRappelActionCommand?.('window_entry', undefined, tr.windowId);
         }
 
@@ -3979,11 +3992,13 @@ export class LaserArenaEngine {
         this.traversalWeaponTuck = pose.weaponTuck;
 
         if (progress >= 1) {
+          const completedAction = this.activeTraversal.action;
           this.px = this.activeTraversal.endX;
           this.py = this.activeTraversal.endY;
           this.pz = this.activeTraversal.endZ;
           this.grounded = true;
-          this.landingDip = Math.max(this.landingDip, 0.068);
+          this.landingDip = Math.max(this.landingDip, completedAction === 'mantle' ? 0.056 : 0.076);
+          soundEngine.playLand(completedAction === 'mantle' ? 0.48 : 0.62);
           this.activeTraversal = null;
           this.traversalCamPitch = 0;
           this.traversalCamRoll = 0;
@@ -4149,7 +4164,14 @@ export class LaserArenaEngine {
               this.activeRappelTransition = {
                 kind: 'corner_wrap',
                 startedAt: now,
-                durationMs: RAPPEL_CORNER_WRAP_MS,
+                durationMs: computeCornerWrapDurationMs(
+                  this.px,
+                  this.pz,
+                  wrap.cornerX,
+                  wrap.cornerZ,
+                  wrap.endX,
+                  wrap.endZ
+                ),
                 startX: this.px,
                 startY: this.py,
                 startZ: this.pz,
@@ -4215,9 +4237,9 @@ export class LaserArenaEngine {
               startX: this.px,
               startY: this.py,
               startZ: this.pz,
-              ctrlX: this.px + basis.nx * 0.85,
+              ctrlX: this.px + basis.nx * 0.55,
               ctrlY: this.py + 0.14,
-              ctrlZ: this.pz + basis.nz * 0.85,
+              ctrlZ: this.pz + basis.nz * 0.55,
               endX: win.landX,
               endY: win.landY,
               endZ: win.landZ,
@@ -4608,21 +4630,23 @@ export class LaserArenaEngine {
       const rAnchor = mapDef.rappels.find((r) => r.id === ropeAnchorId);
       if (rAnchor) {
         const rBasis = getRappelWallBasis(rAnchor);
-        const rLat =
+        const rSpan = getRappelFacadeSpan(rAnchor, mapDef.buildingBounds);
+        const rawLat =
           (this.px - rAnchor.x) * rBasis.rightX +
           (this.pz - rAnchor.z) * rBasis.rightZ;
+        const rLat = Math.max(rSpan.minOffset, Math.min(rSpan.maxOffset, rawLat));
         const ropeTopX = rAnchor.topX + rBasis.rightX * rLat;
         const ropeTopZ = rAnchor.topZ + rBasis.rightZ * rLat;
         const rightCamX = Math.cos(this.yaw);
         const rightCamZ = -Math.sin(this.yaw);
-        const sideOff = this.rappelInvertBlend > 0.5 ? -0.22 : 0.22;
+        const sideOff = 0.22 * Math.cos(this.rappelInvertBlend * Math.PI);
         this.localRappelRope.setVisible(true);
         this.localRappelRope.update(
           this.px + rightCamX * sideOff,
-          this.py + this.smoothEyeHeight - 0.18 - this.rappelInvertBlend * 0.2,
+          this.py + this.smoothEyeHeight - 0.18 - this.rappelInvertBlend * 0.18,
           this.pz + rightCamZ * sideOff,
           ropeTopX,
-          rAnchor.topY + 0.35,
+          rAnchor.topY + 0.04,
           ropeTopZ
         );
       } else {
@@ -4827,17 +4851,20 @@ export class LaserArenaEngine {
       );
       const meleeSwing = Math.sin(this.meleeAnim * Math.PI);
       const totalWeaponTuck = Math.max(this.traversalWeaponTuck, this.rappelWeaponTuck);
+      const tuckX = -totalWeaponTuck * 0.045;
       const tuckY = -totalWeaponTuck * 0.22 - this.channelHolsterBlend * 0.28;
       const tuckRotX = -totalWeaponTuck * 0.52 - this.channelHolsterBlend * 0.65;
+      const tuckRotY = totalWeaponTuck * 0.24;
+      const tuckRotZ = totalWeaponTuck * 0.18;
       this.blaster.root.position.set(
-        vm.x - meleeSwing * 0.16,
+        vm.x + tuckX - meleeSwing * 0.16,
         vm.y + tuckY + meleeSwing * 0.04,
         vm.z - meleeSwing * 0.22
       );
       this.blaster.root.rotation.set(
         vm.rotX + tuckRotX + meleeSwing * 0.22,
-        vm.rotY + meleeSwing * 0.72,
-        vm.rotZ + meleeSwing * 0.46
+        vm.rotY + tuckRotY + meleeSwing * 0.72,
+        vm.rotZ + tuckRotZ + meleeSwing * 0.46
       );
       this.blaster.boltSlide.position.z = vm.boltOffsetZ;
       this.blaster.magazineCore.position.y = -0.075 + vm.magOffsetY;

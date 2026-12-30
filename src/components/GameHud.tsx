@@ -11,7 +11,12 @@ import type {
 } from '../shared/types.ts';
 import type { ColorBlindMode } from '../shared/settings.ts';
 import { WEAPONS } from '../shared/types.ts';
-import { buildMatchBarSlots, formatChamberedAmmo } from '../shared/hudHelpers.ts';
+import {
+  buildMatchBarSlots,
+  formatChamberedAmmo,
+  formatRappelStatusBadge,
+  parsePromptKeycaps,
+} from '../shared/hudHelpers.ts';
 import type { EngineHudFrame } from '../game/LaserArenaEngine.ts';
 import { OperatorEmblem } from './OperatorEmblem.tsx';
 import { TouchControls } from './TouchControls.tsx';
@@ -91,6 +96,38 @@ const WeaponSilhouetteSvg: React.FC<{ weapon: WeaponId }> = ({ weapon }) => {
         </svg>
       );
   }
+};
+
+const KeycapPromptText: React.FC<{
+  text: string;
+  accent?: 'slate' | 'sky' | 'amber' | 'emerald';
+}> = ({ text, accent = 'slate' }) => {
+  const keyClass =
+    accent === 'sky'
+      ? 'border-sky-400/80 bg-sky-950/90 text-sky-100'
+      : accent === 'amber'
+        ? 'border-amber-400/80 bg-amber-950/90 text-amber-100'
+        : accent === 'emerald'
+          ? 'border-emerald-400/80 bg-emerald-950/90 text-emerald-100'
+          : 'border-slate-400/85 bg-slate-800/95 text-white';
+  return (
+    <span className="inline-flex items-center flex-wrap justify-center gap-1">
+      {parsePromptKeycaps(text).map((tok, i) =>
+        tok.kind === 'key' ? (
+          <kbd
+            key={i}
+            className={`inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-mono-num font-extrabold leading-none border rounded-[2px] shadow-[0_1px_0_rgba(15,23,42,0.9)] tracking-wider ${keyClass}`}
+          >
+            {tok.value}
+          </kbd>
+        ) : (
+          <span key={i} className="whitespace-pre">
+            {tok.value.trim()}
+          </span>
+        )
+      )}
+    </span>
+  );
 };
 
 interface GameHudProps {
@@ -1454,18 +1491,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
 
       {/* SIEGE CONTEXTUAL RAPPEL PROMPT + THIN HORIZONTAL WHITE PROGRESS BAR */}
       {(hud.rappelPrompt || hud.rappelChannelProgress > 0 || hud.rappelGadgetProgress > 0) &&
-        !tac?.channelState &&
+        tac?.channelState?.playerId !== localPlayerId &&
         hud.obsCamMode === 'none' &&
         !hud.downed && (
           <div
             data-testid="rappel-prompt"
             className="fixed bottom-[152px] sm:bottom-42 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none"
           >
-            <div className="px-3.5 py-1 bg-[#070b14]/88 border border-slate-600/80 text-[11px] font-mono-num font-bold uppercase tracking-[0.14em] text-slate-100 hud-text-shadow">
-              {hud.rappelPrompt ?? 'HOLD [SPACE] TO RAPPEL'}
+            <div className="px-3.5 py-1.5 bg-[#070b14]/92 border border-slate-500/80 sci-chamfer-sm text-[11px] font-mono-num font-bold uppercase tracking-[0.12em] text-slate-100 hud-text-shadow shadow-md">
+              <KeycapPromptText
+                text={hud.rappelPrompt ?? 'HOLD [SPACE] TO RAPPEL'}
+                accent={hud.rappelInverted ? 'amber' : 'slate'}
+              />
             </div>
             {(hud.rappelChannelProgress > 0 || hud.rappelGadgetProgress > 0) && (
-              <div className="w-40 h-1 bg-slate-800/90 overflow-hidden">
+              <div className="w-44 h-1 bg-slate-900/95 border border-slate-700/70 overflow-hidden">
                 <div
                   className="h-full bg-white transition-[width] duration-75"
                   style={{
@@ -1480,19 +1520,19 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
         )}
 
       {/* TRAVERSAL VAULT / MANTLE CONTEXT PROMPT */}
-      {hud.traversalPrompt && !hud.rappelPrompt && !tac?.channelState && hud.obsCamMode === 'none' && !hud.downed && (
+      {hud.traversalPrompt && !hud.rappelPrompt && tac?.channelState?.playerId !== localPlayerId && hud.obsCamMode === 'none' && !hud.downed && (
         <div
           data-testid="traversal-prompt"
-          className="fixed bottom-[148px] sm:bottom-40 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded border border-cyan-400/75 bg-[#0b101b]/92 text-[11px] font-mono-num font-bold tracking-wide text-cyan-200"
+          className="fixed bottom-[148px] sm:bottom-40 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 sci-chamfer-sm border border-sky-400/75 bg-[#070b14]/92 text-[11px] font-mono-num font-bold uppercase tracking-[0.12em] text-sky-100 hud-text-shadow shadow-md"
         >
-          {hud.traversalPrompt}
+          <KeycapPromptText text={hud.traversalPrompt} accent="sky" />
         </div>
       )}
 
       {/* OBJECTIVE CHANNELING PROGRESS & INTERACT PROMPT */}
-      {(tac?.channelState || hud.nearPrompt) && hud.obsCamMode === 'none' && (
+      {(tac?.channelState?.playerId === localPlayerId || hud.nearPrompt) && hud.obsCamMode === 'none' && (
         <div className="fixed bottom-[106px] sm:bottom-28 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5">
-          {tac?.channelState && (
+          {tac?.channelState?.playerId === localPlayerId && (
             <div
               data-testid="channel-progress"
               className="w-60 rounded border border-amber-400/80 bg-[#0b101b]/95 px-3 py-1.5"
@@ -1523,7 +1563,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               </div>
             </div>
           )}
-          {hud.nearPrompt && !tac?.channelState && (
+          {hud.nearPrompt && tac?.channelState?.playerId !== localPlayerId && (
             <div
               data-testid="near-prompt"
               className="px-3 py-1 rounded border border-emerald-400/70 bg-[#0b101b]/92 text-[11px] font-mono-num text-emerald-200"
@@ -1630,6 +1670,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
               {hud.carryingDefuser && (
                 <span data-testid="hud-defuser-badge" className="px-1.5 py-0.5 sci-chamfer-sm bg-amber-950/90 border border-amber-400 text-amber-200 font-bold">
                   DEFUSER · [U] DROP
+                </span>
+              )}
+              {hud.rappelling && (
+                <span
+                  data-testid="hud-rappel"
+                  className={`px-2 py-0.5 sci-chamfer-sm border font-bold ${
+                    hud.rappelInverted
+                      ? 'bg-amber-950/90 border-amber-400/80 text-amber-200'
+                      : 'bg-sky-950/90 border-sky-400/80 text-sky-200'
+                  }`}
+                >
+                  <KeycapPromptText
+                    text={formatRappelStatusBadge(hud.rappelling, hud.rappelInverted, hud.rappelWallSprinting) ?? 'RAPPEL'}
+                    accent={hud.rappelInverted ? 'amber' : 'sky'}
+                  />
                 </span>
               )}
               {hud.leanTarget !== 0 && (

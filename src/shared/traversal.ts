@@ -52,8 +52,32 @@ function smoothstep(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+/**
+ * C1-continuous smooth trapezoid ease: quadratic accel in [0, r], constant cruise in [r, 1-r],
+ * quadratic decel in [1-r, 1]. Keeps peak velocity to 1/(1-r) (e.g. 1.18 vs 1.50 for smoothstep)
+ * so vaults/mantles feel crisp and athletic with bounded per-50ms deltas.
+ */
+function easeTrapezoid(t: number, ramp = 0.15): number {
+  const c = clamp(t, 0, 1);
+  const r = clamp(ramp, 0.05, 0.45);
+  const v = 1 / (1 - r);
+  if (c < r) {
+    return 0.5 * (v / r) * c * c;
+  }
+  if (c <= 1 - r) {
+    return 0.5 * v * r + v * (c - r);
+  }
+  const rem = 1 - c;
+  return 1 - 0.5 * (v / r) * rem * rem;
+}
+
 function isBoxDestructible(b: ArenaBox): boolean {
-  return b.kind === 'soft_wall' || b.kind === 'glass';
+  return (
+    b.kind === 'soft_wall' ||
+    b.kind === 'glass' ||
+    b.kind === 'barricade' ||
+    b.kind === 'hatch'
+  );
 }
 
 /** Checks if a standing cylinder of height `neededHeight` at `(x, footY, z)` intersects any solid obstacle. */
@@ -120,7 +144,7 @@ export function detectTraversalCandidate(
 
   // 1. Broken Window Vaulting (clean climb-through on shattered glass / barricaded window frames)
   for (const b of boxes) {
-    if (b.kind !== 'glass' || !brokenIds.has(b.id)) continue;
+    if ((b.kind !== 'glass' && b.kind !== 'barricade') || !brokenIds.has(b.id)) continue;
 
     const bx = (b.minX + b.maxX) * 0.5;
     const bz = (b.minZ + b.maxZ) * 0.5;
@@ -128,7 +152,9 @@ export function detectTraversalCandidate(
     const bd = b.maxZ - b.minZ;
     const sillY = b.minY;
     const relSill = sillY - py;
-    if (relSill < -0.25 || relSill > 1.55) continue;
+    // Barricaded doorways sit at floor level (walkable); only vault raised window sills
+    const minRelSill = b.kind === 'barricade' ? 0.25 : -0.25;
+    if (relSill < minRelSill || relSill > 1.55) continue;
 
     const { cx, cz, dist } = closestPointOnBoxXZ(px, pz, b);
     if (dist > 1.55 || dist < 0.08) continue;
@@ -168,12 +194,22 @@ export function detectTraversalCandidate(
         ? bz + crossZ * pushDist
         : clamp(cz, b.minZ + Math.min(0.35, bd * 0.4), b.maxZ - Math.min(0.35, bd * 0.4));
 
-    const landingFloorY = groundHeightAt(rawEndX, rawEndZ, apexY + 0.45, boxes, ramps);
+    const landingFloorY = groundHeightAt(rawEndX, rawEndZ, apexY + 0.45, boxes, ramps, brokenIds);
     if (apexY - landingFloorY > 4.2) continue;
     if (!hasClearanceAt(apexX, apexY, apexZ, 1.05, boxes, brokenIds, b.id)) continue;
     if (!hasClearanceAt(rawEndX, landingFloorY, rawEndZ, PLAYER_HEIGHT * 0.85, boxes, brokenIds, b.id)) {
       continue;
     }
+
+    const winHorizDist = Math.hypot(rawEndX - px, rawEndZ - pz);
+    const winRise = Math.max(0, apexY - py);
+    const winDrop = Math.max(0, apexY - landingFloorY);
+    const winDuration = Math.max(
+      520,
+      Math.round(winHorizDist * 240),
+      Math.round(winRise * 320),
+      Math.round(winDrop * 320)
+    );
 
     consider(dist * 0.8, {
       action: 'window_vault',
@@ -188,7 +224,7 @@ export function detectTraversalCandidate(
       endX: rawEndX,
       endY: landingFloorY,
       endZ: rawEndZ,
-      durationMs: 460,
+      durationMs: winDuration,
     });
   }
 
@@ -251,15 +287,25 @@ export function detectTraversalCandidate(
         const apexX = stepX !== 0 ? bx : cx;
         const apexZ = stepZ !== 0 ? bz : cz;
         const apexY = topY + 0.12;
-        const landY = groundHeightAt(resolvedFar.x, resolvedFar.z, apexY + 0.3, boxes, ramps);
+        const landY = groundHeightAt(resolvedFar.x, resolvedFar.z, apexY + 0.3, boxes, ramps, brokenIds);
         const dropHeight = apexY - landY;
 
         if (
           dropHeight >= -0.2 &&
           dropHeight <= 3.8 &&
-          hasClearanceAt(apexX, topY + 0.05, apexZ, 1.15, boxes, brokenIds, b.id) &&
-          hasClearanceAt(resolvedFar.x, landY, resolvedFar.z, PLAYER_HEIGHT * 0.85, boxes, brokenIds, b.id)
+          hasClearanceAt(px, apexY, pz, PLAYER_HEIGHT, boxes, brokenIds, b.id) &&
+          hasClearanceAt(apexX, apexY, apexZ, PLAYER_HEIGHT, boxes, brokenIds, b.id) &&
+          hasClearanceAt(resolvedFar.x, landY, resolvedFar.z, PLAYER_HEIGHT, boxes, brokenIds, b.id)
         ) {
+          const vaultHorizDist = Math.hypot(resolvedFar.x - px, resolvedFar.z - pz);
+          const riseH = Math.max(0, apexY - py);
+          const dropH = Math.max(0, apexY - landY);
+          const vaultDuration = Math.max(
+            650,
+            Math.round(riseH * 490),
+            Math.round(dropH * 510),
+            Math.round(vaultHorizDist * 305)
+          );
           const vaultScore = dist + (b.kind === 'cover' ? -0.15 : 0.15);
           consider(vaultScore, {
             action: 'vault',
@@ -274,7 +320,7 @@ export function detectTraversalCandidate(
             endX: resolvedFar.x,
             endY: landY,
             endZ: resolvedFar.z,
-            durationMs: Math.round(390 + clamp(axisSpan * 42, 0, 110)),
+            durationMs: vaultDuration,
           });
           continue;
         }
@@ -293,11 +339,20 @@ export function detectTraversalCandidate(
           ? clamp(cz + stepZ * inset, b.minZ + 0.25, b.maxZ - 0.25)
           : clamp(cz, b.minZ + 0.25, b.maxZ - 0.25);
 
-      if (hasClearanceAt(standX, topY, standZ, PLAYER_HEIGHT * 0.85, boxes, brokenIds, b.id)) {
+      if (
+        hasClearanceAt(px, topY + 0.08, pz, PLAYER_HEIGHT + 0.14, boxes, brokenIds, b.id) &&
+        hasClearanceAt(standX, topY + 0.08, standZ, PLAYER_HEIGHT + 0.14, boxes, brokenIds, b.id)
+      ) {
         const apexX = (cx + standX) * 0.5;
         const apexZ = (cz + standZ) * 0.5;
         const apexY = topY + 0.08;
-        const mantleDuration = Math.round(400 + clamp(relTop * 70, 0, 150));
+        const mantleHorizDist = Math.hypot(standX - px, standZ - pz);
+        const riseH = Math.max(0, apexY - py);
+        const mantleDuration = Math.max(
+          580,
+          Math.round(riseH * 275),
+          Math.round(mantleHorizDist * 275)
+        );
 
         consider(dist + 0.08, {
           action: 'mantle',
@@ -333,20 +388,20 @@ export function sampleTraversalPose(
 
   if (candidate.action === 'mantle') {
     // Server-lag-safe vertical-first mantle trajectory:
-    // Phase 1 [0, 0.44]: Hold (x, z) strictly at (startX, startZ) while lifting y smoothly
-    //   to apexY by t=0.34, ensuring y >= apexY > box.maxY for >= 50ms BEFORE entering the ledge.
-    // Phase 2 (0.44, 1.0]: Glide horizontally from start through apex to end while settling
+    // Phase 1 [0, 0.58]: Hold (x, z) strictly at (startX, startZ) while lifting y smoothly
+    //   to apexY over [0, 0.49], holding y = apexY > box.maxY for >= 52ms BEFORE entering the ledge.
+    // Phase 2 (0.58, 1.0]: Glide horizontally from start through apex to end while settling
     //   y from apexY down to endY (keeping y >= endY = topY throughout).
     let x: number;
     let y: number;
     let z: number;
-    if (t <= 0.44) {
-      const uY = smoothstep(t / 0.34);
+    if (t <= 0.58) {
+      const uY = easeTrapezoid(t / 0.49, 0.15);
       x = candidate.startX;
       z = candidate.startZ;
       y = candidate.startY + (candidate.apexY - candidate.startY) * uY;
     } else {
-      const u = smoothstep((t - 0.44) / 0.56);
+      const u = easeTrapezoid((t - 0.58) / 0.42, 0.15);
       const inv = 1 - u;
       x = inv * inv * candidate.startX + 2 * inv * u * candidate.apexX + u * u * candidate.endX;
       z = inv * inv * candidate.startZ + 2 * inv * u * candidate.apexZ + u * u * candidate.endZ;
@@ -370,16 +425,16 @@ export function sampleTraversalPose(
     // Broken window pane is already open (no solid box to vertically clear first):
     // glide (x, z) smoothly across the full [0, 1] duration so per-50ms horizontal step
     // stays well below server maxStep, while y arcs smoothly startY -> apexY -> endY.
-    const u = smoothstep(t);
+    const u = easeTrapezoid(t, 0.15);
     const inv = 1 - u;
     const x = inv * inv * candidate.startX + 2 * inv * u * candidate.apexX + u * u * candidate.endX;
     const z = inv * inv * candidate.startZ + 2 * inv * u * candidate.apexZ + u * u * candidate.endZ;
     let y: number;
     if (t <= 0.5) {
-      const uY = smoothstep(t / 0.5);
+      const uY = easeTrapezoid(t / 0.5, 0.15);
       y = candidate.startY + (candidate.apexY - candidate.startY) * uY;
     } else {
-      const uY = smoothstep((t - 0.5) / 0.5);
+      const uY = easeTrapezoid((t - 0.5) / 0.5, 0.15);
       y = candidate.apexY + (candidate.endY - candidate.apexY) * uY;
     }
 
@@ -397,26 +452,26 @@ export function sampleTraversalPose(
   }
 
   // Smooth 3-phase Siege vault trajectory (safe against 1-tick server Y lag):
-  // Phase 1 [0, 0.34]: Hold (x, z) strictly at (startX, startZ) while y rises to apexY by t=0.22,
-  //   giving a >= 50ms hold at y = apexY before any horizontal motion enters the cover footprint.
-  // Phase 2 (0.34, 0.72]: Hold y = apexY while gliding (x, z) from start through apex to end.
-  // Phase 3 (0.72, 1.0]: Hold (x, z) strictly at (endX, endZ) while descending from apexY to endY.
+  // Phase 1 [0, 0.35]: Hold (x, z) strictly at (startX, startZ) while y rises to apexY over [0, 0.27],
+  //   giving a >= 52ms hold at y = apexY before any horizontal motion enters the cover footprint.
+  // Phase 2 (0.35, 0.74]: Hold y = apexY while gliding (x, z) from start through apex to end.
+  // Phase 3 (0.74, 1.0]: Hold (x, z) strictly at (endX, endZ) while descending from apexY to endY.
   let x: number;
   let y: number;
   let z: number;
-  if (t <= 0.34) {
-    const uY = smoothstep(t / 0.22);
+  if (t <= 0.35) {
+    const uY = easeTrapezoid(t / 0.27, 0.15);
     x = candidate.startX;
     z = candidate.startZ;
     y = candidate.startY + (candidate.apexY - candidate.startY) * uY;
-  } else if (t <= 0.72) {
-    const u = smoothstep((t - 0.34) / 0.38);
+  } else if (t <= 0.74) {
+    const u = easeTrapezoid((t - 0.35) / 0.39, 0.15);
     const inv = 1 - u;
     x = inv * inv * candidate.startX + 2 * inv * u * candidate.apexX + u * u * candidate.endX;
     z = inv * inv * candidate.startZ + 2 * inv * u * candidate.apexZ + u * u * candidate.endZ;
     y = candidate.apexY;
   } else {
-    const u = smoothstep((t - 0.72) / 0.28);
+    const u = easeTrapezoid((t - 0.74) / 0.26, 0.15);
     x = candidate.endX;
     z = candidate.endZ;
     y = candidate.apexY + (candidate.endY - candidate.apexY) * u;

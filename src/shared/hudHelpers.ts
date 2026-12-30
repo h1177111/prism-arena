@@ -104,3 +104,45 @@ export function formatChamberedAmmo(
     magSize: prof.magSize,
   };
 }
+
+export interface PromptToken {
+  kind: 'key' | 'text';
+  value: string;
+}
+
+/**
+ * Splits a tactical HUD prompt like "HOLD [SPACE] TO RAPPEL" or "[SPACE] VAULT WINDOW"
+ * into crisp keycap and text tokens for Siege-authentic keycap badge rendering.
+ */
+export function parsePromptKeycaps(prompt: string): PromptToken[] {
+  const tokens: PromptToken[] = [];
+  const regex = /\[([^\]]+)\]/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(prompt)) !== null) {
+    if (match.index > lastIndex) {
+      const text = prompt.slice(lastIndex, match.index);
+      if (text.length > 0) tokens.push({ kind: 'text', value: text });
+    }
+    const keyLabel = match[1].trim();
+    if (keyLabel.length > 0) {
+      tokens.push({ kind: 'key', value: keyLabel });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < prompt.length) {
+    tokens.push({ kind: 'text', value: prompt.slice(lastIndex) });
+  }
+  return tokens;
+}
+
+export function formatRappelStatusBadge(
+  rappelling: boolean,
+  inverted: boolean,
+  wallSprinting: boolean
+): string | null {
+  if (!rappelling) return null;
+  if (inverted) return 'INVERTED RAPPEL · [C] UPRIGHT';
+  if (wallSprinting) return 'RAPPEL WALL-SPRINT';
+  return 'RAPPEL · [C] INVERT · [G] BREACH';
+}
