@@ -100,6 +100,7 @@ import {
   buildDroneVisual,
   buildFiringRangeScene,
   buildGadgetVisual,
+  buildLobbyBriefingScene,
   buildPickupRig,
   buildTacticalWorldVisuals,
   disposeObject3D,
@@ -108,6 +109,7 @@ import {
   type BlasterViewModel,
   type CombatantRig,
   type FiringRangeScene,
+  type LobbyBriefingScene,
   type RangeHitDot,
   type TacticalWorldVisuals,
 } from './models.ts';
@@ -393,6 +395,15 @@ export class LaserArenaEngine {
   private arenaBuild: ReturnType<typeof buildArenaScene>;
   private tacticalWorld: TacticalWorldVisuals;
   private firingRange: FiringRangeScene;
+  private lobbyBriefing: LobbyBriefingScene;
+  private showcaseOperatorId: OperatorId = 'cinder';
+  private showcaseTeam: TeamId = 'cobalt';
+  private showcaseLayout: 'center' | 'right' | 'backdrop' = 'center';
+  private menuPointerX = 0;
+  private menuPointerY = 0;
+  private menuCamPos = new THREE.Vector3(0, 1.36, 2.72);
+  private menuCamLook = new THREE.Vector3(0, 1.24, 0);
+  private rangeAttachments: WeaponAttachments = { ...DEFAULT_ATTACHMENTS };
   private blaster: BlasterViewModel | null = null;
   private blasterTeam: TeamId = 'cobalt';
   private remoteVisuals = new Map<string, RemoteVisual>();
@@ -547,7 +558,6 @@ export class LaserArenaEngine {
   private lastFrameMs = performance.now();
   private lastSyncAt = 0;
   private lastHudPushAt = 0;
-  private titleOrbitAngle = 0.4;
 
   // Inputs
   private keys = new Set<string>();
@@ -676,6 +686,8 @@ export class LaserArenaEngine {
       this.tacticalWorld.root.visible = false;
     }
     this.firingRange = buildFiringRangeScene(this.scene, maxAniso);
+    this.lobbyBriefing = buildLobbyBriefingScene(this.scene, maxAniso);
+    this.lobbyBriefing.setOperator(this.showcaseOperatorId, this.showcaseTeam);
 
     // Build FPS Blaster Viewmodel
     this.attachBlaster('cobalt');
@@ -923,6 +935,13 @@ export class LaserArenaEngine {
   };
 
   private onMouseMove = (e: MouseEvent): void => {
+    if (this.phase === 'title' || this.phase === 'operators' || this.phase === 'lobby') {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      this.menuPointerX = (e.clientX / w) * 2 - 1;
+      this.menuPointerY = -((e.clientY / h) * 2 - 1);
+      return;
+    }
     if (this.phase !== 'playing' && this.phase !== 'range') return;
     const locked = document.pointerLockElement === this.renderer.domElement;
     if (!locked && !this.isDraggingLook) return;
@@ -1572,30 +1591,67 @@ export class LaserArenaEngine {
     };
   }
 
+  public setShowcaseOperator(operatorId: OperatorId, team: TeamId = 'cobalt'): void {
+    this.showcaseOperatorId = operatorId;
+    this.showcaseTeam = team;
+    this.lobbyBriefing.setOperator(operatorId, team);
+  }
+
+  public setShowcaseLayout(layout: 'center' | 'right' | 'backdrop'): void {
+    this.showcaseLayout = layout;
+    this.lobbyBriefing.setOperatorVisible(layout !== 'backdrop');
+  }
+
+  public setRangeLoadout(weapon: WeaponId, attachments: WeaponAttachments): void {
+    this.rangeAttachments = { ...attachments };
+    this.selectWeapon(weapon);
+  }
+
   public setPhase(phase: GamePhase): void {
     const prev = this.phase;
     this.phase = phase;
     soundEngine.setAmbienceActive(phase === 'playing' || phase === 'range');
-    const isRangeScene = phase === 'operators' || phase === 'range';
+    const isBriefingScene =
+      !this.previewMapId && (phase === 'title' || phase === 'operators' || phase === 'lobby');
+    const isRangeScene = !this.previewMapId && phase === 'range';
 
-    this.arenaBuild.root.visible = !isRangeScene;
+    this.lobbyBriefing.root.visible = isBriefingScene;
+    this.arenaBuild.root.visible = !isBriefingScene && !isRangeScene;
     this.tacticalWorld.root.visible =
-      !this.previewMapId && !isRangeScene && this.latestSnapshot?.mode === 'tactical';
+      !this.previewMapId &&
+      !isBriefingScene &&
+      !isRangeScene &&
+      this.latestSnapshot?.mode === 'tactical';
     this.firingRange.root.visible = isRangeScene;
-    this.applyMapAtmosphere(this.currentMapId, isRangeScene);
+
+    if (isBriefingScene) {
+      this.scene.background = new THREE.Color(0x070c16);
+      this.scene.fog = new THREE.FogExp2(0x070c16, 0.055);
+      this.hemiLight.intensity = 0.72;
+      this.keyLight.intensity = 0.48;
+      this.centerLight.intensity = 0;
+      this.camera.fov = 46;
+      this.camera.updateProjectionMatrix();
+      this.lobbyBriefing.setOperator(this.showcaseOperatorId, this.showcaseTeam);
+      this.lobbyBriefing.setOperatorVisible(this.showcaseLayout !== 'backdrop');
+    } else {
+      this.camera.fov = this.previewMapId ? 58 : this.userSettings.fov;
+      this.camera.updateProjectionMatrix();
+      this.applyMapAtmosphere(this.currentMapId, isRangeScene);
+    }
     this.markShadowsDirty();
 
     for (const vis of this.remoteVisuals.values()) {
-      vis.rig.root.visible = !isRangeScene && !vis.wasDead;
+      vis.rig.root.visible = !isBriefingScene && !isRangeScene && !vis.wasDead;
     }
     for (const pk of this.pickupMeshes.values()) {
-      pk.visible = !isRangeScene;
+      pk.visible = !isBriefingScene && !isRangeScene;
     }
     for (const g of this.gadgetMeshes.values()) {
-      g.group.visible = !isRangeScene;
+      g.group.visible = !isBriefingScene && !isRangeScene;
     }
 
-    const wasRangeScene = prev === 'operators' || prev === 'range';
+    const wasRangeScene = prev === 'range';
     if (isRangeScene !== wasRangeScene) {
       for (const b of this.beamPool) {
         b.mesh.visible = false;
@@ -1621,7 +1677,9 @@ export class LaserArenaEngine {
 
     if (phase === 'range' && prev !== 'range') {
       const spec = OPERATORS[this.rangeOperatorId];
-      this.currentWeapon = spec.defaultWeapon;
+      if (!this.currentWeapon) {
+        this.currentWeapon = spec.defaultWeapon;
+      }
       this.rangeEnergy = WEAPONS[this.currentWeapon].maxEnergy;
       this.rangeReloadUntil = 0;
       this.rangeReloadStartAt = 0;
@@ -1648,9 +1706,6 @@ export class LaserArenaEngine {
       this.firingRange.setTargetMode(this.rangeTargetMode);
       this.pushRangeStats();
       this.pushHudFrame();
-    } else if (phase === 'operators') {
-      this.firingRange.setTargetMode(this.rangeTargetMode);
-      this.pushRangeStats();
     }
 
     if (this.blaster && (phase === 'title' || phase === 'lobby' || phase === 'operators')) {
@@ -1764,7 +1819,10 @@ export class LaserArenaEngine {
     }
 
     // Hot-swap 3D map geometry & tactical sites whenever mapId changes
-    const isRangeScene = this.phase === 'operators' || this.phase === 'range';
+    const isRangeScene = this.phase === 'range';
+    const isBriefingScene =
+      !this.previewMapId &&
+      (this.phase === 'title' || this.phase === 'operators' || this.phase === 'lobby');
     if (!this.previewMapId && snapshot.mapId && snapshot.mapId !== this.currentMapId) {
       this.currentMapId = snapshot.mapId;
       this.brokenIds.clear();
@@ -1785,9 +1843,12 @@ export class LaserArenaEngine {
         this.markShadowsDirty();
       });
       this.tacticalWorld = buildTacticalWorldVisuals(this.scene, mapDef);
-      this.arenaBuild.root.visible = !isRangeScene;
-      this.tacticalWorld.root.visible = !isRangeScene && snapshot.mode === 'tactical';
-      this.applyMapAtmosphere(this.currentMapId, isRangeScene);
+      this.arenaBuild.root.visible = !isBriefingScene && !isRangeScene;
+      this.tacticalWorld.root.visible =
+        !isBriefingScene && !isRangeScene && snapshot.mode === 'tactical';
+      if (!isBriefingScene) {
+        this.applyMapAtmosphere(this.currentMapId, isRangeScene);
+      }
       this.markShadowsDirty();
     }
 
@@ -2969,7 +3030,7 @@ export class LaserArenaEngine {
 
     const simFrozen = now < this.hitstopUntil || this.phase === 'paused';
     const simDt = simFrozen ? 0 : dt;
-    const isRangeScene = this.phase === 'operators' || this.phase === 'range';
+    const isRangeScene = this.phase === 'range';
 
     if (isRangeScene) {
       // Smoothly slide motorized target carriage & animate Combat Dummy
@@ -3451,19 +3512,49 @@ export class LaserArenaEngine {
       this.camera.lookAt(cam.look[0], cam.look[1], cam.look[2]);
       if (this.blaster) this.blaster.root.visible = false;
       for (const vis of this.remoteVisuals.values()) vis.rig.root.visible = false;
-    } else if (this.phase === 'title' || this.phase === 'lobby') {
-      this.titleOrbitAngle += dt * 0.19;
-      const r = 34 + Math.sin(this.titleOrbitAngle * 0.6) * 2.5;
-      this.camera.position.set(
-        Math.cos(this.titleOrbitAngle) * r,
-        18.2 + Math.sin(this.titleOrbitAngle * 0.8) * 1.8,
-        Math.sin(this.titleOrbitAngle) * r
-      );
-      this.camera.lookAt(Math.sin(this.titleOrbitAngle * 0.5) * 1.5, 4.2, 0);
-      if (this.blaster) this.blaster.root.visible = false;
-    } else if (this.phase === 'operators') {
-      this.camera.position.set(0.3, 1.72, 1.85);
-      this.camera.lookAt(-0.55, 1.42, -10);
+    } else if (this.phase === 'title' || this.phase === 'lobby' || this.phase === 'operators') {
+      const tSec = now * 0.001;
+      this.lobbyBriefing.update(tSec);
+
+      let tx = 0;
+      let ty = 1.36;
+      let tz = 2.72;
+      let lx = 0;
+      let ly = 1.24;
+      let lz = 0;
+
+      if (this.showcaseLayout === 'right') {
+        tx = -0.76 + this.menuPointerX * 0.14;
+        ty = 1.36 + this.menuPointerY * 0.07;
+        tz = 2.48;
+        lx = -0.64;
+        ly = 1.24;
+        lz = 0;
+      } else if (this.showcaseLayout === 'backdrop') {
+        tx = Math.sin(tSec * 0.18) * 0.55 + this.menuPointerX * 0.18;
+        ty = 1.62 + this.menuPointerY * 0.06;
+        tz = 2.95;
+        lx = 0;
+        ly = 1.35;
+        lz = -2.5;
+      } else {
+        tx = this.menuPointerX * 0.24;
+        ty = 1.36 + this.menuPointerY * 0.09;
+        tz = 2.72;
+        lx = 0;
+        ly = 1.24;
+        lz = 0;
+      }
+
+      this.menuCamPos.x = THREE.MathUtils.damp(this.menuCamPos.x, tx, 6.2, dt);
+      this.menuCamPos.y = THREE.MathUtils.damp(this.menuCamPos.y, ty, 6.2, dt);
+      this.menuCamPos.z = THREE.MathUtils.damp(this.menuCamPos.z, tz, 6.2, dt);
+      this.menuCamLook.x = THREE.MathUtils.damp(this.menuCamLook.x, lx, 6.2, dt);
+      this.menuCamLook.y = THREE.MathUtils.damp(this.menuCamLook.y, ly, 6.2, dt);
+      this.menuCamLook.z = THREE.MathUtils.damp(this.menuCamLook.z, lz, 6.2, dt);
+
+      this.camera.position.copy(this.menuCamPos);
+      this.camera.lookAt(this.menuCamLook);
       if (this.blaster) this.blaster.root.visible = false;
     } else if (
       this.phase === 'range' ||
@@ -4086,13 +4177,15 @@ export class LaserArenaEngine {
         // Dynamic Tactical FOV: saved user FOV + attachment sight zoom multiplier + sprint widen
         const baseFov = sprinting && moveFwd > 0.25 ? Math.min(95, this.userSettings.fov + 5) : this.userSettings.fov;
         const sightFovMult =
-          this.latestSnapshot?.mode === 'tactical'
-            ? SIGHT_SPECS[meAttachments.sight].fovMult
-            : this.currentWeapon === 'rail'
-              ? 0.56
-              : this.currentWeapon === 'scatter'
-                ? 0.78
-                : 0.7;
+          this.phase === 'range'
+            ? SIGHT_SPECS[this.rangeAttachments.sight].fovMult
+            : this.latestSnapshot?.mode === 'tactical'
+              ? SIGHT_SPECS[meAttachments.sight].fovMult
+              : this.currentWeapon === 'rail'
+                ? 0.56
+                : this.currentWeapon === 'scatter'
+                  ? 0.78
+                  : 0.7;
         const adsTargetFov = Math.max(34, baseFov * sightFovMult);
         const targetFov =
           baseFov + (adsTargetFov - baseFov) * this.adsBlend + this.hitFovKick;
@@ -4731,6 +4824,7 @@ export class LaserArenaEngine {
       disposeObject3D(pk);
     }
     this.pickupMeshes.clear();
+    this.lobbyBriefing.dispose();
     this.firingRange.dispose();
     this.tacticalWorld.dispose();
     this.arenaBuild.dispose();

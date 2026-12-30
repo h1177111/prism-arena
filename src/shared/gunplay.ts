@@ -1,6 +1,6 @@
 import type { WeaponId } from './types.ts';
 
-export type SightId = 'iron' | 'holo' | 'optic_2x';
+export type SightId = 'iron' | 'reflex' | 'holo' | 'chevron' | 'optic_2x';
 export type BarrelId = 'standard' | 'compensator' | 'muzzle_brake' | 'suppressor';
 export type GripId = 'none' | 'vertical' | 'angled';
 export type HitZone = 'head' | 'body' | 'limb';
@@ -22,6 +22,7 @@ export interface SightSpec {
   label: string;
   fovMult: number;
   adsMult: number;
+  description: string;
 }
 
 export interface BarrelSpec {
@@ -32,6 +33,7 @@ export interface BarrelSpec {
   damageMult: number;
   soundRadiusMult: number;
   suppressed: boolean;
+  description: string;
 }
 
 export interface GripSpec {
@@ -39,12 +41,45 @@ export interface GripSpec {
   label: string;
   recoilMult: number;
   adsMult: number;
+  description: string;
 }
 
 export const SIGHT_SPECS: Record<SightId, SightSpec> = {
-  iron: { id: 'iron', label: 'Iron Sights', fovMult: 0.9, adsMult: 0.96 },
-  holo: { id: 'holo', label: 'Prism Holo 1x', fovMult: 0.85, adsMult: 1.0 },
-  optic_2x: { id: 'optic_2x', label: 'Magnifier 2x', fovMult: 0.48, adsMult: 1.12 },
+  iron: {
+    id: 'iron',
+    label: 'Iron Sights',
+    fovMult: 0.9,
+    adsMult: 0.96,
+    description: 'Unobstructed mechanical sights offering fastest aim-down-sights acquisition.',
+  },
+  reflex: {
+    id: 'reflex',
+    label: 'Prism Reflex Dot',
+    fovMult: 0.87,
+    adsMult: 0.98,
+    description: 'Low-profile frame with a crisp 1.0x center dot for rapid close-quarters tracking.',
+  },
+  holo: {
+    id: 'holo',
+    label: 'Prism Holo 1x',
+    fovMult: 0.85,
+    adsMult: 1.0,
+    description: 'Wide holographic ring reticle for balanced sight picture and target framing.',
+  },
+  chevron: {
+    id: 'chevron',
+    label: 'Vanguard Chevron 1.5x',
+    fovMult: 0.72,
+    adsMult: 1.05,
+    description: 'Illuminated 1.5x precision chevron tuned for tight mid-range sightlines.',
+  },
+  optic_2x: {
+    id: 'optic_2x',
+    label: 'Magnifier 2.0x',
+    fovMult: 0.48,
+    adsMult: 1.12,
+    description: 'Provides 2.0x magnified stadia optics for long-distance precision engagements.',
+  },
 };
 
 export const BARREL_SPECS: Record<BarrelId, BarrelSpec> = {
@@ -56,6 +91,7 @@ export const BARREL_SPECS: Record<BarrelId, BarrelSpec> = {
     damageMult: 1.0,
     soundRadiusMult: 1.0,
     suppressed: false,
+    description: 'Factory muzzle profile with balanced recoil and full ballistic velocity.',
   },
   compensator: {
     id: 'compensator',
@@ -65,6 +101,7 @@ export const BARREL_SPECS: Record<BarrelId, BarrelSpec> = {
     damageMult: 1.0,
     soundRadiusMult: 1.0,
     suppressed: false,
+    description: 'Vents lateral gas to cut horizontal recoil drift by 28% during sustained bursts.',
   },
   muzzle_brake: {
     id: 'muzzle_brake',
@@ -74,6 +111,7 @@ export const BARREL_SPECS: Record<BarrelId, BarrelSpec> = {
     damageMult: 1.0,
     soundRadiusMult: 1.0,
     suppressed: false,
+    description: 'Dampens first-shot vertical muzzle climb by 24% for crisp tap-fire precision.',
   },
   suppressor: {
     id: 'suppressor',
@@ -83,13 +121,32 @@ export const BARREL_SPECS: Record<BarrelId, BarrelSpec> = {
     damageMult: 0.95,
     soundRadiusMult: 0.45,
     suppressed: true,
+    description: 'Reduces gunfire audio radius by 55% and masks flash signature at a slight damage trade-off.',
   },
 };
 
 export const GRIP_SPECS: Record<GripId, GripSpec> = {
-  none: { id: 'none', label: 'No Grip', recoilMult: 1.0, adsMult: 1.0 },
-  vertical: { id: 'vertical', label: 'Vertical Grip', recoilMult: 0.82, adsMult: 1.0 },
-  angled: { id: 'angled', label: 'Angled Grip', recoilMult: 1.0, adsMult: 0.8 },
+  none: {
+    id: 'none',
+    label: 'No Grip',
+    recoilMult: 1.0,
+    adsMult: 1.0,
+    description: 'Clean underbarrel rail with factory handling and neutral weight balance.',
+  },
+  vertical: {
+    id: 'vertical',
+    label: 'Vertical Grip',
+    recoilMult: 0.82,
+    adsMult: 1.0,
+    description: 'Stabilizes both vertical and horizontal recoil kick by 18% during full-auto fire.',
+  },
+  angled: {
+    id: 'angled',
+    label: 'Angled Grip',
+    recoilMult: 1.0,
+    adsMult: 0.8,
+    description: 'Ergonomic swept foregrip cutting Aim-Down-Sights transition time by 20%.',
+  },
 };
 
 export interface TacticalWeaponProfile {

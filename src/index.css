@@ -411,4 +411,14 @@
   animation: overcharge-pulse 1.1s ease-in-out infinite;
 }
 
+/* AAA Tactical Out-of-Match Utilities */
+.tac-glow-yellow {
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.28);
+}
+
+.tac-glow-blue {
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.28);
+}
+
+
 

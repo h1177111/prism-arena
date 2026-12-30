@@ -38,6 +38,13 @@ import type {
   TeamId,
   WeaponId,
 } from './shared/types.ts';
+import {
+  loadFeaturedOperator,
+  loadSavedLoadouts,
+  saveFeaturedOperator,
+  saveOperatorLoadout,
+  type OperatorSavedLoadout,
+} from './components/tacticalUiData.ts';
 import { SettingsModal, TutorialModal } from './components/SettingsTutorialModals.tsx';
 import { PoseDebugViewerModal } from './components/PoseDebugViewerModal.tsx';
 
@@ -171,7 +178,11 @@ export default function App() {
   const [callsign, setCallsign] = useState('Striker');
   const [preferredTeam, setPreferredTeam] = useState<TeamId | 'auto'>('auto');
   const [gameMode, setGameMode] = useState<GameMode>('tactical');
-  const [operatorId, setOperatorId] = useState<OperatorId>('cinder');
+  const [featuredOperatorId, setFeaturedOperatorId] = useState<OperatorId>(() => loadFeaturedOperator());
+  const [operatorId, setOperatorId] = useState<OperatorId>(() => loadFeaturedOperator());
+  const [savedLoadouts, setSavedLoadouts] = useState<Partial<Record<OperatorId, OperatorSavedLoadout>>>(() =>
+    loadSavedLoadouts()
+  );
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<MatchSnapshot | null>(null);
   const [hud, setHud] = useState<EngineHudFrame>(INITIAL_HUD);
@@ -205,6 +216,12 @@ export default function App() {
   gameModeRef.current = gameMode;
   const operatorIdRef = useRef(operatorId);
   operatorIdRef.current = operatorId;
+  const featuredOperatorIdRef = useRef(featuredOperatorId);
+  featuredOperatorIdRef.current = featuredOperatorId;
+  const savedLoadoutsRef = useRef(savedLoadouts);
+  savedLoadoutsRef.current = savedLoadouts;
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = showSettings || showTutorial || showPoseDebug;
   const bannerTimerRef = useRef<number | null>(null);
   const lastReactSnapshotAtRef = useRef<number>(0);
   const lastSnapshotKeyRef = useRef<string>('');
@@ -213,6 +230,13 @@ export default function App() {
     phaseRef.current = next;
     setPhaseState(next);
     document.body.dataset.state = next;
+    if (next === 'title') {
+      engineRef.current?.setShowcaseOperator(featuredOperatorIdRef.current, 'cobalt');
+      engineRef.current?.setShowcaseLayout('center');
+    } else if (next === 'operators') {
+      engineRef.current?.setShowcaseOperator(operatorIdRef.current, 'cobalt');
+      engineRef.current?.setShowcaseLayout('right');
+    }
     engineRef.current?.setPhase(next);
     if (next !== 'playing') {
       setShowScoreboard(false);
@@ -542,6 +566,8 @@ export default function App() {
       },
       onContextLoss: (lost) => setContextLost(lost),
     });
+    engine.setShowcaseOperator(featuredOperatorIdRef.current, 'cobalt');
+    engine.setShowcaseLayout('center');
     engine.setPhase(phaseRef.current);
     engineRef.current = engine;
 
@@ -689,7 +715,7 @@ export default function App() {
       }
 
       if (phaseRef.current === 'title') {
-        if (!inInput && (e.code === 'Enter' || e.code === 'Space')) {
+        if (!inInput && !modalOpenRef.current && (e.code === 'Enter' || e.code === 'Space')) {
           e.preventDefault();
           startGame();
         }
@@ -776,10 +802,43 @@ export default function App() {
   const handleSelectRangeOperator = useCallback((id: OperatorId) => {
     setOperatorId(id);
     engineRef.current?.setRangeOperator(id);
+    engineRef.current?.setShowcaseOperator(id, 'cobalt');
   }, []);
 
+  const handleSetFeaturedOperator = useCallback((id: OperatorId) => {
+    setFeaturedOperatorId(id);
+    saveFeaturedOperator(id);
+    if (phaseRef.current === 'title') {
+      engineRef.current?.setShowcaseOperator(id, 'cobalt');
+    }
+  }, []);
+
+  const handleSaveOperatorLoadout = useCallback(
+    (opId: OperatorId, loadout: OperatorSavedLoadout) => {
+      const next = saveOperatorLoadout(opId, loadout);
+      setSavedLoadouts(next);
+      if (opId === operatorIdRef.current) {
+        engineRef.current?.setRangeLoadout(loadout.weapon, loadout.attachments);
+      }
+    },
+    []
+  );
+
+  const handleShowcaseChange = useCallback(
+    (opId: OperatorId, team: TeamId, layout: 'center' | 'right' | 'backdrop') => {
+      engineRef.current?.setShowcaseOperator(opId, team);
+      engineRef.current?.setShowcaseLayout(layout);
+    },
+    []
+  );
+
   const handleEnterRange = useCallback(() => {
-    engineRef.current?.setRangeOperator(operatorIdRef.current);
+    const opId = operatorIdRef.current;
+    engineRef.current?.setRangeOperator(opId);
+    const saved = savedLoadoutsRef.current[opId];
+    if (saved) {
+      engineRef.current?.setRangeLoadout(saved.weapon, saved.attachments);
+    }
     setPhase('range');
   }, [setPhase]);
 
@@ -853,7 +912,8 @@ export default function App() {
           onPreferredTeamChange={setPreferredTeam}
           gameMode={gameMode}
           onGameModeChange={setGameMode}
-          operatorId={operatorId}
+          featuredOperatorId={featuredOperatorId}
+          onChangeFeaturedOperator={handleSetFeaturedOperator}
           onSelectTab={handleSelectTopTab}
           onOpenRange={handleEnterRange}
           onOpenSettings={() => setShowSettings(true)}
@@ -869,6 +929,8 @@ export default function App() {
         <OperatorsRangeView
           inRange={phase === 'range'}
           operatorId={operatorId}
+          featuredOperatorId={featuredOperatorId}
+          savedLoadout={savedLoadouts[operatorId]}
           activeCombatants={snapshot?.players.length ?? 16}
           hud={hud}
           rangeStats={rangeStats}
@@ -876,6 +938,11 @@ export default function App() {
           touchEnabled={touchEnabled}
           onSelectTab={handleSelectTopTab}
           onSelectOperator={handleSelectRangeOperator}
+          onSetFeaturedOperator={handleSetFeaturedOperator}
+          onSaveLoadout={handleSaveOperatorLoadout}
+          onShowcaseChange={handleShowcaseChange}
+          onOpenSettings={() => setShowSettings(true)}
+          onOpenTutorial={() => setShowTutorial(true)}
           onEnterRange={handleEnterRange}
           onExitRangeToOperators={() => setPhase('operators')}
           onExitToCombat={() => setPhase('title')}
@@ -912,7 +979,9 @@ export default function App() {
           onSelectSpawn={handleSelectSpawn}
           onReadyDeploy={handleReadyDeploy}
           onBackToTitle={() => setPhase('title')}
+          onOpenSettings={() => setShowSettings(true)}
           onHostControl={handleHostControl}
+          onShowcaseChange={handleShowcaseChange}
         />
       )}
 

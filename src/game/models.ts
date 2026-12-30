@@ -7,6 +7,7 @@ import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import type { BotArchetype, GadgetKind, MapId, PickupKind, TeamId, WallHole, WeaponId } from '../shared/types.ts';
 import { createHoleSpec, getSurfaceFrame } from '../shared/destruction.ts';
 import { getMapSecurityCameras } from '../shared/siegeCameras.ts';
+import { computeCombatantPose } from './animations.ts';
 import {
   MAP_THEMES,
   buildSiegeMapDressing,
@@ -3828,4 +3829,479 @@ export function buildCameraVisual(kind: 'fixed' | 'placeable'): {
   group.add(led);
 
   return { group, ledMat };
+}
+
+/**
+ * Loads a cached PBR hero weapon GLB template for 3D studio loadout previews.
+ */
+export function loadWeaponShowcaseTemplate(weaponId: WeaponId): Promise<THREE.Group | null> {
+  return loadModel(WEAPON_MODEL_FILES[weaponId]);
+}
+
+function createBriefingMonitorTexture(
+  kind: 'radar' | 'telemetry' | 'sector',
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 288;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#070e1b';
+  ctx.fillRect(0, 0, 512, 288);
+
+  // Subtle dark-slate blueprint grid
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= 512; x += 32) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 288);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= 288; y += 32) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(512, y);
+    ctx.stroke();
+  }
+
+  // Top tactical status strip
+  ctx.fillStyle = 'rgba(14, 165, 233, 0.2)';
+  ctx.fillRect(0, 0, 512, 28);
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '700 13px monospace';
+  ctx.fillText(
+    kind === 'radar'
+      ? 'PRISM CMD // TACTICAL SECTOR GRID'
+      : kind === 'telemetry'
+        ? 'PRISM OPS // UNIT TELEMETRY LINK'
+        : 'SEASON 01 // PRISM BREACH BRIEFING',
+    14,
+    19
+  );
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(458, 9, 40, 10);
+
+  if (kind === 'radar') {
+    // Architectural sector floorplan + concentric radar rings
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(48, 52, 220, 196);
+    ctx.strokeRect(92, 84, 132, 132);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(158, 52);
+    ctx.lineTo(158, 248);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 1.5;
+    for (const r of [28, 54, 80]) {
+      ctx.beginPath();
+      ctx.arc(388, 152, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(124, 120, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(204, 182, 7, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'telemetry') {
+    // Waveform & bar gauges
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let x = 24; x < 488; x += 8) {
+      const y = 112 + Math.sin(x * 0.045) * 28 + Math.cos(x * 0.11) * 10;
+      if (x === 24) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    for (let i = 0; i < 12; i++) {
+      const h = 24 + ((i * 37) % 66);
+      ctx.fillStyle = i % 3 === 0 ? '#facc15' : '#0ea5e9';
+      ctx.fillRect(28 + i * 38, 252 - h, 24, h);
+    }
+  } else {
+    // Sector status cards
+    const sectors = ['FOUNDRY // BOMB', 'ANNEX // BOMB', 'ESTATE // BOMB', 'LABYRINTH // TDM'];
+    sectors.forEach((label, idx) => {
+      const y = 50 + idx * 54;
+      ctx.fillStyle = idx === 0 ? 'rgba(250, 204, 21, 0.16)' : 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(24, y, 464, 42);
+      ctx.strokeStyle = idx === 0 ? '#facc15' : 'rgba(56, 189, 248, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(24, y, 464, 42);
+      ctx.fillStyle = idx === 0 ? '#fef08a' : '#e2e8f0';
+      ctx.font = '700 15px monospace';
+      ctx.fillText(label, 40, y + 26);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillText('ONLINE', 410, y + 26);
+    });
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, maxAnisotropy);
+  return tex;
+}
+
+export interface LobbyBriefingScene {
+  root: THREE.Group;
+  setOperator: (operatorId: OperatorId, team?: TeamId) => void;
+  setOperatorVisible: (visible: boolean) => void;
+  update: (nowSec: number) => void;
+  dispose: () => void;
+}
+
+/**
+ * Moody 3D Tactical Command & Briefing Room for Main Menu, Operator Pick, and Operators Lab.
+ * Reuses existing Prism Arena GLB props and operator rigs with dramatic blue/amber rim lighting.
+ */
+export function buildLobbyBriefingScene(
+  scene: THREE.Scene,
+  maxAnisotropy: number
+): LobbyBriefingScene {
+  const root = new THREE.Group();
+  root.name = 'LobbyBriefingRoom';
+  root.visible = false;
+  scene.add(root);
+
+  const disposables: Array<{ dispose: () => void }> = [];
+  let disposed = false;
+
+  // Dark brushed tactical floor with subtle blue/amber floor conduits
+  const floorTex = createArenaFloorTextures(maxAnisotropy);
+  floorTex.map.repeat.set(7, 5);
+  floorTex.bumpMap.repeat.set(7, 5);
+  disposables.push(floorTex.map, floorTex.bumpMap);
+
+  const floorGeo = new THREE.PlaneGeometry(16, 12);
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: 0x101828,
+    map: floorTex.map,
+    bumpMap: floorTex.bumpMap,
+    bumpScale: 0.02,
+    roughness: 0.56,
+    metalness: 0.34,
+  });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  root.add(floor);
+  disposables.push(floorGeo, floorMat);
+
+  // Subtle hero stage ring on floor beneath featured operator
+  const stageRingGeo = new THREE.RingGeometry(0.68, 0.74, 48);
+  const stageRingMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.32,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const stageRing = new THREE.Mesh(stageRingGeo, stageRingMat);
+  stageRing.rotation.x = -Math.PI / 2;
+  stageRing.position.set(0, 0.012, 0);
+  root.add(stageRing);
+  disposables.push(stageRingGeo, stageRingMat);
+
+  const outerRingGeo = new THREE.RingGeometry(1.18, 1.21, 48);
+  const outerRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.2,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.set(0, 0.01, 0);
+  root.add(outerRing);
+  disposables.push(outerRingGeo, outerRingMat);
+
+  // Structural dark-slate backdrop wall + angled wing bays
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: 0x111a2c,
+    roughness: 0.74,
+    metalness: 0.28,
+  });
+  const ribMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.42,
+    metalness: 0.65,
+  });
+  const cyanStripMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.35,
+    roughness: 0.2,
+    metalness: 0.2,
+  });
+  const amberStripMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    emissive: 0xf59e0b,
+    emissiveIntensity: 1.25,
+    roughness: 0.2,
+    metalness: 0.2,
+  });
+  disposables.push(wallMat, ribMat, cyanStripMat, amberStripMat);
+
+  const backWallGeo = new THREE.BoxGeometry(10.5, 4.6, 0.24);
+  const backWall = new THREE.Mesh(backWallGeo, wallMat);
+  backWall.position.set(0, 2.3, -3.4);
+  root.add(backWall);
+
+  const wingGeo = new THREE.BoxGeometry(4.6, 4.6, 0.24);
+  const leftWing = new THREE.Mesh(wingGeo, wallMat);
+  leftWing.position.set(-5.8, 2.3, -2.1);
+  leftWing.rotation.y = 0.56;
+  const rightWing = new THREE.Mesh(wingGeo, wallMat);
+  rightWing.position.set(5.8, 2.3, -2.1);
+  rightWing.rotation.y = -0.56;
+  root.add(leftWing, rightWing);
+  disposables.push(backWallGeo, wingGeo);
+
+  // Ceiling gantry beams & subtle light tubes
+  const beamGeo = new THREE.BoxGeometry(11.2, 0.22, 0.34);
+  const lightBarGeo = new THREE.BoxGeometry(4.2, 0.04, 0.06);
+  for (const bz of [-2.4, -0.8, 0.8]) {
+    const beam = new THREE.Mesh(beamGeo, ribMat);
+    beam.position.set(0, 3.9, bz);
+    root.add(beam);
+  }
+  const topCyanBar = new THREE.Mesh(lightBarGeo, cyanStripMat);
+  topCyanBar.position.set(-2.2, 3.76, -1.6);
+  const topAmberBar = new THREE.Mesh(lightBarGeo, amberStripMat);
+  topAmberBar.position.set(2.2, 3.76, -1.6);
+  root.add(topCyanBar, topAmberBar);
+  disposables.push(beamGeo, lightBarGeo);
+
+  // Vertical architectural ribs along rear wall
+  const vRibGeo = new THREE.BoxGeometry(0.16, 4.4, 0.28);
+  for (const rx of [-4.2, -1.6, 1.6, 4.2]) {
+    const rib = new THREE.Mesh(vRibGeo, ribMat);
+    rib.position.set(rx, 2.2, -3.22);
+    root.add(rib);
+  }
+  disposables.push(vRibGeo);
+
+  // 3 Illuminated Holographic Tactical Command Displays
+  const monitorMats: THREE.MeshStandardMaterial[] = [];
+  const monitorConfigs: Array<{
+    kind: 'radar' | 'telemetry' | 'sector';
+    pos: [number, number, number];
+    rotY: number;
+    w: number;
+    h: number;
+  }> = [
+    { kind: 'sector', pos: [-2.85, 2.08, -3.14], rotY: 0.14, w: 2.15, h: 1.18 },
+    { kind: 'radar', pos: [0, 2.16, -3.22], rotY: 0, w: 2.75, h: 1.48 },
+    { kind: 'telemetry', pos: [2.85, 2.08, -3.14], rotY: -0.14, w: 2.15, h: 1.18 },
+  ];
+  for (const mc of monitorConfigs) {
+    const tex = createBriefingMonitorTexture(mc.kind, maxAnisotropy);
+    const frameGeo = new THREE.BoxGeometry(mc.w + 0.1, mc.h + 0.1, 0.08);
+    const screenGeo = new THREE.PlaneGeometry(mc.w, mc.h);
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: tex,
+      emissive: 0xbae6fd,
+      emissiveMap: tex,
+      emissiveIntensity: 0.72,
+      roughness: 0.22,
+      metalness: 0.12,
+    });
+    monitorMats.push(screenMat);
+    const mGroup = new THREE.Group();
+    mGroup.position.set(mc.pos[0], mc.pos[1], mc.pos[2]);
+    mGroup.rotation.y = mc.rotY;
+    const frame = new THREE.Mesh(frameGeo, ribMat);
+    const screen = new THREE.Mesh(screenGeo, screenMat);
+    screen.position.z = 0.045;
+    mGroup.add(frame, screen);
+    root.add(mGroup);
+    disposables.push(tex, frameGeo, screenGeo, screenMat);
+  }
+
+  // Floor conduit strips leading to operator stage
+  const conduitGeo = new THREE.BoxGeometry(0.05, 0.012, 3.6);
+  const conduitL = new THREE.Mesh(conduitGeo, cyanStripMat);
+  conduitL.position.set(-1.35, 0.008, -1.5);
+  const conduitR = new THREE.Mesh(conduitGeo, amberStripMat);
+  conduitR.position.set(1.35, 0.008, -1.5);
+  root.add(conduitL, conduitR);
+  disposables.push(conduitGeo);
+
+  // Command room GLB props (console desks, server racks, tactical crates) + clean procedural fallback
+  const propsGroup = new THREE.Group();
+  root.add(propsGroup);
+
+  const fallbackDeskGeo = new THREE.BoxGeometry(1.4, 0.85, 0.65);
+  const fallbackRackGeo = new THREE.BoxGeometry(0.85, 2.2, 0.65);
+  const fallbackDesks: THREE.Object3D[] = [];
+  for (const [dx, dz, ry] of [
+    [2.35, -2.05, -0.35],
+    [-2.55, -2.15, 0.35],
+  ] as const) {
+    const desk = new THREE.Mesh(fallbackDeskGeo, ribMat);
+    desk.position.set(dx, 0.425, dz);
+    desk.rotation.y = ry;
+    propsGroup.add(desk);
+    fallbackDesks.push(desk);
+  }
+  const fallbackRacks: THREE.Object3D[] = [];
+  for (const [rx, rz, ry] of [
+    [4.2, -2.2, -0.5],
+    [-4.2, -2.2, 0.5],
+  ] as const) {
+    const rack = new THREE.Mesh(fallbackRackGeo, wallMat);
+    rack.position.set(rx, 1.1, rz);
+    rack.rotation.y = ry;
+    propsGroup.add(rack);
+    fallbackRacks.push(rack);
+  }
+  disposables.push(fallbackDeskGeo, fallbackRackGeo);
+
+  void loadModel(MODEL_FILES.consoleDesk).then((tmpl) => {
+    if (!tmpl || disposed) return;
+    for (const fb of fallbackDesks) fb.visible = false;
+    for (const [dx, dz, ry] of [
+      [2.35, -2.05, -0.35],
+      [-2.55, -2.15, 0.35],
+    ] as const) {
+      const cloned = cloneGlbSubtree(tmpl, { castShadow: false, receiveShadow: true, shareMaterials: true });
+      cloned.object.position.set(dx, 0, dz);
+      cloned.object.rotation.y = ry;
+      propsGroup.add(cloned.object);
+    }
+  });
+
+  void loadModel(MODEL_FILES.serverRack).then((tmpl) => {
+    if (!tmpl || disposed) return;
+    for (const fb of fallbackRacks) fb.visible = false;
+    for (const [rx, rz, ry] of [
+      [4.2, -2.2, -0.5],
+      [-4.2, -2.2, 0.5],
+    ] as const) {
+      const cloned = cloneGlbSubtree(tmpl, { castShadow: false, receiveShadow: true, shareMaterials: true });
+      cloned.object.position.set(rx, 0, rz);
+      cloned.object.rotation.y = ry;
+      propsGroup.add(cloned.object);
+    }
+  });
+
+  void loadModel(MODEL_FILES.crateTactical).then((tmpl) => {
+    if (!tmpl || disposed) return;
+    const cloned = cloneGlbSubtree(tmpl, { castShadow: false, receiveShadow: true, shareMaterials: true });
+    cloned.object.position.set(3.4, 0, -1.1);
+    cloned.object.rotation.y = -0.45;
+    propsGroup.add(cloned.object);
+  });
+
+  // Dramatic 3-point hero lighting scoped to briefing room
+  const heroKey = new THREE.PointLight(0xf1f5f9, 18, 12, 1.35);
+  heroKey.position.set(1.3, 2.7, 2.4);
+  const cyanRim = new THREE.PointLight(0x38bdf8, 16, 10, 1.4);
+  cyanRim.position.set(-2.1, 2.2, -0.9);
+  const amberRim = new THREE.PointLight(0xf59e0b, 14, 10, 1.4);
+  amberRim.position.set(2.2, 1.9, -0.8);
+  const floorFill = new THREE.PointLight(0x0ea5e9, 4.5, 6, 1.6);
+  floorFill.position.set(0, 0.4, 1.1);
+  root.add(heroKey, cyanRim, amberRim, floorFill);
+
+  // Featured / Previewed 3D Operator Mount
+  const operatorMount = new THREE.Group();
+  operatorMount.position.set(0, 0, 0);
+  operatorMount.rotation.y = 0.22;
+  root.add(operatorMount);
+
+  let activeRig: CombatantRig | null = null;
+  let activeOpId: OperatorId | null = null;
+  let activeTeam: TeamId | null = null;
+
+  const setOperator = (operatorId: OperatorId, team: TeamId = 'cobalt') => {
+    if (activeOpId === operatorId && activeTeam === team && activeRig) return;
+    if (activeRig) {
+      operatorMount.remove(activeRig.root);
+      disposeObject3D(activeRig.root);
+      activeRig = null;
+    }
+    activeOpId = operatorId;
+    activeTeam = team;
+    const spec = OPERATORS[operatorId];
+    activeRig = buildCombatantRig(team, spec.archetype, operatorId);
+    operatorMount.add(activeRig.root);
+  };
+
+  const setOperatorVisible = (visible: boolean) => {
+    operatorMount.visible = visible;
+  };
+
+  const update = (nowSec: number) => {
+    if (activeRig && operatorMount.visible) {
+      const pose = computeCombatantPose({
+        stridePhase: 0,
+        horizontalSpeed: 0,
+        verticalVelocity: 0,
+        spawnElapsedSec: 1,
+        koElapsedSec: 0,
+        isDead: false,
+        lean: 0,
+        crouching: false,
+        prone: false,
+      });
+      const breathe = Math.sin(nowSec * 1.65) * 0.008;
+      const sway = Math.sin(nowSec * 0.65) * 0.032;
+      const headLook = Math.sin(nowSec * 0.48) * 0.065;
+
+      activeRig.root.scale.set(1, 1, 1);
+      activeRig.bodyPivot.rotation.set(pose.bodyPitch, 0, 0);
+      activeRig.bodyPivot.position.y = pose.bodyOffsetY + breathe;
+      activeRig.legL.rotation.x = -0.05;
+      activeRig.legR.rotation.x = 0.06;
+      activeRig.shinL.rotation.x = 0.06;
+      activeRig.shinR.rotation.x = 0.04;
+      activeRig.torso.position.set(pose.torsoOffsetX, 0.86 + pose.torsoOffsetY + breathe * 0.5, 0);
+      activeRig.torso.rotation.set(pose.torsoLean + breathe * 1.2, pose.torsoTwist + sway, pose.torsoRoll);
+      activeRig.head.rotation.set(-0.02 + breathe * 0.8, headLook - 0.14, 0);
+      activeRig.armL.rotation.set(pose.armLRotX + 0.12, pose.armLRotY, pose.armLRotZ);
+      activeRig.armR.rotation.set(pose.armRRotX + 0.1 + breathe * 0.6, pose.armRRotY, pose.armRRotZ);
+      activeRig.weaponGroup.visible = true;
+      activeRig.weaponGroup.position.z = -0.32;
+    }
+
+    const pulse = 0.66 + Math.sin(nowSec * 1.4) * 0.08;
+    for (const mat of monitorMats) {
+      mat.emissiveIntensity = pulse;
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    if (activeRig) {
+      operatorMount.remove(activeRig.root);
+      disposeObject3D(activeRig.root);
+      activeRig = null;
+    }
+    disposeObject3D(propsGroup);
+    for (const d of disposables) {
+      d.dispose();
+    }
+    scene.remove(root);
+  };
+
+  return {
+    root,
+    setOperator,
+    setOperatorVisible,
+    update,
+    dispose,
+  };
 }
