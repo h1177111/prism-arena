@@ -597,6 +597,10 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
       { id: 'anx-rap-w2', label: 'West Window Rappel', x: -23.1, z: 3.5, bottomY: 0, topY: 3.8, topX: -20.8, topZ: 3.5, normalX: -1, normalZ: 0 },
       { id: 'anx-rap-e1', label: 'East Balcony Rappel', x: 23.1, z: -3.5, bottomY: 0, topY: 3.8, topX: 20.8, topZ: -3.5, normalX: 1, normalZ: 0 },
       { id: 'anx-rap-e2', label: 'East Window Rappel', x: 23.1, z: 3.5, bottomY: 0, topY: 3.8, topX: 20.8, topZ: 3.5, normalX: 1, normalZ: 0 },
+      { id: 'anx-rap-n1', label: 'North Facade Rappel', x: -12, z: -19.4, bottomY: 0, topY: 3.8, topX: -12, topZ: -17.2, normalX: 0, normalZ: -1 },
+      { id: 'anx-rap-n2', label: 'North Window Rappel', x: 10.5, z: -19.4, bottomY: 0, topY: 3.8, topX: 10.5, topZ: -17.2, normalX: 0, normalZ: -1 },
+      { id: 'anx-rap-s1', label: 'South Window Rappel', x: -10.5, z: 19.4, bottomY: 0, topY: 3.8, topX: -10.5, topZ: 17.2, normalX: 0, normalZ: 1 },
+      { id: 'anx-rap-s2', label: 'South Facade Rappel', x: 12, z: 19.4, bottomY: 0, topY: 3.8, topX: 12, topZ: 17.2, normalX: 0, normalZ: 1 },
     ],
     pickups: [
       { id: 'pk-anx-1', kind: 'overcharge', x: 0, y: 0, z: 0 },
@@ -718,6 +722,8 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     rappels: [
       { id: 'fnd-rap-n1', label: 'North Control Rappel', x: -3, z: -22.3, bottomY: 0, topY: 3.8, topX: -3, topZ: -19.8, normalX: 0, normalZ: -1 },
       { id: 'fnd-rap-n2', label: 'North Gantry Rappel', x: 3, z: -22.3, bottomY: 0, topY: 3.8, topX: 3, topZ: -19.8, normalX: 0, normalZ: -1 },
+      { id: 'fnd-rap-w1', label: 'West Facade Rappel', x: -23.4, z: -12, bottomY: 0, topY: 3.8, topX: -21.2, topZ: -12, normalX: -1, normalZ: 0 },
+      { id: 'fnd-rap-e1', label: 'East Facade Rappel', x: 23.4, z: -12, bottomY: 0, topY: 3.8, topX: 21.2, topZ: -12, normalX: 1, normalZ: 0 },
     ],
     pickups: [
       { id: 'pk-fnd-1', kind: 'overcharge', x: 0, y: 0, z: 8 },
@@ -838,6 +844,8 @@ export const MAP_DEFINITIONS: Record<MapId, MapDefinition> = {
     rappels: [
       { id: 'est-rap-n1', label: 'North Gallery Rappel', x: -3, z: -19.3, bottomY: 0, topY: 3.8, topX: -3, topZ: -16.8, normalX: 0, normalZ: -1 },
       { id: 'est-rap-n2', label: 'East Terrace Rappel', x: 3, z: -19.3, bottomY: 0, topY: 3.8, topX: 3, topZ: -16.8, normalX: 0, normalZ: -1 },
+      { id: 'est-rap-w1', label: 'West Window Rappel', x: -19.4, z: -6.5, bottomY: 0, topY: 3.8, topX: -17.2, topZ: -6.5, normalX: -1, normalZ: 0 },
+      { id: 'est-rap-e1', label: 'East Window Rappel', x: 19.4, z: 6.5, bottomY: 0, topY: 3.8, topX: 17.2, topZ: 6.5, normalX: 1, normalZ: 0 },
     ],
     pickups: [
       { id: 'pk-est-1', kind: 'overcharge', x: 0, y: 0, z: 6 },

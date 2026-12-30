@@ -89,6 +89,11 @@ import {
   type OperatorId,
 } from './operators.ts';
 import {
+  RAPPEL_SPRINT_SPEED,
+  getRappelFacadeSpan,
+  getRappelWallBasis,
+} from './rappel.ts';
+import {
   WEAPONS,
   type BotArchetype,
   type ClientMessage,
@@ -1308,10 +1313,20 @@ export class ArenaSimulation {
 
       // Enforce rappel attach proximity (cannot attach to a distant rappel anchor across the map)
       if (anchor && (!wasRappelling || player.rappelAnchorId !== anchor.id)) {
-        const dGround = Math.hypot(player.x - anchor.x, player.z - anchor.z);
-        const dTop = Math.hypot(player.x - anchor.topX, player.z - anchor.topZ);
-        const inHorizRange = Math.min(dGround, dTop) <= 2.85;
-        const inVertRange = player.y >= anchor.bottomY - 0.6 && player.y <= anchor.topY + 1.0;
+        const basis = getRappelWallBasis(anchor);
+        const span = getRappelFacadeSpan(anchor, map.buildingBounds);
+        const relX = player.x - anchor.x;
+        const relZ = player.z - anchor.z;
+        const lat = Math.max(span.minOffset, Math.min(span.maxOffset, relX * basis.rightX + relZ * basis.rightZ));
+        const wallX = anchor.x + basis.rightX * lat;
+        const wallZ = anchor.z + basis.rightZ * lat;
+        const dWall = Math.hypot(player.x - wallX, player.z - wallZ);
+        const dTop = Math.hypot(
+          player.x - (anchor.topX + basis.rightX * lat),
+          player.z - (anchor.topZ + basis.rightZ * lat)
+        );
+        const inHorizRange = Math.min(dWall, dTop) <= 2.85;
+        const inVertRange = player.y >= anchor.bottomY - 0.6 && player.y <= anchor.topY + 1.1;
         if (!inHorizRange || !inVertRange) {
           anchor = null;
         }
@@ -1335,26 +1350,24 @@ export class ArenaSimulation {
         player.rappelling = true;
         player.rappelAnchorId = anchor.id;
         player.rappelInverted = Boolean(msg.rappelInverted);
-        const maxVertStep = RAPPEL_CLIMB_SPEED * 1.55 * dt + 0.35;
+        const basis = getRappelWallBasis(anchor);
+        const span = getRappelFacadeSpan(anchor, map.buildingBounds);
+        const maxVertStep = RAPPEL_SPRINT_SPEED * 1.25 * dt + 0.35;
         const clampedDeltaY = Math.max(-maxVertStep, Math.min(maxVertStep, msg.y - player.y));
-        const clampedY = Math.max(anchor.bottomY, Math.min(anchor.topY + 0.25, player.y + clampedDeltaY));
-        const frac = Math.max(0, Math.min(1, (clampedY - anchor.bottomY) / Math.max(0.1, anchor.topY - anchor.bottomY)));
-        // Allow horizontal wall-sprint along the exterior wall face within +-4.2m of anchor center
-        const wallSprintRange = 4.2;
-        const wallAlongZ = Math.abs(anchor.topX - anchor.x) > Math.abs(anchor.topZ - anchor.z);
-        const baseX = anchor.x + (anchor.topX - anchor.x) * Math.max(0, (frac - 0.85) / 0.15);
-        const baseZ = anchor.z + (anchor.topZ - anchor.z) * Math.max(0, (frac - 0.85) / 0.15);
-        if (wallAlongZ) {
-          const maxHoriz = 4.8 * dt + 0.35;
-          const dz = Math.max(-maxHoriz, Math.min(maxHoriz, msg.z - player.z));
-          player.x = baseX;
-          player.z = Math.max(baseZ - wallSprintRange, Math.min(baseZ + wallSprintRange, player.z + dz));
-        } else {
-          const maxHoriz = 4.8 * dt + 0.35;
-          const dx = Math.max(-maxHoriz, Math.min(maxHoriz, msg.x - player.x));
-          player.x = Math.max(baseX - wallSprintRange, Math.min(baseX + wallSprintRange, player.x + dx));
-          player.z = baseZ;
-        }
+        const clampedY = Math.max(anchor.bottomY, Math.min(anchor.topY + 0.48, player.y + clampedDeltaY));
+
+        const curLat = (player.x - anchor.x) * basis.rightX + (player.z - anchor.z) * basis.rightZ;
+        const reqLat = (msg.x - anchor.x) * basis.rightX + (msg.z - anchor.z) * basis.rightZ;
+        const maxHoriz = RAPPEL_SPRINT_SPEED * 1.28 * dt + 0.45;
+        const nextLat = Math.max(
+          span.minOffset - 0.6,
+          Math.min(span.maxOffset + 0.6, curLat + Math.max(-maxHoriz, Math.min(maxHoriz, reqLat - curLat)))
+        );
+        const crestFrac = Math.max(0, Math.min(1, (clampedY - (anchor.topY - 0.35)) / 0.55));
+        const baseX = anchor.x + (anchor.topX - anchor.x) * crestFrac;
+        const baseZ = anchor.z + (anchor.topZ - anchor.z) * crestFrac;
+        player.x = baseX + basis.rightX * nextLat;
+        player.z = baseZ + basis.rightZ * nextLat;
         player.y = clampedY;
         player.airborneSince = 0;
         player.jumpOriginY = clampedY;
@@ -1421,7 +1434,7 @@ export class ArenaSimulation {
         }
         // Rappel-cancel anti-exploit: detaching mid-wall never grants an upward boost
         if (wasRappelling && prevAnchor && player.y < prevAnchor.topY - 0.35) {
-          nextY = Math.min(nextY, player.y + 0.15);
+          nextY = Math.min(nextY, player.y);
         }
         // Cap peak jump/mantle height above jump origin
         const maxAirRise = 2.45;
@@ -2008,12 +2021,12 @@ export class ArenaSimulation {
     }
 
     if (action === 'corner_wrap') {
-      // Allow wrapping onto an adjacent exterior rappel anchor within 12m horizontally
+      // Allow wrapping 90° onto an adjacent exterior facade anchor around a building corner
       let nextAnchor = targetAnchorId
         ? map.rappels.find((r) => r.id === targetAnchorId) ?? null
         : null;
       if (!nextAnchor || nextAnchor.id === curAnchor.id) {
-        let bestD = 12.5;
+        let bestD = 26;
         for (const cand of map.rappels) {
           if (cand.id === curAnchor.id) continue;
           const d = Math.hypot(cand.x - player.x, cand.z - player.z);
@@ -2025,10 +2038,16 @@ export class ArenaSimulation {
       }
       if (!nextAnchor) return;
       const dist = Math.hypot(nextAnchor.x - player.x, nextAnchor.z - player.z);
-      if (dist > 12.5) return;
+      if (dist > 26) return;
+      const nextBasis = getRappelWallBasis(nextAnchor);
+      const nextSpan = getRappelFacadeSpan(nextAnchor, map.buildingBounds);
+      const projLat =
+        (player.x - nextAnchor.x) * nextBasis.rightX +
+        (player.z - nextAnchor.z) * nextBasis.rightZ;
+      const clampedLat = Math.max(nextSpan.minOffset, Math.min(nextSpan.maxOffset, projLat));
       player.rappelAnchorId = nextAnchor.id;
-      player.x = nextAnchor.x;
-      player.z = nextAnchor.z;
+      player.x = nextAnchor.x + nextBasis.rightX * clampedLat;
+      player.z = nextAnchor.z + nextBasis.rightZ * clampedLat;
       player.y = Math.max(nextAnchor.bottomY, Math.min(nextAnchor.topY, player.y));
       this.sink.broadcast({
         type: 'tactical_event',
@@ -2044,7 +2063,7 @@ export class ArenaSimulation {
     }
 
     if (action === 'window_entry') {
-      // Find nearby exterior glass/barricade window within 3.6m and swing feet-first inside
+      // Find nearby exterior glass/barricade window within 3.8m and swing feet-first inside
       let targetBox = windowId
         ? map.boxes.find((b) => b.id === windowId && (b.kind === 'glass' || b.kind === 'barricade')) ?? null
         : null;
@@ -2064,9 +2083,34 @@ export class ArenaSimulation {
       }
       if (!targetBox) return;
       const bx = (targetBox.minX + targetBox.maxX) / 2;
+      const by = (targetBox.minY + targetBox.maxY) / 2;
       const bz = (targetBox.minZ + targetBox.maxZ) / 2;
       const dist = Math.hypot(bx - player.x, bz - player.z);
       if (dist > 4.2) return;
+
+      // Hot-breach: if the swinging player planted a breach/thermic charge on this window, detonate it right as they swing in!
+      const plantedCharge = this.gadgets.find(
+        (g) =>
+          g.ownerId === player.id &&
+          (g.kind === 'breach_charge' || g.kind === 'thermic_charge') &&
+          g.hp > 0 &&
+          Math.hypot(g.x - bx, g.y - by, g.z - bz) <= 3.6
+      );
+      if (plantedCharge) {
+        plantedCharge.expiresAt = now;
+        const prevInvuln = player.invulnUntil;
+        player.invulnUntil = Math.max(player.invulnUntil, now + 500);
+        this.triggerExplosion(
+          plantedCharge.x,
+          plantedCharge.y,
+          plantedCharge.z,
+          plantedCharge.radius,
+          player,
+          plantedCharge.kind === 'thermic_charge' ? 'thermic' : 'breach',
+          now
+        );
+        player.invulnUntil = prevInvuln;
+      }
 
       // Smash intact window/barricade on hot-entry!
       const st = this.destructibles.get(targetBox.id);
@@ -3413,7 +3457,9 @@ export class ArenaSimulation {
     const px = safeOrigin[0] + dx * placeDist;
     const pz = safeOrigin[2] + dz * placeDist;
     const resolved = resolveHorizontalCollision(px, actor.y, pz, 0.35, map.boxes, this.brokenIds);
-    const py = Math.max(actor.y, groundHeightAt(resolved.x, resolved.z, actor.y, map.boxes, map.ramps));
+    const py = actor.rappelling
+      ? Math.max(0.25, safeOrigin[1] + dy * placeDist)
+      : Math.max(actor.y, groundHeightAt(resolved.x, resolved.z, actor.y, map.boxes, map.ramps));
 
     for (const g of this.gadgets) {
       if (g.kind !== 'interceptor_pylon' || g.team === actor.team || g.chargesLeft <= 0 || g.hp <= 0) {

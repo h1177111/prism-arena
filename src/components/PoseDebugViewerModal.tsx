@@ -88,7 +88,7 @@ export const PoseDebugViewerModal: React.FC<PoseDebugViewerModalProps> = ({
     scene.add(eyeMarkerMesh);
 
     let rafId = 0;
-    let angle = 0.35;
+    let angle = Math.PI + 0.26;
     let lastT = performance.now();
 
     const tick = (now: number) => {

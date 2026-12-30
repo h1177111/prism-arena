@@ -43,7 +43,7 @@ export const ADS_SPEED_MULTIPLIER = 0.62;
 export const SLOW_WALK_MULTIPLIER = 0.58;
 export const CROUCH_SPEED_MULTIPLIER = 0.60;
 export const PRONE_SPEED_MULTIPLIER = 0.36;
-export const RAPPEL_CLIMB_SPEED = 3.1;
+export const RAPPEL_CLIMB_SPEED = 2.8;
 export const PREP_BARRIER_ABS_X = 17;
 
 export function getEyeHeightForStance(crouching: boolean, prone = false): number {

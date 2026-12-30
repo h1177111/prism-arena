@@ -1599,6 +1599,164 @@ class SoundEngine {
     });
   }
 
+  public playRappelLaunch(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.18, worldPos });
+
+    // Pneumatic grapple-launcher pop
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now,
+      duration: 0.09,
+      freqStart: 220,
+      freqEnd: 72,
+      gain: 0.18,
+    });
+    // Ascending taut cable whirr
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.02,
+      duration: 0.24,
+      gain: 0.14,
+      filterType: 'bandpass',
+      freqStart: 950,
+      freqEnd: 3100,
+      q: 2.2,
+    });
+  }
+
+  public playRappelLatch(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.24, worldPos });
+
+    // Metallic rooftop grapple hook clang + lock clink
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now,
+      duration: 0.065,
+      freqStart: 1480,
+      freqEnd: 920,
+      gain: 0.16,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.045,
+      gain: 0.22,
+      filterType: 'bandpass',
+      freqStart: 2800,
+      freqEnd: 1650,
+      q: 3.4,
+    });
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now + 0.055,
+      duration: 0.08,
+      freqStart: 240,
+      freqEnd: 95,
+      gain: 0.14,
+    });
+  }
+
+  public playRappelWallStep(sprint = false, worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.14, worldPos });
+
+    // Hollow exterior siding/facade boot thud
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: sprint ? 0.07 : 0.055,
+      freqStart: sprint ? 145 : 122,
+      freqEnd: 52,
+      gain: sprint ? 0.17 : 0.11,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: sprint ? 0.055 : 0.04,
+      gain: sprint ? 0.13 : 0.08,
+      filterType: 'bandpass',
+      freqStart: sprint ? 620 : 480,
+      freqEnd: 240,
+      q: 1.5,
+    });
+    // Subtle braided rope creak
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.02,
+      duration: 0.06,
+      gain: sprint ? 0.05 : 0.03,
+      filterType: 'bandpass',
+      freqStart: 1600,
+      freqEnd: 1950,
+      q: 4.0,
+    });
+  }
+
+  public playRappelInvert(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.16 });
+
+    // Nylon harness swivel + pulley zip
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.18,
+      gain: 0.12,
+      filterType: 'bandpass',
+      freqStart: 900,
+      freqEnd: 1850,
+      q: 2.0,
+    });
+    this.playTone(ctx, bus, {
+      type: 'triangle',
+      start: now + 0.05,
+      duration: 0.09,
+      freqStart: 320,
+      freqEnd: 180,
+      gain: 0.08,
+    });
+  }
+
+  public playWindowBreachCrash(worldPos?: WorldSoundOrigin): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const bus = this.createVoiceBus(ctx, { reverbMix: 0.3, worldPos });
+
+    // Heavy boot impact thump + wood barricade splintering crash
+    this.playTone(ctx, bus, {
+      type: 'sine',
+      start: now,
+      duration: 0.16,
+      freqStart: 165,
+      freqEnd: 38,
+      gain: 0.32,
+    });
+    this.playNoiseBurst(ctx, bus, {
+      start: now,
+      duration: 0.28,
+      gain: 0.34,
+      filterType: 'bandpass',
+      freqStart: 1450,
+      freqEnd: 420,
+      q: 1.1,
+    });
+    // Secondary flying slat clatter
+    this.playNoiseBurst(ctx, bus, {
+      start: now + 0.09,
+      duration: 0.18,
+      gain: 0.18,
+      filterType: 'highpass',
+      freqStart: 1800,
+      q: 0.8,
+    });
+  }
+
   /**
    * Surface-typed tactical boot footsteps (concrete, wood, metal, glass_debris, gravel)
    * with 3D HRTF and dynamic wall/open-hole acoustic occlusion.

@@ -1436,8 +1436,35 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
       </div>
       )}
 
+      {/* SIEGE CONTEXTUAL RAPPEL PROMPT + THIN HORIZONTAL WHITE PROGRESS BAR */}
+      {(hud.rappelPrompt || hud.rappelChannelProgress > 0 || hud.rappelGadgetProgress > 0) &&
+        !tac?.channelState &&
+        hud.obsCamMode === 'none' &&
+        !hud.downed && (
+          <div
+            data-testid="rappel-prompt"
+            className="fixed bottom-[152px] sm:bottom-42 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none"
+          >
+            <div className="px-3.5 py-1 bg-[#070b14]/88 border border-slate-600/80 text-[11px] font-mono-num font-bold uppercase tracking-[0.14em] text-slate-100 hud-text-shadow">
+              {hud.rappelPrompt ?? 'HOLD [SPACE] TO RAPPEL'}
+            </div>
+            {(hud.rappelChannelProgress > 0 || hud.rappelGadgetProgress > 0) && (
+              <div className="w-40 h-1 bg-slate-800/90 overflow-hidden">
+                <div
+                  className="h-full bg-white transition-[width] duration-75"
+                  style={{
+                    width: `${Math.round(
+                      Math.max(hud.rappelChannelProgress, hud.rappelGadgetProgress) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
       {/* TRAVERSAL VAULT / MANTLE CONTEXT PROMPT */}
-      {hud.traversalPrompt && !tac?.channelState && hud.obsCamMode === 'none' && !hud.downed && (
+      {hud.traversalPrompt && !hud.rappelPrompt && !tac?.channelState && hud.obsCamMode === 'none' && !hud.downed && (
         <div
           data-testid="traversal-prompt"
           className="fixed bottom-[148px] sm:bottom-40 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded border border-cyan-400/75 bg-[#0b101b]/92 text-[11px] font-mono-num font-bold tracking-wide text-cyan-200"
@@ -1749,8 +1776,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
             </span>
           )}
           {hud.rappelling && (
-            <span data-testid="hud-rappel" className="px-1.5 py-0.5 sci-chamfer-sm bg-[#18261a] border border-emerald-400/80 text-emerald-200">
-              RAPPEL
+            <span data-testid="hud-rappel" className="px-1.5 py-0.5 sci-chamfer-sm bg-[#10202e] border border-sky-400/80 text-sky-200">
+              {hud.rappelInverted
+                ? 'INVERTED RAPPEL · [C] UPRIGHT'
+                : hud.rappelWallSprinting
+                  ? 'RAPPEL WALL-SPRINT'
+                  : 'RAPPEL · [C] INVERT · [G] BREACH'}
             </span>
           )}
           {hud.carryingDefuser && (

@@ -49,6 +49,27 @@ import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import { findVisibleCameraTargets, getMapSecurityCameras } from '../shared/siegeCameras.ts';
 import {
+  RAPPEL_ATTACH_CHANNEL_MS,
+  RAPPEL_CORNER_WRAP_MS,
+  RAPPEL_CREST_OVER_MS,
+  RAPPEL_GADGET_DEPLOY_MS,
+  RAPPEL_INVERT_TRANSITION_MS,
+  RAPPEL_WINDOW_ENTRY_MS,
+  clampRappelLook,
+  findAlignedRappelWindow,
+  findCornerWrapTarget,
+  findRappelCandidate,
+  getRappelWallBasis,
+  mapRappelInputs,
+  resolveRappelAttachCancel,
+  sampleRappelTransition,
+  smoothstep01,
+  stepRappelPlanarMovement,
+  type ActiveRappelTransition,
+  type AlignedRappelWindow,
+  type RappelCandidate,
+} from '../shared/rappel.ts';
+import {
   CLASSIC_JUMP_VELOCITY,
   TACTICAL_JUMP_VELOCITY,
   detectTraversalCandidate,
@@ -102,6 +123,7 @@ import {
   buildGadgetVisual,
   buildLobbyBriefingScene,
   buildPickupRig,
+  buildRappelRopeVisual,
   buildTacticalWorldVisuals,
   disposeObject3D,
   setDetailedModelsEnabled,
@@ -111,6 +133,7 @@ import {
   type FiringRangeScene,
   type LobbyBriefingScene,
   type RangeHitDot,
+  type RappelRopeVisual,
   type TacticalWorldVisuals,
 } from './models.ts';
 
@@ -183,6 +206,8 @@ interface RemoteVisual {
   spawnStartAt: number;
   koStartAt: number;
   wasDead: boolean;
+  rappelRope: RappelRopeVisual;
+  rappelInvertBlend: number;
 }
 
 interface ShockwaveFx {
@@ -274,6 +299,10 @@ export interface EngineHudFrame {
   leanTarget: -1 | 0 | 1;
   rappelling: boolean;
   rappelInverted: boolean;
+  rappelPrompt: string | null;
+  rappelChannelProgress: number;
+  rappelGadgetProgress: number;
+  rappelWallSprinting: boolean;
   reverseFriendlyFire: boolean;
   attachments: WeaponAttachments;
   sidearmAvailable: boolean;
@@ -396,6 +425,7 @@ export class LaserArenaEngine {
   private tacticalWorld: TacticalWorldVisuals;
   private firingRange: FiringRangeScene;
   private lobbyBriefing: LobbyBriefingScene;
+  private localRappelRope: RappelRopeVisual;
   private showcaseOperatorId: OperatorId = 'cinder';
   private showcaseTeam: TeamId = 'cobalt';
   private showcaseLayout: 'center' | 'right' | 'backdrop' = 'center';
@@ -523,6 +553,25 @@ export class LaserArenaEngine {
   private sprintBlend = 0;
   private adsBlend = 0;
   private rappelBlend = 0;
+  private rappelCandidate: RappelCandidate | null = null;
+  private rappelAttachElapsedMs = 0;
+  private rappelAttachAnchorId: string | null = null;
+  private rappelLatchPlayed = false;
+  private rappelCancelRecoveryUntil = 0;
+  private activeRappelTransition: ActiveRappelTransition | null = null;
+  private rappelInvertStartAt = 0;
+  private rappelInvertFrom = 0;
+  private rappelInvertTo = 0;
+  private rappelWallSprintRoll = 0;
+  private rappelWallStepDist = 0;
+  private rappelWallSprinting = false;
+  private rappelGadgetDeployStartAt = 0;
+  private rappelGadgetDeployUntil = 0;
+  private rappelAlignedWindow: AlignedRappelWindow | null = null;
+  private rappelCamPitch = 0;
+  private rappelCamRoll = 0;
+  private rappelCamDip = 0;
+  private rappelWeaponTuck = 0;
   private gadgetKick = 0;
   private moveSpeedBlend = 0;
   private lookSwayX = 0;
@@ -688,6 +737,8 @@ export class LaserArenaEngine {
     this.firingRange = buildFiringRangeScene(this.scene, maxAniso);
     this.lobbyBriefing = buildLobbyBriefingScene(this.scene, maxAniso);
     this.lobbyBriefing.setOperator(this.showcaseOperatorId, this.showcaseTeam);
+    this.localRappelRope = buildRappelRopeVisual();
+    this.scene.add(this.localRappelRope.group);
 
     // Build FPS Blaster Viewmodel
     this.attachBlaster('cobalt');
@@ -975,6 +1026,27 @@ export class LaserArenaEngine {
     const adsSensScale =
       1 - this.adsBlend * (1 - this.userSettings.adsSensitivity * (this.currentWeapon === 'rail' ? 0.72 : 0.85));
     const sensitivity = 0.0024 * this.userSettings.hipSensitivity * adsSensScale;
+
+    if (this.rappelling && !this.activeRappelTransition && this.rappelAnchorId) {
+      const mappedLook = mapRappelInputs(0, 0, dx, dy, this.rappelInvertBlend > 0.5);
+      const mapDef = getMapDefinition(this.currentMapId);
+      const anchor = mapDef.rappels.find((r) => r.id === this.rappelAnchorId);
+      const rawYaw = this.yaw - mappedLook.lookDx * sensitivity;
+      const rawPitch = this.pitch - mappedLook.lookDy * sensitivity;
+      if (anchor) {
+        const clamped = clampRappelLook(rawYaw, rawPitch, anchor);
+        this.yaw = clamped.yaw;
+        this.pitch = clamped.pitch;
+      } else {
+        this.yaw = rawYaw;
+        this.pitch = Math.max(-1.3, Math.min(1.3, rawPitch));
+      }
+      const swayScale = this.adsBlend > 0.5 ? 0 : adsSensScale;
+      this.lookSwayX = Math.max(-0.035, Math.min(0.035, this.lookSwayX - mappedLook.lookDx * 0.0002 * swayScale));
+      this.lookSwayY = Math.max(-0.025, Math.min(0.025, this.lookSwayY + mappedLook.lookDy * 0.00018 * swayScale));
+      return;
+    }
+
     this.yaw -= dx * sensitivity;
     this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch - dy * sensitivity));
     this.lookSwayX = Math.max(-0.045, Math.min(0.045, this.lookSwayX - dx * 0.00028 * adsSensScale));
@@ -1075,11 +1147,15 @@ export class LaserArenaEngine {
     } else if (e.code === 'KeyE' && !e.repeat) {
       this.toggleLean(1);
     } else if ((e.code === 'KeyC' || e.code === 'ControlLeft') && !e.repeat) {
-      if (this.rappelling) {
-        this.rappelInverted = !this.rappelInverted;
-        soundEngine.playRappel(true);
+      if (this.rappelling && !this.activeRappelTransition) {
+        const nextInv = !this.rappelInverted;
+        this.rappelInverted = nextInv;
+        this.rappelInvertStartAt = performance.now();
+        this.rappelInvertFrom = this.rappelInvertBlend;
+        this.rappelInvertTo = nextInv ? 1 : 0;
+        soundEngine.playRappelInvert();
         this.callbacks.onRappelActionCommand?.('toggle_invert');
-      } else {
+      } else if (!this.rappelling) {
         this.toggleCrouch();
       }
     } else if (e.code === 'KeyZ' && !e.repeat) {
@@ -1458,6 +1534,17 @@ export class LaserArenaEngine {
     const me = this.snapshotPlayerMap.get(this.localPlayerId);
     const nowEpoch = Date.now();
     if (me && (me.eliminated || me.deadUntil > nowEpoch)) return;
+    // While rappelling: holster weapon and channel 1.2s breach charge plant onto exterior window/wall
+    if (this.rappelling && !this.activeRappelTransition) {
+      if ((me?.breachCharges ?? 0) <= 0 || (me?.breachCooldownUntil ?? 0) > nowEpoch) return;
+      if (this.rappelGadgetDeployUntil > performance.now()) return;
+      const nowPerf = performance.now();
+      this.rappelGadgetDeployStartAt = nowPerf;
+      this.rappelGadgetDeployUntil = nowPerf + RAPPEL_GADGET_DEPLOY_MS;
+      this.adsHeld = false;
+      soundEngine.playRappelLatch();
+      return;
+    }
     this.gadgetKick = 1;
     _euler.set(this.pitch, this.yaw, 0, 'YXZ');
     _v1.set(0, 0, -1).applyEuler(_euler).normalize();
@@ -1643,6 +1730,12 @@ export class LaserArenaEngine {
 
     for (const vis of this.remoteVisuals.values()) {
       vis.rig.root.visible = !isBriefingScene && !isRangeScene && !vis.wasDead;
+      if (isBriefingScene || isRangeScene) {
+        vis.rappelRope.setVisible(false);
+      }
+    }
+    if (isBriefingScene || isRangeScene) {
+      this.localRappelRope.setVisible(false);
     }
     for (const pk of this.pickupMeshes.values()) {
       pk.visible = !isBriefingScene && !isRangeScene;
@@ -2269,6 +2362,12 @@ export class LaserArenaEngine {
           spawnStartAt: nowPerf,
           koStartAt: isDead ? -9999 : 0,
           wasDead: isDead,
+          rappelRope: (() => {
+            const rope = buildRappelRopeVisual();
+            this.scene.add(rope.group);
+            return rope;
+          })(),
+          rappelInvertBlend: p.rappelInverted ? 1 : 0,
         };
         this.remoteVisuals.set(p.id, vis);
       } else if (vis.operatorId !== p.operatorId) {
@@ -2313,6 +2412,8 @@ export class LaserArenaEngine {
       if (!activeIds.has(id)) {
         this.scene.remove(vis.rig.root);
         disposeObject3D(vis.rig.root);
+        this.scene.remove(vis.rappelRope.group);
+        vis.rappelRope.dispose();
         this.remoteVisuals.delete(id);
       }
     }
@@ -3423,8 +3524,45 @@ export class LaserArenaEngine {
         vis.rig.root.rotation.set(0, vis.currYaw, 0);
         vis.rig.root.scale.set(pose.scaleX, pose.scaleY, pose.scaleZ);
 
-        vis.rig.bodyPivot.rotation.set(pose.bodyPitch, 0, 0);
-        vis.rig.bodyPivot.position.y = pose.bodyOffsetY + pose.bobY + pose.pelvisDropY;
+        const targetInv3p = snapPlayer?.rappelling && snapPlayer?.rappelInverted ? 1 : 0;
+        const invStepRate = dt / (RAPPEL_INVERT_TRANSITION_MS / 1000);
+        if (vis.rappelInvertBlend < targetInv3p) {
+          vis.rappelInvertBlend = Math.min(targetInv3p, vis.rappelInvertBlend + invStepRate);
+        } else if (vis.rappelInvertBlend > targetInv3p) {
+          vis.rappelInvertBlend = Math.max(targetInv3p, vis.rappelInvertBlend - invStepRate);
+        }
+        const invSmooth3p = smoothstep01(vis.rappelInvertBlend);
+
+        vis.rig.bodyPivot.rotation.set(pose.bodyPitch, 0, invSmooth3p * Math.PI);
+        vis.rig.bodyPivot.position.y =
+          pose.bodyOffsetY + pose.bobY + pose.pelvisDropY + invSmooth3p * 1.48;
+
+        // 3P taut rappel rope visible to both teammates and defenders
+        if (!hiddenByCloak && snapPlayer?.rappelling && snapPlayer.rappelAnchorId) {
+          const mapDef3p = getMapDefinition(this.currentMapId);
+          const rAnchor = mapDef3p.rappels.find((r) => r.id === snapPlayer.rappelAnchorId);
+          if (rAnchor) {
+            const rBasis = getRappelWallBasis(rAnchor);
+            const rLat =
+              (vis.currX - rAnchor.x) * rBasis.rightX +
+              (vis.currZ - rAnchor.z) * rBasis.rightZ;
+            const ropeTopX = rAnchor.topX + rBasis.rightX * rLat;
+            const ropeTopZ = rAnchor.topZ + rBasis.rightZ * rLat;
+            vis.rappelRope.setVisible(true);
+            vis.rappelRope.update(
+              vis.currX,
+              vis.currY + 0.95,
+              vis.currZ,
+              ropeTopX,
+              rAnchor.topY + 0.35,
+              ropeTopZ
+            );
+          } else {
+            vis.rappelRope.setVisible(false);
+          }
+        } else {
+          vis.rappelRope.setVisible(false);
+        }
 
         // Articulated hip + knee + waist + head + dual-arm + weapon recoil kinematics
         vis.rig.legL.rotation.x = pose.legLRotX;
@@ -3762,6 +3900,65 @@ export class LaserArenaEngine {
             }
           }
         }
+      } else if (this.activeRappelTransition) {
+        // Active Siege Rappel Transition: 90° Corner Wrap (1.0s), Roof Crest-Over (0.7s), or Window Breach Entry (0.85s)
+        this.crouching = false;
+        this.prone = false;
+        this.targetLean = 0;
+        this.rappelWallSprinting = false;
+        this.adsBlend = THREE.MathUtils.damp(this.adsBlend, 0, 22, dt);
+
+        const tr = this.activeRappelTransition;
+        const sample = sampleRappelTransition(tr, now);
+        this.px = sample.x;
+        this.py = sample.y;
+        this.pz = sample.z;
+        this.yaw = sample.yaw;
+        this.vx = 0;
+        this.vz = 0;
+        this.vy = 0;
+        this.grounded = false;
+        this.rappelCamPitch = sample.camPitchOffset;
+        this.rappelCamRoll = sample.camRollOffset;
+        this.rappelCamDip = sample.camDip;
+        this.rappelWeaponTuck = sample.weaponTuck;
+
+        if (sample.shouldTriggerImpact && tr.kind === 'window_entry') {
+          tr.impactFired = true;
+          this.trauma = Math.min(1, this.trauma + 0.38);
+          soundEngine.playWindowBreachCrash();
+          this.emitParticles(tr.endX, tr.endY + 1.1, tr.endZ, 22, 0xd97706);
+          this.emitParticles(tr.endX, tr.endY + 1.1, tr.endZ, 12, 0x38bdf8);
+          this.callbacks.onRappelActionCommand?.('window_entry', undefined, tr.windowId);
+        }
+
+        if (sample.done) {
+          this.px = tr.endX;
+          this.py = tr.endY;
+          this.pz = tr.endZ;
+          this.yaw = tr.endYaw;
+          if (tr.kind === 'corner_wrap' && tr.targetAnchorId) {
+            this.rappelAnchorId = tr.targetAnchorId;
+            this.rappelling = true;
+            this.callbacks.onRappelActionCommand?.('corner_wrap', tr.targetAnchorId);
+            soundEngine.playRappelLatch();
+          } else {
+            this.rappelling = false;
+            this.rappelAnchorId = null;
+            this.rappelInverted = false;
+            this.rappelInvertTo = 0;
+            this.rappelInvertStartAt = now;
+            this.rappelInvertFrom = this.rappelInvertBlend;
+            this.grounded = true;
+            this.landingDip = Math.max(this.landingDip, tr.kind === 'window_entry' ? 0.12 : 0.07);
+            soundEngine.playLand(tr.kind === 'window_entry' ? 1.1 : 0.75);
+          }
+          this.activeRappelTransition = null;
+          this.rappelCamPitch = 0;
+          this.rappelCamRoll = 0;
+          this.rappelCamDip = 0;
+          this.rappelWeaponTuck = 0;
+        }
       } else if (this.activeTraversal) {
         // Active Siege Cover Vault / Window Vault / Ledge Mantle arc
         this.crouching = false;
@@ -3864,112 +4061,255 @@ export class LaserArenaEngine {
             : null;
 
         if (activeAnchor) {
-          // Full Exterior Rappel: Up/Down, Inverted, Horizontal Wall-Sprint, 90° Corner-Wrap & Window Hot-Entry
+          // Full Siege-Feel Exterior Rappel: Planar Wall Movement, Shift Wall-Sprint, 90° Corner Wrap, Roof Crest-Over, Window Breach & Gadget Plant
           this.traversalCandidate = null;
+          this.rappelCandidate = null;
+          this.rappelAttachElapsedMs = 0;
           this.crouching = false;
           this.prone = false;
           this.targetLean = 0;
           this.grounded = false;
           this.vx = 0;
           this.vz = 0;
-          const climbDir = this.rappelInverted ? -moveFwd : moveFwd;
-          const wallSprintHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
-          const wallSpeed = wallSprintHeld ? 4.4 : 2.6;
-          this.py += climbDir * RAPPEL_CLIMB_SPEED * dt;
+          this.vy = 0;
 
-          const wallAlongZ = Math.abs(activeAnchor.topX - activeAnchor.x) > Math.abs(activeAnchor.topZ - activeAnchor.z);
-          if (Math.abs(moveRight) > 0.1) {
-            const strafeSign = this.rappelInverted ? -moveRight : moveRight;
-            if (wallAlongZ) {
-              this.pz += strafeSign * wallSpeed * dt;
-              const offset = this.pz - activeAnchor.z;
-              if (Math.abs(offset) > 3.9) {
-                const corner = mapDef.rappels.find(
-                  (r) => r.id !== activeAnchor.id && Math.hypot(r.x - this.px, r.z - this.pz) < 12.0
-                );
-                if (corner) {
-                  this.rappelAnchorId = corner.id;
-                  this.px = corner.x;
-                  this.pz = corner.z;
-                  soundEngine.playRappel(true);
-                  this.callbacks.onRappelActionCommand?.('corner_wrap', corner.id);
-                } else {
-                  this.pz = activeAnchor.z + Math.sign(offset) * 3.9;
-                }
-              }
-            } else {
-              this.px += strafeSign * wallSpeed * dt;
-              const offset = this.px - activeAnchor.x;
-              if (Math.abs(offset) > 3.9) {
-                const corner = mapDef.rappels.find(
-                  (r) => r.id !== activeAnchor.id && Math.hypot(r.x - this.px, r.z - this.pz) < 12.0
-                );
-                if (corner) {
-                  this.rappelAnchorId = corner.id;
-                  this.px = corner.x;
-                  this.pz = corner.z;
-                  soundEngine.playRappel(true);
-                  this.callbacks.onRappelActionCommand?.('corner_wrap', corner.id);
-                } else {
-                  this.px = activeAnchor.x + Math.sign(offset) * 3.9;
-                }
-              }
-            }
-          } else {
-            this.px = activeAnchor.x;
-            this.pz = activeAnchor.z;
+          // Complete 1.2s holstered breach charge plant on rappel if active
+          const deployingGadget = this.rappelGadgetDeployUntil > 0;
+          if (deployingGadget && now >= this.rappelGadgetDeployUntil) {
+            this.rappelGadgetDeployStartAt = 0;
+            this.rappelGadgetDeployUntil = 0;
+            this.gadgetKick = 1;
+            _euler.set(this.pitch, this.yaw, 0, 'YXZ');
+            _v1.set(0, 0, -1).applyEuler(_euler).normalize();
+            const eyeH = getEyeHeightForStance(false, false) - this.rappelInvertBlend * 0.24;
+            this.callbacks.onBreachChargeCommand(this.getPeekedEyeOrigin(eyeH), [_v1.x, _v1.y, _v1.z]);
           }
 
-          if (this.py >= activeAnchor.topY - 0.06 && (climbDir > 0.3 || now < this.jumpBufferUntil)) {
-            this.px = activeAnchor.topX;
-            this.py = activeAnchor.topY;
-            this.pz = activeAnchor.topZ;
-            this.rappelling = false;
-            this.rappelAnchorId = null;
-            this.rappelInverted = false;
-            this.vy = 0;
-            this.grounded = true;
+          const wallSprintHeld =
+            !deployingGadget &&
+            (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
+          const step = stepRappelPlanarMovement({
+            px: this.px,
+            py: this.py,
+            pz: this.pz,
+            anchor: activeAnchor,
+            buildingBounds: mapDef.buildingBounds,
+            moveFwd: deployingGadget ? 0 : moveFwd,
+            moveRight: deployingGadget ? 0 : moveRight,
+            sprinting: wallSprintHeld,
+            ads: wantAds,
+            inverted: this.rappelInverted,
+            dt,
+          });
+
+          this.px = step.x;
+          this.py = step.y;
+          this.pz = step.z;
+          this.rappelWallSprinting = step.wallSprinting;
+
+          const strafeMapped = mapRappelInputs(moveFwd, moveRight, 0, 0, this.rappelInverted).strafeInput;
+          const targetSprintRoll = step.wallSprinting
+            ? strafeMapped * -0.075
+            : strafeMapped * -0.022 * (1 - this.adsBlend * 0.8);
+          this.rappelWallSprintRoll = THREE.MathUtils.damp(
+            this.rappelWallSprintRoll,
+            targetSprintRoll,
+            10,
+            dt
+          );
+
+          // Hollow exterior wall boot thuds & subtle rope tension feedback
+          const stepDistDelta = (step.horizSpeed + step.vertSpeed) * dt;
+          this.localWalkDist += stepDistDelta;
+          this.rappelWallStepDist += stepDistDelta;
+          const stepInterval = step.wallSprinting ? 1.28 : 1.72;
+          if (this.rappelWallStepDist >= stepInterval) {
+            this.rappelWallStepDist = 0;
+            soundEngine.playRappelWallStep(step.wallSprinting);
+          }
+
+          // Check aligned exterior window for [SPACE] BREACH IN / ENTER
+          this.rappelAlignedWindow = findAlignedRappelWindow(
+            this.px,
+            this.py,
+            this.pz,
+            activeAnchor,
+            mapDef.boxes,
+            this.brokenIds,
+            mapDef.ramps
+          );
+
+          if (!deployingGadget && step.hitCornerDir !== 0) {
+            const wrap = findCornerWrapTarget(
+              this.px,
+              this.pz,
+              activeAnchor,
+              step.hitCornerDir,
+              mapDef.rappels,
+              mapDef.buildingBounds
+            );
+            if (wrap) {
+              this.activeRappelTransition = {
+                kind: 'corner_wrap',
+                startedAt: now,
+                durationMs: RAPPEL_CORNER_WRAP_MS,
+                startX: this.px,
+                startY: this.py,
+                startZ: this.pz,
+                ctrlX: wrap.cornerX,
+                ctrlY: this.py,
+                ctrlZ: wrap.cornerZ,
+                endX: wrap.endX,
+                endY: this.py,
+                endZ: wrap.endZ,
+                startYaw: this.yaw,
+                endYaw: wrap.endYaw,
+                anchorId: activeAnchor.id,
+                targetAnchorId: wrap.targetAnchor.id,
+                rollDir: step.hitCornerDir,
+              };
+              soundEngine.playRappel(true);
+            }
+          } else if (!deployingGadget && step.atTop) {
+            const basis = getRappelWallBasis(activeAnchor);
+            const curLat =
+              (this.px - activeAnchor.x) * basis.rightX +
+              (this.pz - activeAnchor.z) * basis.rightZ;
+            const landTopX = activeAnchor.topX + basis.rightX * curLat;
+            const landTopZ = activeAnchor.topZ + basis.rightZ * curLat;
+            this.activeRappelTransition = {
+              kind: 'crest_over',
+              startedAt: now,
+              durationMs: RAPPEL_CREST_OVER_MS,
+              startX: this.px,
+              startY: this.py,
+              startZ: this.pz,
+              ctrlX: (this.px + landTopX) * 0.5,
+              ctrlY: activeAnchor.topY + 0.52,
+              ctrlZ: (this.pz + landTopZ) * 0.5,
+              endX: landTopX,
+              endY: activeAnchor.topY,
+              endZ: landTopZ,
+              startYaw: this.yaw,
+              endYaw: this.yaw,
+              anchorId: activeAnchor.id,
+            };
             this.jumpBufferUntil = 0;
             soundEngine.playRappel(false);
-          } else if (this.py <= activeAnchor.bottomY + 0.04 && climbDir < -0.3) {
+          } else if (!deployingGadget && step.atBottom) {
             this.py = activeAnchor.bottomY;
             this.rappelling = false;
             this.rappelAnchorId = null;
             this.rappelInverted = false;
+            this.rappelInvertTo = 0;
+            this.rappelInvertStartAt = now;
+            this.rappelInvertFrom = this.rappelInvertBlend;
+            this.rappelWallSprinting = false;
             this.grounded = true;
+            this.landingDip = 0.06;
             soundEngine.playRappel(false);
-          } else if (now < this.jumpBufferUntil) {
-            const nearWin = mapDef.boxes.find((b) => {
-              if (b.kind !== 'glass' && b.kind !== 'barricade') return false;
-              const wx = (b.minX + b.maxX) / 2;
-              const wy = (b.minY + b.maxY) / 2;
-              const wz = (b.minZ + b.maxZ) / 2;
-              return Math.hypot(wx - this.px, wy - (this.py + 0.9), wz - this.pz) < 3.6;
-            });
-            if (nearWin) {
-              this.rappelling = false;
-              this.rappelAnchorId = null;
-              this.rappelInverted = false;
-              this.jumpBufferUntil = 0;
-              this.landingDip = 0.14;
-              soundEngine.playWallChunkBreak('barricade');
-              this.callbacks.onRappelActionCommand?.('window_entry', undefined, nearWin.id);
-            } else {
-              this.rappelling = false;
-              this.rappelAnchorId = null;
-              this.rappelInverted = false;
-              this.vy = TACTICAL_JUMP_VELOCITY * 0.82;
-              this.jumpBufferUntil = 0;
-              soundEngine.playRappel(false);
-            }
-          } else {
-            this.py = Math.max(activeAnchor.bottomY, Math.min(activeAnchor.topY, this.py));
-            this.localWalkDist += (Math.abs(climbDir) * RAPPEL_CLIMB_SPEED + Math.abs(moveRight) * wallSpeed) * dt;
+          } else if (!deployingGadget && now < this.jumpBufferUntil && this.rappelAlignedWindow) {
+            const win = this.rappelAlignedWindow;
+            const basis = getRappelWallBasis(activeAnchor);
+            this.activeRappelTransition = {
+              kind: 'window_entry',
+              startedAt: now,
+              durationMs: RAPPEL_WINDOW_ENTRY_MS,
+              startX: this.px,
+              startY: this.py,
+              startZ: this.pz,
+              ctrlX: this.px + basis.nx * 0.85,
+              ctrlY: this.py + 0.14,
+              ctrlZ: this.pz + basis.nz * 0.85,
+              endX: win.landX,
+              endY: win.landY,
+              endZ: win.landZ,
+              startYaw: this.yaw,
+              endYaw: basis.wallFacingYaw,
+              anchorId: activeAnchor.id,
+              windowId: win.box.id,
+              windowIntact: win.intact,
+              impactFired: false,
+            };
+            this.jumpBufferUntil = 0;
+            this.rappelWallSprinting = false;
+            soundEngine.playRappel(false);
           }
         } else {
           this.rappelling = false;
           this.rappelAnchorId = null;
           this.rappelInverted = false;
+          this.rappelWallSprinting = false;
+          this.rappelAlignedWindow = null;
+          this.rappelGadgetDeployStartAt = 0;
+          this.rappelGadgetDeployUntil = 0;
+          this.rappelWallSprintRoll = THREE.MathUtils.damp(this.rappelWallSprintRoll, 0, 12, dt);
+
+          // Check Siege HOLD [SPACE] TO RAPPEL candidate on climbable exterior walls / roof drop-in edges
+          this.rappelCandidate =
+            !isRange && !isDowned && !slowed && !this.activeTraversal
+              ? findRappelCandidate(
+                  this.px,
+                  this.py,
+                  this.pz,
+                  this.yaw,
+                  mapDef.rappels,
+                  mapDef.buildingBounds
+                )
+              : null;
+
+          const spaceHeldNow = this.keys.has('Space');
+          if (
+            this.rappelCandidate &&
+            spaceHeldNow &&
+            now >= this.rappelCancelRecoveryUntil &&
+            !this.traversalCandidate
+          ) {
+            if (this.rappelAttachElapsedMs === 0) {
+              this.rappelAttachAnchorId = this.rappelCandidate.anchor.id;
+              this.rappelLatchPlayed = false;
+              soundEngine.playRappelLaunch();
+            }
+            this.rappelAttachElapsedMs += dt * 1000;
+            this.jumpBufferUntil = 0;
+            if (!this.rappelLatchPlayed && this.rappelAttachElapsedMs >= RAPPEL_ATTACH_CHANNEL_MS * 0.65) {
+              this.rappelLatchPlayed = true;
+              soundEngine.playRappelLatch();
+            }
+            if (this.rappelAttachElapsedMs >= RAPPEL_ATTACH_CHANNEL_MS) {
+              const cand = this.rappelCandidate;
+              this.rappelling = true;
+              this.rappelAnchorId = cand.anchor.id;
+              this.rappelInverted = false;
+              this.rappelInvertBlend = 0;
+              this.rappelInvertFrom = 0;
+              this.rappelInvertTo = 0;
+              this.rappelAttachElapsedMs = 0;
+              this.rappelAttachAnchorId = null;
+              this.crouching = false;
+              this.prone = false;
+              this.px = cand.attachX;
+              this.py = cand.attachY;
+              this.pz = cand.attachZ;
+              this.vx = 0;
+              this.vy = 0;
+              this.vz = 0;
+              this.grounded = false;
+              const clampedLook = clampRappelLook(this.yaw, this.pitch, cand.anchor);
+              this.yaw = clampedLook.yaw;
+              this.pitch = clampedLook.pitch;
+              soundEngine.playRappel(true);
+            }
+          } else if (this.rappelAttachElapsedMs > 0) {
+            // Early release: 0.25s clean cancel recovery with ZERO upward boost (Phase 0 anti-exploit)
+            const cancel = resolveRappelAttachCancel(now, this.vy);
+            this.rappelCancelRecoveryUntil = cancel.recoveryUntil;
+            this.vy = cancel.clampedVy;
+            this.rappelAttachElapsedMs = 0;
+            this.rappelAttachAnchorId = null;
+            this.rappelLatchPlayed = false;
+            this.jumpBufferUntil = 0;
+          }
 
           // Live context-sensitive Siege Vault / Window Vault / Ledge Mantle check
           this.traversalCandidate =
@@ -4244,12 +4584,56 @@ export class LaserArenaEngine {
     if (Math.abs(this.leanAmount) < 0.001 && activeTargetLean === 0) {
       this.leanAmount = 0;
     }
-    this.rappelInvertBlend = THREE.MathUtils.damp(
-      this.rappelInvertBlend,
-      this.rappelling && this.rappelInverted ? 1 : 0,
-      9,
-      stepDt
-    );
+    if (this.rappelInvertStartAt > 0) {
+      const invT = Math.max(0, Math.min(1, (now - this.rappelInvertStartAt) / RAPPEL_INVERT_TRANSITION_MS));
+      const invS = smoothstep01(invT);
+      this.rappelInvertBlend =
+        this.rappelInvertFrom + (this.rappelInvertTo - this.rappelInvertFrom) * invS;
+      if (invT >= 1) {
+        this.rappelInvertStartAt = 0;
+      }
+    } else if (!this.rappelling) {
+      this.rappelInvertBlend = THREE.MathUtils.damp(this.rappelInvertBlend, 0, 12, stepDt);
+    }
+
+    // Update 1P local taut 3D rappel rope (visible upper-right in peripheral 1P view)
+    const ropeAnchorId =
+      this.activeRappelTransition?.anchorId ??
+      this.rappelAnchorId ??
+      (this.rappelAttachElapsedMs > 180 ? this.rappelAttachAnchorId : null);
+    if (
+      !isDead &&
+      !isRange &&
+      this.obsCamMode === 'none' &&
+      ropeAnchorId &&
+      (this.rappelling || this.activeRappelTransition || this.rappelAttachElapsedMs > 180)
+    ) {
+      const rAnchor = mapDef.rappels.find((r) => r.id === ropeAnchorId);
+      if (rAnchor) {
+        const rBasis = getRappelWallBasis(rAnchor);
+        const rLat =
+          (this.px - rAnchor.x) * rBasis.rightX +
+          (this.pz - rAnchor.z) * rBasis.rightZ;
+        const ropeTopX = rAnchor.topX + rBasis.rightX * rLat;
+        const ropeTopZ = rAnchor.topZ + rBasis.rightZ * rLat;
+        const rightCamX = Math.cos(this.yaw);
+        const rightCamZ = -Math.sin(this.yaw);
+        const sideOff = this.rappelInvertBlend > 0.5 ? -0.22 : 0.22;
+        this.localRappelRope.setVisible(true);
+        this.localRappelRope.update(
+          this.px + rightCamX * sideOff,
+          this.py + this.smoothEyeHeight - 0.18 - this.rappelInvertBlend * 0.2,
+          this.pz + rightCamZ * sideOff,
+          ropeTopX,
+          rAnchor.topY + 0.35,
+          ropeTopZ
+        );
+      } else {
+        this.localRappelRope.setVisible(false);
+      }
+    } else {
+      this.localRappelRope.setVisible(false);
+    }
 
     const targetEyeH = getEyeHeightForStance(this.crouching, this.prone);
     this.smoothEyeHeight = THREE.MathUtils.damp(
@@ -4329,17 +4713,33 @@ export class LaserArenaEngine {
 
       this.camera.position.set(
         this.px + leanOff.x,
-        this.py + (isDead ? 0.45 : this.smoothEyeHeight + leanOff.y + bob - this.landingDip + this.traversalCamDip),
+        this.py +
+          (isDead
+            ? 0.45
+            : this.smoothEyeHeight -
+              this.rappelInvertBlend * 0.24 +
+              leanOff.y +
+              bob -
+              this.landingDip +
+              this.traversalCamDip -
+              this.rappelCamDip),
         this.pz + leanOff.z
       );
       _euler.set(
-        this.pitch + this.recoilPitchOffset + shake.pitchOffset - this.landingDip * 0.18 + this.traversalCamPitch,
+        this.pitch +
+          this.recoilPitchOffset +
+          shake.pitchOffset -
+          this.landingDip * 0.18 +
+          this.traversalCamPitch +
+          this.rappelCamPitch,
         this.yaw + this.recoilYawOffset + shake.yawOffset,
         (isDead
           ? 0.35
           : this.strafeRoll +
+            this.rappelWallSprintRoll +
             this.leanAmount * -LEAN_MAX_ROLL_RAD +
             this.traversalCamRoll +
+            this.rappelCamRoll +
             this.rappelInvertBlend * Math.PI) + shake.rollOffset,
         'YXZ'
       );
@@ -4373,12 +4773,18 @@ export class LaserArenaEngine {
         !isDead &&
         !this.crouching &&
         !this.prone &&
-        !this.rappelling &&
         !this.activeTraversal &&
-        horizSpeed > BASE_MOVE_SPEED * 1.12 &&
-        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
+        (this.rappelWallSprinting ||
+          (!this.rappelling &&
+            horizSpeed > BASE_MOVE_SPEED * 1.12 &&
+            (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint)));
       this.sprintBlend = THREE.MathUtils.damp(this.sprintBlend, isSprintingNow ? 1 : 0, 11, stepDt);
-      this.rappelBlend = THREE.MathUtils.damp(this.rappelBlend, this.rappelling ? 1 : 0, 10, stepDt);
+      this.rappelBlend = THREE.MathUtils.damp(
+        this.rappelBlend,
+        this.rappelling && this.adsBlend < 0.35 ? 1 : 0,
+        10,
+        stepDt
+      );
       this.moveSpeedBlend = THREE.MathUtils.damp(
         this.moveSpeedBlend,
         this.grounded ? Math.min(1, horizSpeed / BASE_MOVE_SPEED) : 0,
@@ -4410,9 +4816,11 @@ export class LaserArenaEngine {
       // Layer Siege traversal weapon tuck, utility channel holster & crisp CQB rifle-butt melee lunge swipe!
       const localChannel = this.latestSnapshot?.tactical?.channelState;
       const isChannelingUtility = Boolean(
-        localChannel &&
+        (localChannel &&
           localChannel.playerId === this.localPlayerId &&
-          (localChannel.action === 'reinforce' || localChannel.action === 'barricade')
+          (localChannel.action === 'reinforce' || localChannel.action === 'barricade')) ||
+          this.rappelGadgetDeployUntil > now ||
+          this.rappelAttachElapsedMs > 0
       );
       this.channelHolsterBlend = THREE.MathUtils.damp(
         this.channelHolsterBlend,
@@ -4421,8 +4829,9 @@ export class LaserArenaEngine {
         stepDt
       );
       const meleeSwing = Math.sin(this.meleeAnim * Math.PI);
-      const tuckY = -this.traversalWeaponTuck * 0.22 - this.channelHolsterBlend * 0.28;
-      const tuckRotX = -this.traversalWeaponTuck * 0.52 - this.channelHolsterBlend * 0.65;
+      const totalWeaponTuck = Math.max(this.traversalWeaponTuck, this.rappelWeaponTuck);
+      const tuckY = -totalWeaponTuck * 0.22 - this.channelHolsterBlend * 0.28;
+      const tuckRotX = -totalWeaponTuck * 0.52 - this.channelHolsterBlend * 0.65;
       this.blaster.root.position.set(
         vm.x - meleeSwing * 0.16,
         vm.y + tuckY + meleeSwing * 0.04,
@@ -4464,9 +4873,7 @@ export class LaserArenaEngine {
     const mapDef = getMapDefinition(this.currentMapId);
 
     if (this.rappelling) {
-      return this.rappelInverted
-        ? 'INVERTED RAPPEL · W/S Climb · Shift Wall-Sprint · [C] Upright · Space Window Entry · [F] Detach'
-        : 'RAPPELLING · W/S Climb · Shift Wall-Sprint · [C] Invert · Space Window Entry · [F] Detach';
+      return null;
     }
 
     // Priority 1: Revive nearby downed teammate
@@ -4574,10 +4981,6 @@ export class LaserArenaEngine {
       }
     }
 
-    const rappel = findNearbyRappelAnchor(this.px, this.py, this.pz, mapDef.rappels);
-    if (rappel) {
-      return `[F] Attach Rappel (${rappel.label})`;
-    }
     return null;
   }
 
@@ -4738,6 +5141,32 @@ export class LaserArenaEngine {
       leanTarget: this.targetLean,
       rappelling: this.rappelling,
       rappelInverted: this.rappelInverted,
+      rappelPrompt: (() => {
+        if (isRange || this.obsCamMode !== 'none' || !alive) return null;
+        if (this.rappelGadgetDeployUntil > performance.now()) return 'DEPLOYING BREACH CHARGE';
+        if (this.rappelling && this.rappelAlignedWindow) {
+          return this.rappelAlignedWindow.intact ? '[SPACE] BREACH IN' : '[SPACE] ENTER';
+        }
+        if (!this.rappelling && this.rappelCandidate && !this.activeTraversal) {
+          return this.rappelCandidate.prompt;
+        }
+        return null;
+      })(),
+      rappelChannelProgress:
+        this.rappelAttachElapsedMs > 0
+          ? Math.max(0, Math.min(1, this.rappelAttachElapsedMs / RAPPEL_ATTACH_CHANNEL_MS))
+          : 0,
+      rappelGadgetProgress:
+        this.rappelGadgetDeployUntil > performance.now()
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                (performance.now() - this.rappelGadgetDeployStartAt) / RAPPEL_GADGET_DEPLOY_MS
+              )
+            )
+          : 0,
+      rappelWallSprinting: this.rappelWallSprinting,
       reverseFriendlyFire: Boolean(!isRange && me?.reverseFriendlyFire),
       attachments: me?.attachments ?? DEFAULT_ATTACHMENTS,
       sidearmAvailable: this.latestSnapshot?.mode === 'tactical' || isRange,
@@ -4807,8 +5236,12 @@ export class LaserArenaEngine {
     for (const vis of this.remoteVisuals.values()) {
       this.scene.remove(vis.rig.root);
       disposeObject3D(vis.rig.root);
+      this.scene.remove(vis.rappelRope.group);
+      vis.rappelRope.dispose();
     }
     this.remoteVisuals.clear();
+    this.scene.remove(this.localRappelRope.group);
+    this.localRappelRope.dispose();
     for (const g of this.gadgetMeshes.values()) {
       this.scene.remove(g.group);
       disposeObject3D(g.group);

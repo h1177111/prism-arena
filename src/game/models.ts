@@ -4216,10 +4216,10 @@ export function buildLobbyBriefingScene(
   floorFill.position.set(0, 0.4, 1.1);
   root.add(heroKey, cyanRim, amberRim, floorFill);
 
-  // Featured / Previewed 3D Operator Mount
+  // Featured / Previewed 3D Operator Mount (rotated +Math.PI so front visor/chest/weapon face camera at ~15° 3/4 stance)
   const operatorMount = new THREE.Group();
   operatorMount.position.set(0, 0, 0);
-  operatorMount.rotation.y = 0.22;
+  operatorMount.rotation.y = Math.PI + 0.26;
   root.add(operatorMount);
 
   let activeRig: CombatantRig | null = null;
@@ -4270,7 +4270,7 @@ export function buildLobbyBriefingScene(
       activeRig.shinR.rotation.x = 0.04;
       activeRig.torso.position.set(pose.torsoOffsetX, 0.86 + pose.torsoOffsetY + breathe * 0.5, 0);
       activeRig.torso.rotation.set(pose.torsoLean + breathe * 1.2, pose.torsoTwist + sway, pose.torsoRoll);
-      activeRig.head.rotation.set(-0.02 + breathe * 0.8, headLook - 0.14, 0);
+      activeRig.head.rotation.set(-0.02 + breathe * 0.8, headLook - 0.16, 0);
       activeRig.armL.rotation.set(pose.armLRotX + 0.12, pose.armLRotY, pose.armLRotZ);
       activeRig.armR.rotation.set(pose.armRRotX + 0.1 + breathe * 0.6, pose.armRRotY, pose.armRRotZ);
       activeRig.weaponGroup.visible = true;
@@ -4304,4 +4304,97 @@ export function buildLobbyBriefingScene(
     update,
     dispose,
   };
+}
+
+export interface RappelRopeVisual {
+  group: THREE.Group;
+  update: (
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    toX: number,
+    toY: number,
+    toZ: number
+  ) => void;
+  setVisible: (visible: boolean) => void;
+  dispose: () => void;
+}
+
+const _ropeFrom = new THREE.Vector3();
+const _ropeTo = new THREE.Vector3();
+const _ropeDir = new THREE.Vector3();
+const _ropeMid = new THREE.Vector3();
+const _ropeUp = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Taut braided 3D rappel rope stretching from operator harness up to rooftop anchor clamp.
+ * Used for both 1P local peripheral rope and 3P teammate/enemy visibility.
+ */
+export function buildRappelRopeVisual(): RappelRopeVisual {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const ropeGeo = new THREE.CylinderGeometry(0.017, 0.017, 1, 8, 1, false);
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    emissive: 0x0f172a,
+    emissiveIntensity: 0.35,
+    roughness: 0.82,
+    metalness: 0.18,
+  });
+  const ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
+  ropeMesh.frustumCulled = false;
+  group.add(ropeMesh);
+
+  // Metallic carabiner / grapple hook anchor at rooftop edge
+  const hookGeo = new THREE.TorusGeometry(0.065, 0.018, 8, 16);
+  const hookMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.45,
+    roughness: 0.3,
+    metalness: 0.82,
+  });
+  const hookMesh = new THREE.Mesh(hookGeo, hookMat);
+  hookMesh.frustumCulled = false;
+  group.add(hookMesh);
+
+  const update = (
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    toX: number,
+    toY: number,
+    toZ: number
+  ) => {
+    _ropeFrom.set(fromX, fromY, fromZ);
+    _ropeTo.set(toX, toY, toZ);
+    _ropeDir.subVectors(_ropeTo, _ropeFrom);
+    const len = _ropeDir.length();
+    if (len < 0.08) {
+      group.visible = false;
+      return;
+    }
+    _ropeMid.addVectors(_ropeFrom, _ropeTo).multiplyScalar(0.5);
+    ropeMesh.position.copy(_ropeMid);
+    ropeMesh.scale.set(1, len, 1);
+    _ropeDir.divideScalar(len);
+    ropeMesh.quaternion.setFromUnitVectors(_ropeUp, _ropeDir);
+
+    hookMesh.position.copy(_ropeTo);
+    hookMesh.rotation.x = Math.PI / 2;
+  };
+
+  const setVisible = (visible: boolean) => {
+    group.visible = visible;
+  };
+
+  const dispose = () => {
+    ropeGeo.dispose();
+    ropeMat.dispose();
+    hookGeo.dispose();
+    hookMat.dispose();
+  };
+
+  return { group, update, setVisible, dispose };
 }

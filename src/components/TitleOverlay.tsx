@@ -599,7 +599,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               5v5 Tactical · 4 Sectors · {OPERATOR_LIST.length} Ops
             </div>
             <div className="text-[10px] text-slate-400 truncate">
-              {activeCombatants} Active Units · Click to Customize Lab
+              {OPERATOR_LIST.length} Active Units · Click to Customize Lab
             </div>
           </button>
 
