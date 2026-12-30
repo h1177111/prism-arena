@@ -240,6 +240,19 @@ export function resolveRoomCallout(
   }
 
   const floor: '1F' | '2F' = y >= 2.2 ? '2F' : '1F';
+  if (mapDef.roomVolumes) {
+    for (const rv of mapDef.roomVolumes) {
+      if (
+        rv.floor === floor &&
+        x >= rv.minX &&
+        x <= rv.maxX &&
+        z >= rv.minZ &&
+        z <= rv.maxZ
+      ) {
+        return { floor, room: rv.label };
+      }
+    }
+  }
   let bestLabel = floor === '2F' ? 'UPPER LEVEL' : 'MAIN FLOOR';
   let bestDistSq = Infinity;
   for (const r of mapDef.rooms) {

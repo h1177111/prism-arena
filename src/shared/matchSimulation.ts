@@ -2221,7 +2221,7 @@ export class ArenaSimulation {
 
     this.assignDefuserCarrier();
 
-    // Spawn 1 initial live Recon Drone for each human attacker at Prep start (leaving 1 spare for Action)
+    // Spawn 1 initial live Recon Drone for each human attacker at Prep start (bots deploy theirs on Prep tick)
     for (const player of this.players.values()) {
       if (!player.isBot && player.team === this.attackingTeam && player.droneCharges > 0) {
         this.spawnDroneForPlayer(player, now);
@@ -5603,6 +5603,31 @@ export class ArenaSimulation {
     const map = this.getMap();
     const activeSites = this.getActiveObjectiveSites();
 
+    // Phase 8 Tactical Bot Prep-Phase Droning: when attackers are bot-led, deploy up to 2 drones 1.5s into Prep
+    const hasHumanAttacker = Array.from(this.players.values()).some(
+      (p) => !p.isBot && p.team === this.attackingTeam
+    );
+    if (
+      this.mode === 'tactical' &&
+      this.roundPhase === 'prep' &&
+      !hasHumanAttacker &&
+      this.phaseEndsAt - now < TACTICAL_PREP_MS - 1500
+    ) {
+      const existingBotDrones = this.drones.filter(
+        (d) => d.team === this.attackingTeam && this.players.get(d.ownerId)?.isBot
+      ).length;
+      if (existingBotDrones < 2) {
+        let needed = 2 - existingBotDrones;
+        for (const p of this.players.values()) {
+          if (needed <= 0) break;
+          if (!p.isBot || p.team !== this.attackingTeam || p.droneCharges <= 0) continue;
+          if (this.drones.some((d) => d.ownerId === p.id)) continue;
+          this.spawnDroneForPlayer(p, now);
+          needed -= 1;
+        }
+      }
+    }
+
     for (const d of this.drones) {
       if (d.destroyed) continue;
 
@@ -5614,7 +5639,39 @@ export class ArenaSimulation {
         }
       }
 
-      const input = this.droneInputs.get(d.id) ?? null;
+      let input = this.droneInputs.get(d.id) ?? null;
+
+      // Phase 8 Tactical Bot Prep-Phase Droning: attacker bots drive their drones toward active sites to gather intel!
+      if (this.mode === 'tactical' && this.roundPhase === 'prep' && !input) {
+        const owner = this.players.get(d.ownerId);
+        if (owner && owner.isBot && owner.team === this.attackingTeam && activeSites.length > 0) {
+          const targetSite = activeSites[owner.spawnIndex % activeSites.length];
+          const hop = getMapNavStep(
+            map,
+            d.x,
+            d.y,
+            d.z,
+            targetSite.x,
+            targetSite.y,
+            targetSite.z,
+            this.brokenIds
+          );
+          const dx = hop.x - d.x;
+          const dz = hop.z - d.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 1.2) {
+            input = {
+              moveFwd: 1,
+              moveRight: 0,
+              yaw: Math.atan2(-dx, -dz),
+              pitch: 0,
+              jump: false,
+            };
+            d.activePilotId = owner.id;
+          }
+        }
+      }
+
       stepDronePhysics(d, input, dt, map.boxes, map.ramps, this.brokenIds, map.droneVents, now);
       // Clear single-shot jump flag once processed
       if (input?.jump) {
@@ -6181,27 +6238,65 @@ export class ArenaSimulation {
       return;
     }
 
-    // 3. Defender fortification gadgets (Rampart, Static, Arc, Siphon): deploy smartly spaced around site/chokes
-    if (op === 'rampart' || op === 'static' || op === 'arc' || op === 'siphon') {
-      const nearSite = map.objectiveSites.some(
-        (s) => Math.hypot(botPlayer.x - s.x, botPlayer.z - s.z) < s.radius + 9.0 && Math.abs(botPlayer.y - s.y) < 1.8
+    // 3. Defender fortification gadgets (Rampart, Static, Arc, Siphon, Volt, Prism, Snare, Aegis): deploy smartly around site/chokes
+    if (
+      op === 'rampart' ||
+      op === 'static' ||
+      op === 'arc' ||
+      op === 'siphon' ||
+      op === 'volt' ||
+      op === 'prism' ||
+      op === 'snare' ||
+      op === 'aegis'
+    ) {
+      const activeSites = this.mode === 'tactical' ? this.getActiveObjectiveSites() : map.objectiveSites;
+      const nearSite = activeSites.some(
+        (s) => Math.hypot(botPlayer.x - s.x, botPlayer.z - s.z) < s.radius + 10.0 && Math.abs(botPlayer.y - s.y) < 1.8
       );
       const crowdedWithFriendly = this.gadgets.some(
         (g) =>
           g.team === botPlayer.team &&
           g.expiresAt > now &&
-          Math.hypot(g.x - botPlayer.x, g.z - botPlayer.z) < 3.2 &&
+          Math.hypot(g.x - botPlayer.x, g.z - botPlayer.z) < 2.8 &&
           Math.abs(g.y - botPlayer.y) < 1.5
       );
+      if (op === 'prism' && this.mode === 'tactical' && botPlayer.placeableCameras > 0 && (isPrep || !visibleEnemy) && nearSite) {
+        const dirYaw = brain.holdYaw || botPlayer.yaw;
+        const f = yawToForward(dirYaw);
+        this.handlePlaceCamera(botPlayer, origin, [f.x, 0.32, f.z], now);
+        brain.nextGadgetAt = now + 8000;
+        return;
+      }
       if (!crowdedWithFriendly && ((isPrep && !isAttacker && nearSite) || (isAction && !visibleEnemy && nearSite))) {
         const dirYaw = brain.holdYaw || botPlayer.yaw;
         const f = yawToForward(dirYaw);
         this.handleGadget(botPlayer, origin, [f.x, -0.06, f.z], now);
-        brain.nextGadgetAt = now + 7200 + Math.random() * 2600;
+        brain.nextGadgetAt = now + 6800 + Math.random() * 2400;
       } else {
-        brain.nextGadgetAt = now + 1500;
+        brain.nextGadgetAt = now + 1400;
       }
       return;
+    }
+
+    // Defender secondary utility during Prep (barbed wire / deployable shield)
+    if (
+      this.mode === 'tactical' &&
+      isPrep &&
+      !isAttacker &&
+      botPlayer.breachCharges > 0 &&
+      now >= botPlayer.breachCooldownUntil &&
+      (botPlayer.secondaryGadget === 'barbed_wire' || botPlayer.secondaryGadget === 'deploy_shield')
+    ) {
+      const activeSites = this.getActiveObjectiveSites();
+      const nearSite = activeSites.some(
+        (s) => Math.hypot(botPlayer.x - s.x, botPlayer.z - s.z) < s.radius + 7.0 && Math.abs(botPlayer.y - s.y) < 1.8
+      );
+      if (nearSite) {
+        const f = yawToForward(brain.holdYaw || botPlayer.yaw);
+        this.handleBreachCharge(botPlayer, origin, [f.x, -0.1, f.z], now);
+        brain.nextGadgetAt = now + 5000;
+        return;
+      }
     }
 
     if (!isAction) {
@@ -6276,9 +6371,27 @@ export class ArenaSimulation {
       return;
     }
 
-    // 8. Cinder / Torrent / Tether: breach soft walls blocking team executes OR flush enemy positions
-    if (op === 'cinder' || op === 'torrent' || op === 'tether') {
-      if (op === 'cinder' || op === 'torrent') {
+    // 8. Cinder / Torrent / Tether / Quell / Glint: EMP electronics, breach soft/reinforced walls, or flush enemies
+    if (op === 'quell' && this.mode === 'tactical') {
+      const nearbyEnemyElectronic = this.gadgets.find(
+        (g) =>
+          g.team !== botPlayer.team &&
+          g.hp > 0 &&
+          g.expiresAt > now &&
+          Math.hypot(g.x - botPlayer.x, g.z - botPlayer.z) < 9.5 &&
+          Math.abs(g.y - botPlayer.y) < 2.2
+      );
+      if (nearbyEnemyElectronic) {
+        const dx = nearbyEnemyElectronic.x - botPlayer.x;
+        const dz = nearbyEnemyElectronic.z - botPlayer.z;
+        const len = Math.hypot(dx, dz) || 1;
+        this.handleGadget(botPlayer, origin, [dx / len, -0.05, dz / len], now);
+        brain.nextGadgetAt = now + 8500;
+        return;
+      }
+    }
+    if (op === 'cinder' || op === 'torrent' || op === 'tether' || op === 'glint') {
+      if (op === 'cinder' || op === 'torrent' || op === 'glint') {
         const wallCheck = raycastArenaWallsWithHit(
           botPlayer.x,
           eyeY - 0.35,
@@ -6286,11 +6399,11 @@ export class ArenaSimulation {
           fwd.x,
           0,
           fwd.z,
-          op === 'torrent' ? 8.0 : 4.2,
+          op === 'torrent' || op === 'glint' ? 8.5 : 4.2,
           map.boxes,
           this.brokenIds
         );
-        if (wallCheck.hitBox?.kind === 'soft_wall') {
+        if (wallCheck.hitBox?.kind === 'soft_wall' || wallCheck.hitBox?.kind === 'barricade') {
           this.handleGadget(botPlayer, origin, [fwd.x, -0.05, fwd.z], now);
           brain.nextGadgetAt = now + 8000;
           if (op === 'cinder') {
@@ -6491,6 +6604,8 @@ export class ArenaSimulation {
     if (this.mode === 'tactical' && this.roundPhase === 'action') {
       const closeVisibleThreat =
         visibleEnemy !== null && Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 9.0;
+      const defuserThreat =
+        visibleEnemy !== null && Math.hypot(visibleEnemy.x - botPlayer.x, visibleEnemy.z - botPlayer.z) < 5.5;
 
       if (!closeVisibleThreat && !this.activeChannel) {
         const downedAlly = this.findNearbyDownedAlly(botPlayer, now);
@@ -6546,9 +6661,9 @@ export class ArenaSimulation {
             return;
           }
         }
-      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel && !closeVisibleThreat) {
+      } else if (this.plantedSiteId && this.plantPos && !isAttacker && !this.activeChannel && !defuserThreat) {
         const distToPlant = Math.hypot(botPlayer.x - this.plantPos[0], botPlayer.z - this.plantPos[2]);
-        if (distToPlant <= 3.1 && Math.abs(botPlayer.y - this.plantPos[1]) <= 1.6) {
+        if (distToPlant <= 3.6 && Math.abs(botPlayer.y - this.plantPos[1]) <= 1.8) {
           brain.channelingObjective = true;
           botPlayer.crouching = true;
           botPlayer.prone = false;
@@ -6646,14 +6761,40 @@ export class ArenaSimulation {
               brain.goalZ = lanes[botPlayer.spawnIndex % lanes.length];
             }
           } else {
-            // Defenders move to distinct cover anchors inside their assigned site and compute doorway hold angle
-            const rawX = primarySite.x + Math.cos(angleSlot) * anchorDist;
-            const rawZ = primarySite.z + Math.sin(angleSlot) * anchorDist;
-            const res = resolveHorizontalCollision(rawX, primarySite.y, rawZ, undefined, map.boxes, this.brokenIds);
-            brain.goalX = res.x;
-            brain.goalY = primarySite.y;
-            brain.goalZ = res.z;
-            brain.holdYaw = this.computeAnchorHoldYaw(res.x, primarySite.y, res.z, map);
+            // Defenders during Prep: actively walk to nearby unreinforced site soft walls/hatches to reinforce them!
+            let targetReinf: { x: number; y: number; z: number } | null = null;
+            if (this.defenderReinforcementPool > (Array.from(this.players.values()).some((p) => !p.isBot && p.team === this.defendingTeam) ? 2 : 0)) {
+              let bestD = 16;
+              for (const box of map.boxes) {
+                if (box.kind !== 'soft_wall' && box.kind !== 'hatch') continue;
+                const st = this.destructibles.get(box.id);
+                if (!st || st.broken || st.reinforced) continue;
+                const bx = (box.minX + box.maxX) / 2;
+                const bz = (box.minZ + box.maxZ) / 2;
+                const by = box.kind === 'hatch' ? box.maxY : box.minY;
+                if (Math.abs(by - primarySite.y) > 1.2) continue;
+                const dSite = Math.hypot(bx - primarySite.x, bz - primarySite.z);
+                if (dSite < bestD) {
+                  bestD = dSite;
+                  targetReinf = { x: bx, y: by, z: bz };
+                }
+              }
+            }
+            if (targetReinf) {
+              const res = resolveHorizontalCollision(targetReinf.x, targetReinf.y, targetReinf.z, undefined, map.boxes, this.brokenIds);
+              brain.goalX = res.x;
+              brain.goalY = targetReinf.y;
+              brain.goalZ = res.z;
+            } else {
+              // Defenders move to distinct cover anchors inside their assigned site and compute doorway hold angle
+              const rawX = primarySite.x + Math.cos(angleSlot) * anchorDist;
+              const rawZ = primarySite.z + Math.sin(angleSlot) * anchorDist;
+              const res = resolveHorizontalCollision(rawX, primarySite.y, rawZ, undefined, map.boxes, this.brokenIds);
+              brain.goalX = res.x;
+              brain.goalY = primarySite.y;
+              brain.goalZ = res.z;
+              brain.holdYaw = this.computeAnchorHoldYaw(res.x, primarySite.y, res.z, map);
+            }
           }
         } else if (this.plantedSiteId && this.plantPos) {
           // Bomb is live! Defenders rush plant to defuse/cover; Attackers lock down crossfire angles around plant
@@ -6837,9 +6978,11 @@ export class ArenaSimulation {
     let desiredYaw = botPlayer.yaw;
     let turnRate = 5.8;
 
-    // Deliberate, methodical Siege bot clearing speeds
+    // Deliberate, methodical Siege bot clearing speeds (post-plant retaking defenders push with urgency)
+    const isRetakingDefender = this.mode === 'tactical' && !isAttacker && Boolean(this.plantedSiteId);
     const baseBotSpeed =
-      brain.archetype === 'striker' ? 3.6 : brain.archetype === 'marksman' ? 3.05 : 2.85;
+      (brain.archetype === 'striker' ? 3.6 : brain.archetype === 'marksman' ? 3.05 : 2.85) *
+      (isRetakingDefender ? 1.18 : 1.0);
     const stanceMult = botPlayer.prone ? PRONE_SPEED_MULTIPLIER : botPlayer.crouching ? 0.62 : 1;
     const speed =
       baseBotSpeed *
@@ -6966,7 +7109,7 @@ export class ArenaSimulation {
           this.brokenIds
         );
 
-        if (isAction && frontHit.hitBox?.kind === 'glass' && botPlayer.reloadingUntil <= now) {
+        if (isAction && (frontHit.hitBox?.kind === 'glass' || frontHit.hitBox?.kind === 'barricade') && botPlayer.reloadingUntil <= now) {
           desiredYaw = Math.atan2(-moveX, -moveZ);
           this.handleShoot(
             botPlayer,
@@ -6978,8 +7121,28 @@ export class ArenaSimulation {
         } else if (
           isAction &&
           frontHit.hitBox?.kind === 'soft_wall' &&
+          this.destructibles.get(frontHit.hitBox.id)?.reinforced &&
+          botPlayer.operatorId === 'cinder' &&
+          botPlayer.gadgetCharges > 0 &&
+          now >= botPlayer.gadgetCooldownUntil
+        ) {
+          desiredYaw = Math.atan2(-moveX, -moveZ);
+          this.handleGadget(
+            botPlayer,
+            [botPlayer.x, botPlayer.y + PLAYER_EYE_HEIGHT, botPlayer.z],
+            [moveX, 0, moveZ],
+            now
+          );
+          brain.escapeDirX = -moveX;
+          brain.escapeDirZ = -moveZ;
+          brain.escapeUntil = now + 1350;
+        } else if (
+          isAction &&
+          frontHit.hitBox?.kind === 'soft_wall' &&
           botPlayer.breachCharges > 0 &&
-          now >= brain.nextBreachAt
+          now >= brain.nextBreachAt &&
+          (!this.destructibles.get(frontHit.hitBox.id)?.reinforced ||
+            botPlayer.secondaryGadget === 'hard_breach_charge')
         ) {
           brain.nextBreachAt = now + 9000;
           desiredYaw = Math.atan2(-moveX, -moveZ);
