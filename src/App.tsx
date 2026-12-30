@@ -39,6 +39,7 @@ import type {
   WeaponId,
 } from './shared/types.ts';
 import { SettingsModal, TutorialModal } from './components/SettingsTutorialModals.tsx';
+import { PoseDebugViewerModal } from './components/PoseDebugViewerModal.tsx';
 
 const INITIAL_HUD: EngineHudFrame = {
   mapId: DEFAULT_MAP_ID,
@@ -183,6 +184,9 @@ export default function App() {
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
   const [showSettings, setShowSettings] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
+  const [showPoseDebug, setShowPoseDebug] = useState(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('dev') === '1'
+  );
   const [tacticalBanner, setTacticalBanner] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [touchEnabled, setTouchEnabled] = useState(() => detectTouchEnvironment());
@@ -678,6 +682,12 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       const inInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
 
+      if (e.code === 'F8') {
+        e.preventDefault();
+        setShowPoseDebug((v) => !v);
+        return;
+      }
+
       if (phaseRef.current === 'title') {
         if (!inInput && (e.code === 'Enter' || e.code === 'Space')) {
           e.preventDefault();
@@ -967,7 +977,18 @@ export default function App() {
         <SettingsModal
           settings={settings}
           onChange={handleUpdateSettings}
+          onOpenPoseDebug={() => {
+            setShowSettings(false);
+            setShowPoseDebug(true);
+          }}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showPoseDebug && (
+        <PoseDebugViewerModal
+          initialOperatorId={operatorId}
+          onClose={() => setShowPoseDebug(false)}
         />
       )}
 

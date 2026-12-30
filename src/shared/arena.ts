@@ -60,6 +60,7 @@ export const LEAN_MAX_LATERAL = 0.44;
 export const LEAN_DROP_Y = 0.08;
 export const LEAN_MAX_ROLL_RAD = 0.24;
 export const LEAN_TORSO_ROLL_RAD = 0.30;
+export const HEAD_HITBOX_HALF_EXTENT = 0.16;
 
 export const OBJECTIVE_SITES: ObjectiveSite[] = [
   { id: 'site-a', code: 'A', label: 'Site A · Dais', x: 0, y: 0.7, z: 0, radius: 5.8 },
@@ -522,10 +523,39 @@ export function computeLeaningHitboxCenter(
   }
   const rightX = Math.cos(yaw);
   const rightZ = -Math.sin(yaw);
-  const shift = clamped * 0.22;
+  const shift = clamped * LEAN_MAX_LATERAL;
   return {
     x: px + rightX * shift,
     z: pz + rightZ * shift,
+  };
+}
+
+/**
+ * Exact server-authoritative 3P head hitbox center matching the 1P camera eye position
+ * across stand, crouch, prone, and wall-clamped lean (<= 2 cm parity guarantee).
+ */
+export function computeAuthoritativeHeadPos(
+  px: number,
+  py: number,
+  pz: number,
+  yaw: number,
+  lean: number,
+  crouching: boolean,
+  prone: boolean,
+  boxes: ArenaBox[] = ARENA_BOXES,
+  brokenIds?: ReadonlySet<string>
+): { x: number; y: number; z: number; clampedLeanRatio: number } {
+  const eyeH = getEyeHeightForStance(crouching, prone);
+  const leanOff = computeLeanCameraOffset(px, py, pz, yaw, lean, eyeH, boxes, brokenIds);
+  const clamped = Math.max(-1, Math.min(1, lean));
+  const rawMag = Math.abs(clamped) * LEAN_MAX_LATERAL;
+  const actualMag = Math.hypot(leanOff.x, leanOff.z);
+  const clampedLeanRatio = rawMag > 1e-4 ? Math.max(0, Math.min(1, actualMag / rawMag)) : 1;
+  return {
+    x: px + leanOff.x,
+    y: py + eyeH + leanOff.y,
+    z: pz + leanOff.z,
+    clampedLeanRatio,
   };
 }
 

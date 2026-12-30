@@ -2,11 +2,13 @@ import {
   BASE_MOVE_SPEED,
   CROUCH_SPEED_MULTIPLIER,
   GRAVITY,
+  HEAD_HITBOX_HALF_EXTENT,
   PLAYER_EYE_HEIGHT,
   PRONE_SPEED_MULTIPLIER,
   RAPPEL_CLIMB_SPEED,
   SPRINT_MULTIPLIER,
   clampToPrepStagingPosition,
+  computeAuthoritativeHeadPos,
   computeDamageBreakdown,
   computeLeanCameraOffset,
   computeLeaningHitboxCenter,
@@ -2458,6 +2460,37 @@ export class ArenaSimulation {
           Math.hypot(downedAlly.x - actor!.x, downedAlly.z - actor!.z) > 2.8
         ) {
           valid = false;
+        }
+      }
+
+      // Allow higher-priority player revive/plant/defuse to preempt a bot's reinforce/barricade channel
+      if (valid && actor?.isBot && (ch.action === 'reinforce' || ch.action === 'barricade') && isAction) {
+        for (const p of this.players.values()) {
+          if (p.eliminated || p.deadUntil > now || p.downed) continue;
+          if (this.interactHeld.get(p.id) !== true) continue;
+          if (this.findNearbyDownedAlly(p, now)) {
+            valid = false;
+            break;
+          }
+          if (
+            !this.plantedSiteId &&
+            p.team === this.attackingTeam &&
+            this.defuserCarrierId === p.id &&
+            p.jammedUntil <= now &&
+            findObjectiveSiteAt(p.x, p.y, p.z, this.getActiveObjectiveSites())
+          ) {
+            valid = false;
+            break;
+          }
+          if (
+            this.plantedSiteId &&
+            this.plantPos &&
+            p.team === this.defendingTeam &&
+            Math.hypot(p.x - this.plantPos[0], p.z - this.plantPos[2]) <= 3.8
+          ) {
+            valid = false;
+            break;
+          }
         }
       }
 
@@ -5099,7 +5132,41 @@ export class ArenaSimulation {
 
           const hitHeight = getHitboxHeightForStance(cCrouch, cProne);
           const hitCenter = computeLeaningHitboxCenter(cx, cz, cYaw, cLean);
-          const t = rayIntersectsPlayerHitbox(
+
+          // In Tactical Breach, test the dedicated server-authoritative head hitbox (<= 2 cm parity with 1P eye)
+          let headT: number | null = null;
+          if (this.mode === 'tactical' && !candidate.downed) {
+            const headPos = computeAuthoritativeHeadPos(
+              cx,
+              cy,
+              cz,
+              cYaw,
+              cLean,
+              cCrouch,
+              cProne,
+              map.boxes,
+              this.brokenIds
+            );
+            headT = rayIntersectsBox(
+              ox,
+              oy,
+              oz,
+              dx,
+              dy,
+              dz,
+              {
+                minX: headPos.x - HEAD_HITBOX_HALF_EXTENT,
+                maxX: headPos.x + HEAD_HITBOX_HALF_EXTENT,
+                minY: headPos.y - HEAD_HITBOX_HALF_EXTENT,
+                maxY: headPos.y + HEAD_HITBOX_HALF_EXTENT,
+                minZ: headPos.z - HEAD_HITBOX_HALF_EXTENT,
+                maxZ: headPos.z + HEAD_HITBOX_HALF_EXTENT,
+              },
+              bestDist
+            );
+          }
+
+          const bodyT = rayIntersectsPlayerHitbox(
             ox,
             oy,
             oz,
@@ -5113,12 +5180,21 @@ export class ArenaSimulation {
             0.62,
             hitHeight
           );
-          if (t !== null && t < bestDist) {
-            bestDist = t;
+
+          if (headT !== null && (bodyT === null || headT <= bodyT + 0.08) && headT < bestDist) {
+            bestDist = headT;
             hitTarget = candidate;
             hitGadget = null;
             hitDestructibleBox = null;
-            const hitY = oy + dy * t;
+            hitZone = 'head';
+            hitZoneMult = 1.0;
+            hitHeadshot = true;
+          } else if (bodyT !== null && bodyT < bestDist) {
+            bestDist = bodyT;
+            hitTarget = candidate;
+            hitGadget = null;
+            hitDestructibleBox = null;
+            const hitY = oy + dy * bodyT;
             if (this.mode === 'tactical') {
               const zoneRes = classifyHitZone(hitY, cy, hitHeight, candidate.downed);
               hitZone = zoneRes.zone;

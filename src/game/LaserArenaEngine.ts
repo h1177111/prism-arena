@@ -13,6 +13,7 @@ import {
   SLOW_WALK_MULTIPLIER,
   SPRINT_MULTIPLIER,
   clampToPrepStagingPosition,
+  computeAuthoritativeHeadPos,
   computeDamageBreakdown,
   computeLeanCameraOffset,
   findNearbyRappelAnchor,
@@ -72,7 +73,11 @@ import {
   type WeaponId,
 } from '../shared/types.ts';
 import { computeSpatialAudio, soundEngine, type WorldSoundOrigin } from './audio.ts';
-import { computeCombatantPose, computeViewmodelTransform } from './animations.ts';
+import {
+  computeCombatantPose,
+  computeViewmodelTransform,
+  type CombatantActionPose,
+} from './animations.ts';
 import {
   MAP_THEMES,
   RANGE_ATMOSPHERE,
@@ -99,6 +104,7 @@ import {
   buildTacticalWorldVisuals,
   disposeObject3D,
   setDetailedModelsEnabled,
+  updateCombatantRigLod,
   type BlasterViewModel,
   type CombatantRig,
   type FiringRangeScene,
@@ -3255,6 +3261,44 @@ export class LaserArenaEngine {
         vis.prevY = vis.currY;
         vis.stridePhase += vis.smoothSpeed * dt * 2.55;
 
+        // Derive active 3P action pose from snapshot state
+        let actionPose: CombatantActionPose = 'none';
+        let actionPhase = (timeSec * 0.8) % 1;
+        const ch = this.latestSnapshot?.tactical?.channelState;
+        if (snapPlayer?.downed) {
+          actionPose = 'dbno_crawl';
+        } else if (ch && ch.playerId === vis.id) {
+          actionPose =
+            ch.action === 'plant'
+              ? 'plant'
+              : ch.action === 'defuse'
+                ? 'defuse'
+                : ch.action === 'reinforce'
+                  ? 'reinforce'
+                  : ch.action === 'barricade'
+                    ? 'barricade'
+                    : 'revive';
+          actionPhase = ch.progress;
+        } else if (snapPlayer && snapPlayer.reloadingUntil > nowEpoch) {
+          actionPose = 'reload';
+        } else if (vis.recoilKick > 0.25) {
+          actionPose = 'fire';
+        } else if (Math.abs(vertVel) > 1.8 && !snapPlayer?.rappelling) {
+          actionPose = 'vault';
+        }
+
+        const authHead = computeAuthoritativeHeadPos(
+          vis.currX,
+          vis.currY,
+          vis.currZ,
+          vis.currYaw,
+          vis.smoothLean,
+          snapPlayer?.crouching ?? false,
+          snapPlayer?.prone ?? false,
+          getMapDefinition(this.currentMapId).boxes,
+          this.brokenIds
+        );
+
         const pose = computeCombatantPose({
           stridePhase: vis.stridePhase,
           horizontalSpeed: vis.smoothSpeed,
@@ -3273,6 +3317,12 @@ export class LaserArenaEngine {
           recoilKick: vis.recoilKick,
           hitFlinch: vis.hitFlinch,
           rappelling: Boolean(snapPlayer?.rappelling),
+          sprinting: vis.smoothSpeed > 4.6 && !snapPlayer?.crouching && !snapPlayer?.prone,
+          downed: Boolean(snapPlayer?.downed),
+          actionPose,
+          actionBlend: actionPose === 'none' ? 0 : 1,
+          actionPhase,
+          leanClampFactor: authHead.clampedLeanRatio,
         });
 
         const distToMe = Math.hypot(vis.currX - this.px, vis.currZ - this.pz);
@@ -3305,6 +3355,9 @@ export class LaserArenaEngine {
         }
 
         vis.rig.root.visible = !hiddenByCloak;
+        if (!hiddenByCloak) {
+          updateCombatantRigLod(vis.rig, distToMe);
+        }
         vis.rig.root.position.set(vis.currX, vis.currY, vis.currZ);
         vis.rig.root.rotation.set(0, vis.currYaw, 0);
         vis.rig.root.scale.set(pose.scaleX, pose.scaleY, pose.scaleZ);
@@ -3318,10 +3371,12 @@ export class LaserArenaEngine {
         vis.rig.shinL.rotation.x = -pose.kneeLRotX;
         vis.rig.shinR.rotation.x = -pose.kneeRRotX;
         vis.rig.torso.position.x = pose.torsoOffsetX;
+        vis.rig.torso.position.y = 0.86 + pose.torsoOffsetY;
         vis.rig.torso.rotation.set(pose.torsoLean, pose.torsoTwist, pose.torsoRoll);
         vis.rig.head.rotation.set(pose.headPitch, pose.headYaw, 0);
-        vis.rig.armL.rotation.x = pose.armLRotX;
-        vis.rig.armR.rotation.x = pose.armRRotX;
+        vis.rig.armL.rotation.set(pose.armLRotX, pose.armLRotY, pose.armLRotZ);
+        vis.rig.armR.rotation.set(pose.armRRotX, pose.armRRotY, pose.armRRotZ);
+        vis.rig.weaponGroup.visible = !pose.weaponHolstered;
         vis.rig.weaponGroup.position.z = -0.32 + pose.weaponRecoilZ;
 
         // Remote muzzle flash burst

@@ -11,12 +11,14 @@ import {
 interface SettingsModalProps {
   settings: UserSettings;
   onChange: (next: UserSettings) => void;
+  onOpenPoseDebug?: () => void;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   onChange,
+  onOpenPoseDebug,
   onClose,
 }) => {
   const [tab, setTab] = useState<'controls' | 'audio' | 'accessibility' | 'keybinds'>('controls');
@@ -268,14 +270,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         )}
 
-        <div className="flex justify-between items-center pt-2 border-t border-slate-800">
-          <button
-            type="button"
-            onClick={() => onChange({ ...DEFAULT_SETTINGS, keybinds: { ...DEFAULT_KEYBINDS } })}
-            className="px-3 py-1.5 text-[11px] font-mono-num text-slate-400 hover:text-slate-100 border border-slate-700 sci-chamfer-sm cursor-pointer"
-          >
-            Reset Defaults
-          </button>
+        <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-800">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onChange({ ...DEFAULT_SETTINGS, keybinds: { ...DEFAULT_KEYBINDS } })}
+              className="px-3 py-1.5 text-[11px] font-mono-num text-slate-400 hover:text-slate-100 border border-slate-700 sci-chamfer-sm cursor-pointer"
+            >
+              Reset Defaults
+            </button>
+            {onOpenPoseDebug && (
+              <button
+                type="button"
+                data-testid="open-pose-debug-btn"
+                onClick={onOpenPoseDebug}
+                className="px-3 py-1.5 text-[11px] font-mono-num text-sky-300 hover:text-sky-100 border border-sky-500/60 bg-sky-950/40 sci-chamfer-sm cursor-pointer"
+              >
+                Pose Debug Viewer [F8]
+              </button>
+            )}
+          </div>
           <span className="text-[10px] font-mono-num text-slate-500">Saved automatically</span>
         </div>
       </div>

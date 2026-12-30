@@ -1,4 +1,55 @@
 import type { WeaponId } from '../shared/types.ts';
+import {
+  LEAN_DROP_Y,
+  LEAN_MAX_LATERAL,
+  PLAYER_CROUCH_EYE_HEIGHT,
+  PLAYER_EYE_HEIGHT,
+  PLAYER_PRONE_EYE_HEIGHT,
+} from '../shared/arena.ts';
+
+export const ALL_COMBATANT_POSES = [
+  'idle',
+  'walk',
+  'sprint',
+  'crouch',
+  'prone',
+  'lean',
+  'vault',
+  'rappel',
+  'aim',
+  'fire',
+  'reload',
+  'weapon_swap',
+  'melee',
+  'throw',
+  'deploy',
+  'reinforce',
+  'barricade',
+  'plant',
+  'defuse',
+  'dbno_crawl',
+  'revive',
+  'death',
+] as const;
+
+export type CombatantPoseId = (typeof ALL_COMBATANT_POSES)[number];
+
+export type CombatantActionPose =
+  | 'none'
+  | 'vault'
+  | 'aim'
+  | 'fire'
+  | 'reload'
+  | 'weapon_swap'
+  | 'melee'
+  | 'throw'
+  | 'deploy'
+  | 'reinforce'
+  | 'barricade'
+  | 'plant'
+  | 'defuse'
+  | 'dbno_crawl'
+  | 'revive';
 
 export interface ViewmodelMotionInput {
   walkDist: number;
@@ -248,6 +299,13 @@ export interface CombatantMotionInput {
   recoilKick?: number; // 0..1 weapon recoil pulse
   hitFlinch?: number; // 0..1 incoming damage flinch impulse
   rappelling?: boolean;
+  sprinting?: boolean;
+  aiming?: boolean;
+  downed?: boolean;
+  actionPose?: CombatantActionPose;
+  actionBlend?: number; // 0..1 smooth blend weight for upper-body/full action pose
+  actionPhase?: number; // 0..1 cycle or channel progress
+  leanClampFactor?: number; // 0..1 wall-clamped lean ratio from computeAuthoritativeHeadPos
 }
 
 export interface CombatantMotionPose {
@@ -257,14 +315,20 @@ export interface CombatantMotionPose {
   kneeLRotX: number;
   kneeRRotX: number;
   armLRotX: number;
+  armLRotY: number;
+  armLRotZ: number;
   armRRotX: number;
+  armRRotY: number;
+  armRRotZ: number;
   headPitch: number;
   headYaw: number;
   weaponRecoilZ: number;
+  weaponHolstered: boolean;
   torsoTwist: number;
   torsoLean: number;
   torsoRoll: number;
   torsoOffsetX: number;
+  torsoOffsetY: number;
   pelvisDropY: number;
   bobY: number;
   bodyPitch: number;
@@ -275,7 +339,70 @@ export interface CombatantMotionPose {
   koPitch: number;
   koRoll: number;
   koDropY: number;
+  headEyeLocalPos: [number, number, number];
   visible: boolean;
+}
+
+const TORSO_BASE_Y = 0.86;
+const HEAD_NECK_LOCAL_Y = 0.64;
+const HEAD_EYE_IN_HEAD_Y = 0.12;
+const HEAD_EYE_ABOVE_TORSO = HEAD_NECK_LOCAL_Y + HEAD_EYE_IN_HEAD_Y; // 0.76 m -> 0.86 + 0.76 = 1.62 m
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function computeRigHeadEyeLocalPos(pose: Pick<
+  CombatantMotionPose,
+  | 'torsoOffsetX'
+  | 'torsoOffsetY'
+  | 'torsoRoll'
+  | 'pelvisDropY'
+  | 'bobY'
+  | 'bodyPitch'
+  | 'bodyOffsetY'
+  | 'scaleX'
+  | 'scaleY'
+>): [number, number, number] {
+  // Exact kinematic chain matching LaserArenaEngine.ts:
+  // root (scaleX, scaleY, scaleZ) -> bodyPivot (y = bodyOffsetY + bobY + pelvisDropY, rotX = bodyPitch)
+  // -> torso (x = torsoOffsetX, y = 0.86 + torsoOffsetY, rotZ = torsoRoll) -> head (y = 0.64) -> eye (y = 0.12)
+  const tx = pose.torsoOffsetX - Math.sin(pose.torsoRoll) * HEAD_EYE_ABOVE_TORSO;
+  const ty = TORSO_BASE_Y + pose.torsoOffsetY + Math.cos(pose.torsoRoll) * HEAD_EYE_ABOVE_TORSO;
+  const cosP = Math.cos(pose.bodyPitch);
+  const sinP = Math.sin(pose.bodyPitch);
+  const py = pose.bodyOffsetY + pose.bobY + pose.pelvisDropY + ty * cosP;
+  const pz = ty * sinP;
+  return [tx * pose.scaleX, py * pose.scaleY, pz * pose.scaleX];
+}
+
+export function computeRigHeadEyeWorldPos(
+  pose: Pick<
+    CombatantMotionPose,
+    | 'torsoOffsetX'
+    | 'torsoOffsetY'
+    | 'torsoRoll'
+    | 'pelvisDropY'
+    | 'bobY'
+    | 'bodyPitch'
+    | 'bodyOffsetY'
+    | 'scaleX'
+    | 'scaleY'
+  >,
+  rootX: number,
+  rootY: number,
+  rootZ: number,
+  yaw: number
+): { x: number; y: number; z: number } {
+  const [lx, ly, lz] = computeRigHeadEyeLocalPos(pose);
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  // Three.js Y-axis rotation: x' = x*cos(yaw) + z*sin(yaw), z' = -x*sin(yaw) + z*cos(yaw)
+  return {
+    x: rootX + lx * cosY + lz * sinY,
+    y: rootY + ly,
+    z: rootZ - lx * sinY + lz * cosY,
+  };
 }
 
 export function computeCombatantPose(input: CombatantMotionInput): CombatantMotionPose {
@@ -297,6 +424,13 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     recoilKick = 0,
     hitFlinch = 0,
     rappelling = false,
+    sprinting = false,
+    aiming = false,
+    downed = false,
+    actionPose = 'none',
+    actionBlend = actionPose !== 'none' ? 1 : 0,
+    actionPhase = 0.5,
+    leanClampFactor = 1,
   } = input;
 
   if (isDead) {
@@ -309,14 +443,20 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
         kneeLRotX: 0.4,
         kneeRRotX: 0.25,
         armLRotX: -0.65,
+        armLRotY: 0.18,
+        armLRotZ: 0.35,
         armRRotX: -0.45,
+        armRRotY: -0.15,
+        armRRotZ: -0.32,
         headPitch: 0.3,
         headYaw: 0.25,
         weaponRecoilZ: 0,
+        weaponHolstered: false,
         torsoTwist: 0,
         torsoLean: 0,
         torsoRoll: 0,
         torsoOffsetX: 0,
+        torsoOffsetY: 0,
         pelvisDropY: 0,
         bobY: 0,
         bodyPitch: 0,
@@ -327,6 +467,7 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
         koPitch: Math.PI / 2,
         koRoll: 0.28,
         koDropY: 0.22,
+        headEyeLocalPos: [0, 0.22, 0.8],
         visible: false,
       };
     }
@@ -341,14 +482,20 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
       kneeLRotX: eased * 0.42,
       kneeRRotX: eased * 0.26,
       armLRotX: -eased * 0.72,
+      armLRotY: eased * 0.18,
+      armLRotZ: eased * 0.35,
       armRRotX: -eased * 0.52,
+      armRRotY: -eased * 0.15,
+      armRRotZ: -eased * 0.32,
       headPitch: eased * 0.35,
       headYaw: eased * 0.28,
       weaponRecoilZ: 0,
+      weaponHolstered: false,
       torsoTwist: eased * 0.18,
       torsoLean: 0,
       torsoRoll: 0,
       torsoOffsetX: 0,
+      torsoOffsetY: 0,
       pelvisDropY: 0,
       bobY: -eased * 0.12,
       bodyPitch: 0,
@@ -359,37 +506,48 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
       koPitch: eased * (Math.PI / 2),
       koRoll: eased * 0.28,
       koDropY: eased * 0.22,
+      headEyeLocalPos: [0, (1 - eased) * 1.4 + 0.22, eased * 0.8],
       visible: true,
     };
   }
 
-  const clampedLean = Math.max(-1, Math.min(1, lean));
-  const cBlend = crouchBlend !== undefined ? clamp01(crouchBlend) : crouching ? 1 : 0;
+  const clampedLean = Math.max(-1, Math.min(1, lean)) * clamp01(leanClampFactor);
+  const act: CombatantActionPose = downed ? 'dbno_crawl' : actionPose;
+  const aBlend = act === 'none' ? 0 : clamp01(downed ? 1 : actionBlend);
+  const aPhase = clamp01(actionPhase);
+
+  const kneelingAction =
+    act === 'plant' || act === 'defuse' || act === 'revive';
+  const cBlend = Math.max(
+    crouchBlend !== undefined ? clamp01(crouchBlend) : crouching ? 1 : 0,
+    kneelingAction ? aBlend : 0
+  );
   const pBlend = proneBlend !== undefined ? clamp01(proneBlend) : prone ? 1 : 0;
   const effectiveCrouch = cBlend * (1 - pBlend);
   const speedFactor = clamp01(horizontalSpeed / 7.5);
-  const recoil = clamp01(recoilKick);
+  const isSprint = sprinting || (horizontalSpeed > 4.6 && !crouching && !prone && !aiming && act === 'none');
+  const recoil = clamp01(recoilKick + (act === 'fire' ? aBlend * 0.85 : 0));
   const flinch = clamp01(hitFlinch);
-  const airborne = Math.abs(verticalVelocity) > 0.65 && !rappelling;
+  const airborne = Math.abs(verticalVelocity) > 0.65 && !rappelling && act !== 'vault';
 
   // Natural athletic hip & knee gait cycle
   const sinStride = Math.sin(stridePhase);
   const cosStride = Math.cos(stridePhase);
-  const baseSwingAmp = Math.min(0.68, speedFactor * (0.64 - pBlend * 0.36 - effectiveCrouch * 0.14));
+  const baseSwingAmp = Math.min(
+    0.76,
+    speedFactor * (isSprint ? 0.78 : 0.64 - pBlend * 0.36 - effectiveCrouch * 0.14)
+  );
   const legSwing = sinStride * baseSwingAmp;
 
   let legLRotX = legSwing;
   let legRRotX = -legSwing;
-  // Realistic knee flexion (>= 0 magnitude, applied backward at shin): continuous athletic bend + deep swing recovery + crouch
   let kneeLRotX = 0.14 * speedFactor + Math.max(0, -cosStride * 0.56 * speedFactor) + effectiveCrouch * 0.82;
   let kneeRRotX = 0.14 * speedFactor + Math.max(0, cosStride * 0.56 * speedFactor) + effectiveCrouch * 0.82;
 
-  // Crouch tilts thighs forward (+X rotates hanging thigh toward -Z) while knees bend backward
   legLRotX += effectiveCrouch * 0.48;
   legRRotX += effectiveCrouch * 0.48;
 
   if (airborne) {
-    // Athletic mid-air tuck
     legLRotX = 0.42;
     legRRotX = -0.22;
     kneeLRotX = 0.68;
@@ -397,7 +555,6 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
   }
 
   if (rappelling) {
-    // Rhythmic wall-climbing knee/boot cycle against facade
     const climb = Math.sin(timeSec * 8.5);
     legLRotX = 0.48 + climb * 0.32;
     legRRotX = 0.48 - climb * 0.32;
@@ -407,42 +564,60 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
 
   // Idle chest breathing & micro head scan
   const breath = timeSec > 0 ? Math.sin(timeSec * 2.2) : 0;
-  const headScan = timeSec > 0 && speedFactor < 0.15 ? Math.sin(timeSec * 0.9) * 0.14 : 0;
+  const headScan = timeSec > 0 && speedFactor < 0.15 && !aiming && act === 'none' ? Math.sin(timeSec * 0.9) * 0.14 : 0;
 
-  // Articulated arms: aim pitch + weapon recoil kick + sprint carry + rappel climb
+  // Two-handed rifle grip baseline
   const clampedAimPitch = Math.max(-0.55, Math.min(0.55, aimPitch));
   let armRRotX = clampedAimPitch + recoil * 0.36 - flinch * 0.22;
+  let armRRotY = -0.06;
+  let armRRotZ = 0;
   let armLRotX = clampedAimPitch * 0.8 + recoil * 0.22 + sinStride * 0.12 * speedFactor;
+  let armLRotY = 0.32; // Support arm angled cleanly inward to cradle handguard
+  let armLRotZ = -0.14;
+  let weaponHolstered = false;
+
+  if (isSprint && !rappelling) {
+    // Diagonal tactical high-ready sprint carry across chest
+    armRRotX = -0.35 + sinStride * 0.18;
+    armRRotY = 0.52;
+    armRRotZ = 0.22;
+    armLRotX = -0.24 - sinStride * 0.18;
+    armLRotY = 0.62;
+    armLRotZ = -0.24;
+  }
+
+  if (aiming || act === 'aim') {
+    const aimW = act === 'aim' ? aBlend : 1;
+    armRRotX = lerp(armRRotX, clampedAimPitch + 0.14 + recoil * 0.25, aimW);
+    armRRotY = lerp(armRRotY, -0.16, aimW);
+    armLRotX = lerp(armLRotX, clampedAimPitch + 0.18, aimW);
+    armLRotY = lerp(armLRotY, 0.44, aimW);
+  }
+
   if (rappelling) {
     const climb = Math.sin(timeSec * 8.5);
     armLRotX = 0.95 + climb * 0.42;
+    armLRotY = 0.15;
     armRRotX = 0.95 - climb * 0.42;
+    armRRotY = -0.12;
   }
 
-  const headPitch = clampedAimPitch * 0.7 - flinch * 0.34 + breath * 0.015;
-  const headYaw = headScan - clampedLean * 0.12 + flinch * 0.18;
-  const weaponRecoilZ = recoil * 0.16;
+  let headPitch = clampedAimPitch * 0.7 - flinch * 0.34 + breath * 0.015;
+  let headYaw = headScan - clampedLean * 0.12 + flinch * 0.18;
+  let weaponRecoilZ = recoil * 0.16;
 
   // Strafe banking + forward sprint lean + hit-flinch knockback
   const strafeBank = Math.max(-0.14, Math.min(0.14, -strafeVel * 0.024));
-  const torsoTwist = sinStride * (0.095 - pBlend * 0.045) * speedFactor + flinch * 0.2;
-  const torsoLean =
-    -speedFactor * 0.11 -
+  let torsoTwist = sinStride * (0.095 - pBlend * 0.045) * speedFactor + flinch * 0.2;
+  let torsoLean =
+    -speedFactor * (isSprint ? 0.19 : 0.11) -
     effectiveCrouch * 0.18 -
     pBlend * 0.35 +
     flinch * 0.28 +
     recoil * 0.08 +
     breath * 0.012;
-  const torsoRoll = clampedLean * (pBlend > 0.5 ? -0.18 : -0.32) + strafeBank;
-  const torsoOffsetX = clampedLean * (pBlend > 0.5 ? 0.12 : 0.19);
-  const pelvisDropY = -effectiveCrouch * 0.22;
-  const bobY =
-    (pBlend > 0.5 ? 0.02 : 0.062) * Math.abs(sinStride) * speedFactor +
-    breath * 0.012 * (1 - speedFactor * 0.6);
-  const bodyPitch = pBlend * (Math.PI * 0.46);
-  const bodyOffsetY = pBlend * 0.26;
 
-  // Squash/stretch on vertical movement (jump impulse / landing compression) + crouch silhouette scaling
+  // Squash/stretch on vertical movement + crouch silhouette scaling
   const vClamp = Math.max(-1, Math.min(1, verticalVelocity / 10));
   let stretchY = 1 + vClamp * 0.11;
   let stretchXZ = 1 / Math.sqrt(stretchY);
@@ -460,6 +635,170 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     stretchY *= pop;
   }
 
+  // Distinct blended 3P action poses
+  let extraBodyPitch = 0;
+  let extraBodyOffsetY = 0;
+  if (aBlend > 0.01) {
+    const wave = Math.sin(aPhase * Math.PI * 2);
+    const pulse = Math.sin(aPhase * Math.PI);
+    switch (act) {
+      case 'vault':
+        legLRotX = lerp(legLRotX, 0.92, aBlend);
+        legRRotX = lerp(legRRotX, -0.38, aBlend);
+        kneeLRotX = lerp(kneeLRotX, 1.15, aBlend);
+        kneeRRotX = lerp(kneeRRotX, 0.85, aBlend);
+        armLRotX = lerp(armLRotX, -0.65, aBlend);
+        armLRotZ = lerp(armLRotZ, 0.42, aBlend);
+        armRRotX = lerp(armRRotX, 0.32, aBlend);
+        torsoLean = lerp(torsoLean, -0.34, aBlend);
+        break;
+      case 'reload':
+        armRRotX = lerp(armRRotX, -0.25 + pulse * 0.12, aBlend);
+        armRRotY = lerp(armRRotY, 0.34, aBlend);
+        armRRotZ = lerp(armRRotZ, 0.28, aBlend);
+        armLRotX = lerp(armLRotX, -0.58 + pulse * 0.42, aBlend);
+        armLRotY = lerp(armLRotY, 0.52, aBlend);
+        headPitch = lerp(headPitch, -0.22, aBlend);
+        break;
+      case 'weapon_swap':
+        armRRotX = lerp(armRRotX, -0.82 * pulse, aBlend);
+        armRRotZ = lerp(armRRotZ, -0.36 * pulse, aBlend);
+        armLRotX = lerp(armLRotX, -0.35 * pulse, aBlend);
+        torsoTwist = lerp(torsoTwist, -0.22 * pulse, aBlend);
+        break;
+      case 'melee':
+        armRRotX = lerp(armRRotX, 0.78 * pulse - 0.15, aBlend);
+        armRRotY = lerp(armRRotY, -0.65 + aPhase * 1.25, aBlend);
+        armRRotZ = lerp(armRRotZ, -0.45 * pulse, aBlend);
+        torsoTwist = lerp(torsoTwist, -0.42 + aPhase * 0.84, aBlend);
+        torsoLean = lerp(torsoLean, -0.24 * pulse, aBlend);
+        break;
+      case 'throw':
+        armLRotX = lerp(armLRotX, 1.35 - aPhase * 1.65, aBlend);
+        armLRotY = lerp(armLRotY, 0.18, aBlend);
+        armRRotX = lerp(armRRotX, -0.18, aBlend);
+        torsoTwist = lerp(torsoTwist, 0.35 - aPhase * 0.65, aBlend);
+        break;
+      case 'deploy':
+        weaponHolstered = aBlend > 0.35;
+        armLRotX = lerp(armLRotX, 0.52 + pulse * 0.18, aBlend);
+        armRRotX = lerp(armRRotX, 0.52 + pulse * 0.18, aBlend);
+        armLRotY = lerp(armLRotY, 0.24, aBlend);
+        armRRotY = lerp(armRRotY, -0.24, aBlend);
+        torsoLean = lerp(torsoLean, -0.24, aBlend);
+        headPitch = lerp(headPitch, -0.26, aBlend);
+        break;
+      case 'reinforce': {
+        weaponHolstered = aBlend > 0.35;
+        // 3-stage lift -> slide upward -> lever lock
+        const lift = aPhase < 0.35 ? -0.35 + aPhase * 2.2 : aPhase < 0.72 ? 0.42 + (aPhase - 0.35) * 2.4 : 1.15 - (aPhase - 0.72) * 2.2;
+        armLRotX = lerp(armLRotX, lift, aBlend);
+        armRRotX = lerp(armRRotX, lift + (aPhase >= 0.72 ? -0.45 : 0), aBlend);
+        armLRotY = lerp(armLRotY, 0.12, aBlend);
+        armRRotY = lerp(armRRotY, -0.12, aBlend);
+        torsoLean = lerp(torsoLean, aPhase < 0.35 ? -0.26 : 0.12, aBlend);
+        headPitch = lerp(headPitch, aPhase < 0.35 ? -0.2 : 0.28, aBlend);
+        break;
+      }
+      case 'barricade':
+        weaponHolstered = aBlend > 0.35;
+        armLRotX = lerp(armLRotX, 0.65, aBlend);
+        armRRotX = lerp(armRRotX, 0.55 + Math.abs(wave) * 0.55, aBlend);
+        armRRotZ = lerp(armRRotZ, -0.18 * wave, aBlend);
+        torsoLean = lerp(torsoLean, -0.12, aBlend);
+        break;
+      case 'plant':
+      case 'defuse':
+        weaponHolstered = aBlend > 0.35;
+        armLRotX = lerp(armLRotX, -0.42 + Math.sin(aPhase * Math.PI * 6) * 0.12, aBlend);
+        armRRotX = lerp(armRRotX, -0.42 - Math.sin(aPhase * Math.PI * 6) * 0.12, aBlend);
+        armLRotY = lerp(armLRotY, 0.38, aBlend);
+        armRRotY = lerp(armRRotY, -0.38, aBlend);
+        torsoLean = lerp(torsoLean, -0.48, aBlend);
+        headPitch = lerp(headPitch, -0.52, aBlend);
+        break;
+      case 'revive':
+        weaponHolstered = aBlend > 0.35;
+        armLRotX = lerp(armLRotX, -0.52 + pulse * 0.18, aBlend);
+        armRRotX = lerp(armRRotX, -0.52 + pulse * 0.18, aBlend);
+        armLRotY = lerp(armLRotY, 0.28, aBlend);
+        armRRotY = lerp(armRRotY, -0.28, aBlend);
+        torsoLean = lerp(torsoLean, -0.44, aBlend);
+        headPitch = lerp(headPitch, -0.45, aBlend);
+        break;
+      case 'dbno_crawl':
+        weaponHolstered = true;
+        extraBodyPitch = 1.05 * aBlend;
+        extraBodyOffsetY = 0.24 * aBlend;
+        legLRotX = lerp(legLRotX, 0.32 + wave * 0.16, aBlend);
+        legRRotX = lerp(legRRotX, 0.28 - wave * 0.16, aBlend);
+        kneeLRotX = lerp(kneeLRotX, 0.55, aBlend);
+        kneeRRotX = lerp(kneeRRotX, 0.48, aBlend);
+        armLRotX = lerp(armLRotX, -0.62, aBlend); // Clutching torso
+        armLRotY = lerp(armLRotY, 0.65, aBlend);
+        armRRotX = lerp(armRRotX, 0.45 + wave * 0.35, aBlend); // Dragging forward
+        headPitch = lerp(headPitch, -0.28, aBlend);
+        break;
+      case 'fire':
+      case 'aim':
+      case 'none':
+        break;
+    }
+  }
+
+  // Exact 1P-to-3P head eye parity calibration (<= 2 cm error across stand, crouch, prone, lean!)
+  const torsoRoll = clampedLean * (pBlend > 0.5 ? -0.18 : -0.30) + strafeBank;
+  const pelvisDropY = -effectiveCrouch * 0.22;
+  const bobY =
+    (pBlend > 0.5 ? 0.02 : 0.062) * Math.abs(sinStride) * speedFactor +
+    breath * 0.012 * (1 - speedFactor * 0.6);
+  const bodyPitch = Math.max(pBlend * (Math.PI * 0.46), extraBodyPitch);
+  const bodyOffsetY =
+    pBlend > 0.01
+      ? pBlend * (0.217 - Math.abs(clampedLean) * LEAN_DROP_Y)
+      : extraBodyOffsetY;
+
+  // Solve torsoOffsetX so world head-eye lateral displacement matches clampedLean * LEAN_MAX_LATERAL exactly
+  const desiredWorldEyeX = clampedLean * LEAN_MAX_LATERAL;
+  const torsoOffsetX =
+    desiredWorldEyeX / Math.max(0.5, stretchXZ) + Math.sin(torsoRoll) * HEAD_EYE_ABOVE_TORSO;
+
+  // Solve torsoOffsetY when standing/crouching (unpitched) so world head-eye Y matches 1P eye height + lean drop
+  let torsoOffsetY = 0;
+  if (pBlend < 0.05 && extraBodyPitch < 0.05 && Math.abs(verticalVelocity) < 0.25 && spawnElapsedSec >= 0.26) {
+    const baseEyeH =
+      effectiveCrouch > 0.01
+        ? lerp(PLAYER_EYE_HEIGHT, PLAYER_CROUCH_EYE_HEIGHT, effectiveCrouch)
+        : PLAYER_EYE_HEIGHT;
+    const targetWorldEyeY = baseEyeH - Math.abs(clampedLean) * LEAN_DROP_Y;
+    const currentUncompensatedWorldY =
+      stretchY * (bodyOffsetY + bobY + pelvisDropY + TORSO_BASE_Y + Math.cos(torsoRoll) * HEAD_EYE_ABOVE_TORSO);
+    torsoOffsetY = (targetWorldEyeY - currentUncompensatedWorldY) / Math.max(0.5, stretchY);
+  } else if (pBlend >= 0.95 && Math.abs(verticalVelocity) < 0.25 && spawnElapsedSec >= 0.26) {
+    const targetWorldEyeY = PLAYER_PRONE_EYE_HEIGHT - Math.abs(clampedLean) * LEAN_DROP_Y;
+    const cosP = Math.cos(bodyPitch);
+    const currentUncompensatedWorldY =
+      stretchY * (bodyOffsetY + bobY + pelvisDropY + (TORSO_BASE_Y + Math.cos(torsoRoll) * HEAD_EYE_ABOVE_TORSO) * cosP);
+    if (cosP > 0.05) {
+      torsoOffsetY = Math.max(
+        -0.35,
+        Math.min(0.35, (targetWorldEyeY - currentUncompensatedWorldY) / (Math.max(0.5, stretchY) * cosP))
+      );
+    }
+  }
+
+  const headEyeLocalPos = computeRigHeadEyeLocalPos({
+    torsoOffsetX,
+    torsoOffsetY,
+    torsoRoll,
+    pelvisDropY,
+    bobY,
+    bodyPitch,
+    bodyOffsetY,
+    scaleX: stretchXZ,
+    scaleY: stretchY,
+  });
+
   return {
     legSwing,
     legLRotX,
@@ -467,14 +806,20 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     kneeLRotX,
     kneeRRotX,
     armLRotX,
+    armLRotY,
+    armLRotZ,
     armRRotX,
+    armRRotY,
+    armRRotZ,
     headPitch,
     headYaw,
     weaponRecoilZ,
+    weaponHolstered,
     torsoTwist,
     torsoLean,
     torsoRoll,
     torsoOffsetX,
+    torsoOffsetY,
     pelvisDropY,
     bobY,
     bodyPitch,
@@ -485,6 +830,75 @@ export function computeCombatantPose(input: CombatantMotionInput): CombatantMoti
     koPitch: 0,
     koRoll: 0,
     koDropY: 0,
+    headEyeLocalPos,
     visible: true,
   };
+}
+
+/**
+ * Helper for the Pose Debug Viewer and Phase 7 unit tests: builds deterministic
+ * CombatantMotionInput for any of the 22 required 3P poses.
+ */
+export function buildPosePreviewInput(
+  poseId: CombatantPoseId,
+  timeSec = 0.5,
+  leanOverride?: number
+): CombatantMotionInput {
+  const base: CombatantMotionInput = {
+    stridePhase: 0,
+    horizontalSpeed: 0,
+    verticalVelocity: 0,
+    spawnElapsedSec: 1,
+    koElapsedSec: 0,
+    isDead: false,
+    lean: leanOverride ?? 0,
+    timeSec,
+  };
+  const phase = (timeSec * 0.65) % 1;
+  switch (poseId) {
+    case 'idle':
+      return base;
+    case 'walk':
+      return { ...base, stridePhase: timeSec * 6.5, horizontalSpeed: 3.6 };
+    case 'sprint':
+      return { ...base, stridePhase: timeSec * 10.5, horizontalSpeed: 5.4, sprinting: true };
+    case 'crouch':
+      return { ...base, crouching: true, crouchBlend: 1 };
+    case 'prone':
+      return { ...base, prone: true, proneBlend: 1 };
+    case 'lean':
+      return { ...base, lean: leanOverride !== undefined && Math.abs(leanOverride) > 0.05 ? leanOverride : 1 };
+    case 'vault':
+      return { ...base, actionPose: 'vault', actionBlend: 1, actionPhase: phase };
+    case 'rappel':
+      return { ...base, rappelling: true, verticalVelocity: 2.4 };
+    case 'aim':
+      return { ...base, aiming: true, actionPose: 'aim', actionBlend: 1 };
+    case 'fire':
+      return { ...base, aiming: true, actionPose: 'fire', actionBlend: 1, recoilKick: 0.75 };
+    case 'reload':
+      return { ...base, actionPose: 'reload', actionBlend: 1, actionPhase: phase };
+    case 'weapon_swap':
+      return { ...base, actionPose: 'weapon_swap', actionBlend: 1, actionPhase: phase };
+    case 'melee':
+      return { ...base, actionPose: 'melee', actionBlend: 1, actionPhase: phase };
+    case 'throw':
+      return { ...base, actionPose: 'throw', actionBlend: 1, actionPhase: phase };
+    case 'deploy':
+      return { ...base, actionPose: 'deploy', actionBlend: 1, actionPhase: phase };
+    case 'reinforce':
+      return { ...base, actionPose: 'reinforce', actionBlend: 1, actionPhase: phase };
+    case 'barricade':
+      return { ...base, actionPose: 'barricade', actionBlend: 1, actionPhase: phase };
+    case 'plant':
+      return { ...base, actionPose: 'plant', actionBlend: 1, actionPhase: phase, crouching: true, crouchBlend: 1 };
+    case 'defuse':
+      return { ...base, actionPose: 'defuse', actionBlend: 1, actionPhase: phase, crouching: true, crouchBlend: 1 };
+    case 'dbno_crawl':
+      return { ...base, downed: true, actionPose: 'dbno_crawl', actionBlend: 1, actionPhase: phase };
+    case 'revive':
+      return { ...base, actionPose: 'revive', actionBlend: 1, actionPhase: phase, crouching: true, crouchBlend: 1 };
+    case 'death':
+      return { ...base, isDead: true, koElapsedSec: 0.28 };
+  }
 }

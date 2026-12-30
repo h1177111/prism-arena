@@ -1803,6 +1803,12 @@ export interface CombatantRig {
   sonarBeacon: THREE.Mesh;
   fallbackBody: THREE.Group;
   setOperatorKit: (operatorId: OperatorId) => void;
+  setLodTier: (tier: 0 | 1 | 2) => void;
+}
+
+export function updateCombatantRigLod(rig: CombatantRig, distMeters: number): void {
+  const tier: 0 | 1 | 2 = distMeters < 18 ? 0 : distMeters < 36 ? 1 : 2;
+  rig.setLodTier(tier);
 }
 
 export function applyCombatantHitFlash(
@@ -2385,6 +2391,23 @@ export function buildCombatantRig(
     setOperatorKit(operatorId);
   }
 
+  let currentLodTier: 0 | 1 | 2 = 0;
+  const setLodTier = (tier: 0 | 1 | 2) => {
+    if (tier === currentLodTier) return;
+    currentLodTier = tier;
+    // Tier 0 (<18m): Full detail with operator kit & fine attachments
+    // Tier 1 (18-36m): Hide fine weapon mods / kit sub-details
+    // Tier 2 (>36m): Distant silhouette (hide kit attachments & muzzle/shield micro rings)
+    for (const node of activeKitNodes) {
+      if (node.name === 'TowerShield') continue;
+      if (node.name === 'WeaponMod') {
+        node.visible = tier === 0;
+      } else {
+        node.visible = tier <= 1;
+      }
+    }
+  };
+
   return {
     root,
     bodyPivot,
@@ -2408,6 +2431,7 @@ export function buildCombatantRig(
     sonarBeacon,
     fallbackBody,
     setOperatorKit,
+    setLodTier,
   };
 }
 
