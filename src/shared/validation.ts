@@ -417,6 +417,32 @@ export function validateClientMessage(raw: unknown): ClientMessage | null {
       };
     }
 
+    case 'chat': {
+      if (msg.channel !== 'team' && msg.channel !== 'all') return null;
+      if (typeof msg.text !== 'string') return null;
+      const text = msg.text.trim().slice(0, 140);
+      if (text.length === 0) return null;
+      return {
+        type: 'chat',
+        channel: msg.channel,
+        text,
+      };
+    }
+
+    case 'report_player': {
+      if (typeof msg.targetPlayerId !== 'string' || msg.targetPlayerId.length === 0 || msg.targetPlayerId.length > 48) {
+        return null;
+      }
+      if (msg.reason !== 'toxic_chat' && msg.reason !== 'cheating' && msg.reason !== 'griefing') {
+        return null;
+      }
+      return {
+        type: 'report_player',
+        targetPlayerId: msg.targetPlayerId,
+        reason: msg.reason,
+      };
+    }
+
     case 'restart': {
       if (msg.mode !== undefined && (typeof msg.mode !== 'string' || !VALID_MODES.has(msg.mode))) {
         return null;

@@ -411,6 +411,18 @@ export interface LobbyStateSnapshot {
   selectedSitePairId: string;
 }
 
+export type ReportReason = 'toxic_chat' | 'cheating' | 'griefing';
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  team: TeamId;
+  channel: 'team' | 'all';
+  text: string;
+  timestamp: number;
+}
+
 export interface BeamEvent {
   id: string;
   shooterId: string;
@@ -630,6 +642,16 @@ export type ClientMessage =
       gadgetId?: string;
     }
   | {
+      type: 'chat';
+      channel: 'team' | 'all';
+      text: string;
+    }
+  | {
+      type: 'report_player';
+      targetPlayerId: string;
+      reason: ReportReason;
+    }
+  | {
       type: 'restart';
       mode?: GameMode;
       mapId?: MapId;
@@ -707,4 +729,13 @@ export type ServerMessage =
       y?: number;
       z?: number;
       label?: string;
+    }
+  | {
+      type: 'chat';
+      message: ChatMessage;
+    }
+  | {
+      type: 'report_ack';
+      targetPlayerId: string;
+      reason: ReportReason;
     };

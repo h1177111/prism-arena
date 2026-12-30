@@ -13,6 +13,8 @@ interface TitleOverlayProps {
   operatorId: OperatorId;
   onSelectTab: (tab: 'combat' | 'operators') => void;
   onOpenRange: () => void;
+  onOpenSettings?: () => void;
+  onOpenTutorial?: () => void;
   onStart: (roomOpts?: { createPrivate?: boolean; roomCode?: string }) => void;
   activeCombatants: number;
   touchEnabled: boolean;
@@ -29,6 +31,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   operatorId,
   onSelectTab,
   onOpenRange,
+  onOpenSettings,
+  onOpenTutorial,
   onStart,
   activeCombatants,
   touchEnabled,
@@ -231,14 +235,34 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="title-open-range-btn"
-              onClick={onOpenRange}
-              className="px-2.5 py-1.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border border-cyan-400/60 bg-[#0d1d2e] text-cyan-200 hover:border-cyan-300 sci-chamfer-sm cursor-pointer shrink-0 whitespace-nowrap"
-            >
-              Test Range
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenTutorial && (
+                <button
+                  type="button"
+                  onClick={onOpenTutorial}
+                  className="px-2 py-1.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border border-amber-400/60 bg-[#1a150b] text-amber-200 hover:border-amber-300 sci-chamfer-sm cursor-pointer whitespace-nowrap"
+                >
+                  Tutorial
+                </button>
+              )}
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="px-2 py-1.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border border-slate-500/70 bg-[#0d1424] text-slate-200 hover:border-cyan-300 sci-chamfer-sm cursor-pointer whitespace-nowrap"
+                >
+                  Settings
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="title-open-range-btn"
+                onClick={onOpenRange}
+                className="px-2.5 py-1.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border border-cyan-400/60 bg-[#0d1d2e] text-cyan-200 hover:border-cyan-300 sci-chamfer-sm cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                Test Range
+              </button>
+            </div>
           </div>
 
           <button

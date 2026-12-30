@@ -19,18 +19,26 @@ import {
 import { DEFAULT_MAP_ID } from './shared/maps.ts';
 import type { OperatorId } from './shared/operators.ts';
 import { DEFAULT_ATTACHMENTS, type WeaponAttachments } from './shared/gunplay.ts';
+import {
+  loadSettings,
+  saveSettings,
+  type UserSettings,
+} from './shared/settings.ts';
 import type {
+  ChatMessage,
   ClientMessage,
   EliminationEvent,
   GameMode,
   GamePhase,
   MapId,
   MatchSnapshot,
+  ReportReason,
   SecondaryGadgetId,
   ServerMessage,
   TeamId,
   WeaponId,
 } from './shared/types.ts';
+import { SettingsModal, TutorialModal } from './components/SettingsTutorialModals.tsx';
 
 const INITIAL_HUD: EngineHudFrame = {
   mapId: DEFAULT_MAP_ID,
@@ -55,6 +63,10 @@ const INITIAL_HUD: EngineHudFrame = {
   shakeRot: 0,
   damageFlashAlpha: 0,
   damagePulseSeq: 0,
+  damageArcAlpha: 0,
+  damageArcAngleDeg: 0,
+  spectatingName: null,
+  replayOverlay: null,
   alive: true,
   eliminated: false,
   respawnSec: 0,
@@ -160,6 +172,13 @@ export default function App() {
   const [hud, setHud] = useState<EngineHudFrame>(INITIAL_HUD);
   const [rangeStats, setRangeStats] = useState<RangeHudStats>(INITIAL_RANGE_STATS);
   const [killFeed, setKillFeed] = useState<EliminationEvent[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [mutedChatIds, setMutedChatIds] = useState<Set<string>>(() => new Set());
+  const [mutedVoiceIds, setMutedVoiceIds] = useState<Set<string>>(() => new Set());
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
+  const [showSettings, setShowSettings] = useState(false);
+  const [showTutorial, setShowTutorial] = useState(false);
   const [tacticalBanner, setTacticalBanner] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [touchEnabled, setTouchEnabled] = useState(() => detectTouchEnvironment());
@@ -292,6 +311,10 @@ export default function App() {
         if (msg.label) {
           showBanner(msg.label);
         }
+      } else if (msg.type === 'chat') {
+        setChatMessages((prev) => [...prev, msg.message].slice(-24));
+      } else if (msg.type === 'report_ack') {
+        showBanner(`Report submitted (${msg.reason.replace('_', ' ')})`);
       }
     },
     [showBanner, syncPhaseFromSnapshot]
@@ -369,6 +392,44 @@ export default function App() {
     },
     [sendMessage]
   );
+
+  const handleUpdateSettings = useCallback((next: UserSettings) => {
+    setSettings(next);
+    saveSettings(next);
+    engineRef.current?.applySettings(next);
+  }, []);
+
+  const handleSendChat = useCallback(
+    (channel: 'team' | 'all', text: string) => {
+      sendMessage({ type: 'chat', channel, text });
+    },
+    [sendMessage]
+  );
+
+  const handleReportPlayer = useCallback(
+    (targetPlayerId: string, reason: ReportReason) => {
+      sendMessage({ type: 'report_player', targetPlayerId, reason });
+    },
+    [sendMessage]
+  );
+
+  const handleToggleMuteChat = useCallback((pid: string) => {
+    setMutedChatIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(pid)) next.delete(pid);
+      else next.add(pid);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMuteVoice = useCallback((pid: string) => {
+    setMutedVoiceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(pid)) next.delete(pid);
+      else next.add(pid);
+      return next;
+    });
+  }, []);
 
   const handleSelectLoadout = useCallback(
     (
@@ -781,6 +842,8 @@ export default function App() {
           operatorId={operatorId}
           onSelectTab={handleSelectTopTab}
           onOpenRange={handleEnterRange}
+          onOpenSettings={() => setShowSettings(true)}
+          onOpenTutorial={() => setShowTutorial(true)}
           onStart={startGame}
           activeCombatants={snapshot?.players.length ?? 16}
           touchEnabled={touchEnabled}
@@ -846,6 +909,12 @@ export default function App() {
           localPlayerId={localPlayerId}
           killFeed={killFeed}
           tacticalBanner={tacticalBanner}
+          chatMessages={chatMessages}
+          mutedChatIds={mutedChatIds}
+          voiceMuted={voiceMuted}
+          colorBlindMode={settings.colorBlindMode}
+          onToggleVoiceMute={() => setVoiceMuted((v) => !v)}
+          onSendChat={handleSendChat}
           muted={muted}
           touchEnabled={touchEnabled}
           onToggleMute={handleToggleMute}
@@ -872,6 +941,11 @@ export default function App() {
         <ScoreboardOverlay
           snapshot={snapshot}
           localPlayerId={localPlayerId}
+          mutedChatIds={mutedChatIds}
+          mutedVoiceIds={mutedVoiceIds}
+          onToggleMuteChat={handleToggleMuteChat}
+          onToggleMuteVoice={handleToggleMuteVoice}
+          onReportPlayer={handleReportPlayer}
           onClose={() => setShowScoreboard(false)}
         />
       )}
@@ -880,7 +954,23 @@ export default function App() {
         <PauseModal
           onResume={() => setPhase('playing')}
           onRestart={handleRestartMatch}
+          onOpenSettings={() => setShowSettings(true)}
           onExitTitle={() => setPhase('title')}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onChange={handleUpdateSettings}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+
+      {showTutorial && (
+        <TutorialModal
+          onClose={() => setShowTutorial(false)}
+          onOpenRange={handleEnterRange}
         />
       )}
 

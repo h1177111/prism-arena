@@ -262,6 +262,7 @@ interface InternalPlayer extends PlayerState {
   droneCharges: number;
   placeableCameras: number;
   flashedUntil: number;
+  lastChatAt: number;
   bot?: BotBrain;
   spawnIndex: number;
   pendingOperatorId?: OperatorId;
@@ -335,6 +336,12 @@ export class ArenaSimulation {
     cobalt: new Set(),
     crimson: new Set(),
   };
+  private playerReports: Array<{
+    reporterId: string;
+    targetPlayerId: string;
+    reason: string;
+    timestamp: number;
+  }> = [];
   private sonarPulses: SonarPingSnapshot[] = [];
   private interactHeld = new Map<string, boolean>();
 
@@ -990,6 +997,7 @@ export class ArenaSimulation {
       droneCharges: this.mode === 'tactical' && team === this.attackingTeam ? 2 : 0,
       placeableCameras: this.mode === 'tactical' && team === this.defendingTeam ? 1 : 0,
       flashedUntil: 0,
+      lastChatAt: 0,
       spawnIndex: 0,
     };
     this.respawnPlayer(player, 0, now);
@@ -1230,6 +1238,48 @@ export class ArenaSimulation {
     if (msg.type === 'pickup_gadget') {
       if (this.mode !== 'tactical' || this.lobbyStage !== 'live' || player.eliminated || player.downed) return;
       this.handlePickupGadget(player, msg.gadgetId, now);
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      if (now - player.lastChatAt < 750) return;
+      player.lastChatAt = now;
+      const chatMsg = {
+        id: `chat-${this.nextEntitySeq++}`,
+        senderId: player.id,
+        senderName: player.name,
+        team: player.team,
+        channel: msg.channel,
+        text: msg.text,
+        timestamp: now,
+      };
+      if (msg.channel === 'team') {
+        for (const p of this.players.values()) {
+          if (!p.isBot && p.team === player.team) {
+            this.sink.sendToPlayer(p.id, { type: 'chat', message: chatMsg });
+          }
+        }
+      } else {
+        this.sink.broadcast({ type: 'chat', message: chatMsg });
+      }
+      return;
+    }
+
+    if (msg.type === 'report_player') {
+      if (msg.targetPlayerId === player.id) return;
+      if (!this.players.has(msg.targetPlayerId)) return;
+      this.playerReports.push({
+        reporterId: player.id,
+        targetPlayerId: msg.targetPlayerId,
+        reason: msg.reason,
+        timestamp: now,
+      });
+      if (this.playerReports.length > 200) this.playerReports.shift();
+      this.sink.sendToPlayer(player.id, {
+        type: 'report_ack',
+        targetPlayerId: msg.targetPlayerId,
+        reason: msg.reason,
+      });
       return;
     }
 
@@ -4603,6 +4653,7 @@ export class ArenaSimulation {
             droneCharges: this.mode === 'tactical' && isAttacker ? 2 : 0,
             placeableCameras: this.mode === 'tactical' && !isAttacker ? 1 : 0,
             flashedUntil: 0,
+            lastChatAt: 0,
             spawnIndex: spawnIdx,
             bot: {
               archetype: spec.archetype,

@@ -3,11 +3,13 @@ import { ARENA_HALF_SIZE } from '../shared/arena.ts';
 import { getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS } from '../shared/operators.ts';
 import type {
+  ChatMessage,
   EliminationEvent,
   MapId,
   MatchSnapshot,
   WeaponId,
 } from '../shared/types.ts';
+import type { ColorBlindMode } from '../shared/settings.ts';
 import { WEAPONS } from '../shared/types.ts';
 import type { EngineHudFrame } from '../game/LaserArenaEngine.ts';
 import { TouchControls } from './TouchControls.tsx';
@@ -18,6 +20,12 @@ interface GameHudProps {
   localPlayerId: string | null;
   killFeed: EliminationEvent[];
   tacticalBanner: string | null;
+  chatMessages?: ChatMessage[];
+  mutedChatIds?: ReadonlySet<string>;
+  voiceMuted?: boolean;
+  colorBlindMode?: ColorBlindMode;
+  onToggleVoiceMute?: () => void;
+  onSendChat?: (channel: 'team' | 'all', text: string) => void;
   muted: boolean;
   touchEnabled: boolean;
   onToggleMute: () => void;
@@ -103,6 +111,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
   localPlayerId,
   killFeed,
   tacticalBanner,
+  chatMessages = [],
+  mutedChatIds,
+  voiceMuted = false,
+  onToggleVoiceMute,
+  onSendChat,
   muted,
   touchEnabled,
   onToggleMute,
@@ -201,9 +214,147 @@ export const GameHud: React.FC<GameHudProps> = React.memo(function GameHud({
           : 'anim-hitmarker-hull';
 
   const crosshairPulse = hud.hitPulseAlpha > 0.04;
+  const [chatOpen, setChatOpen] = React.useState(false);
+  const [chatChannel, setChatChannel] = React.useState<'team' | 'all'>('team');
+  const [chatDraft, setChatDraft] = React.useState('');
+
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Enter' && !chatOpen) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        setChatOpen(true);
+      } else if (e.code === 'Escape' && chatOpen) {
+        setChatOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chatOpen]);
+
+  const visibleChat = chatMessages
+    .filter((m) => !mutedChatIds?.has(m.senderId))
+    .slice(-5);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
+      {/* Directional Damage Arc Indicator around center reticle (350ms fade) */}
+      {hud.damageArcAlpha > 0.04 && (
+        <div
+          className="fixed inset-0 z-15 pointer-events-none flex items-center justify-center"
+          style={{ opacity: hud.damageArcAlpha }}
+        >
+          <svg
+            viewBox="0 0 180 180"
+            className="w-44 h-44"
+            style={{ transform: `rotate(${hud.damageArcAngleDeg}deg)` }}
+          >
+            <path
+              d="M 54 22 A 76 76 0 0 1 126 22"
+              fill="none"
+              stroke="#f43f5e"
+              strokeWidth="6"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+      )}
+
+      {/* Killcam / End-of-Round Replay Cinema Strip */}
+      {hud.replayOverlay && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-25 px-5 py-2 sci-panel sci-chamfer-sm border border-rose-500/80 bg-[#090d18]/92 text-center">
+          <div className="text-[10px] font-mono-num uppercase tracking-widest text-rose-300 font-bold">
+            {hud.replayOverlay.kind === 'killcam' ? 'KILLCAM REPLAY' : 'END OF ROUND REPLAY'} ·{' '}
+            {hud.replayOverlay.remainingSec}s
+          </div>
+          <div className="text-xs font-display font-semibold text-slate-100 mt-0.5">
+            {hud.replayOverlay.killerName} → {hud.replayOverlay.victimName} ({WEAPONS[hud.replayOverlay.weapon].name})
+          </div>
+          {hud.replayOverlay.kind === 'killcam' && (
+            <div className="text-[9px] font-mono-num text-slate-400 mt-0.5">[SPACE] Skip to Spectate</div>
+          )}
+        </div>
+      )}
+
+      {/* Spectating Teammate Bar */}
+      {hud.spectatingName && !hud.replayOverlay && hud.obsCamMode === 'none' && (
+        <div className="fixed bottom-32 left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 sci-panel sci-chamfer-sm border border-amber-400/70 text-[11px] font-mono-num text-amber-200">
+          SPECTATING {hud.spectatingName.toUpperCase()} · [Q/E] SWITCH TEAMMATE · [5] CAMS/DRONES
+        </div>
+      )}
+
+      {/* Compact Text & Team Voice Chat Feed (Bottom-Left above HP, center-safe) */}
+      <div className="fixed bottom-28 left-2.5 sm:left-4 z-20 w-64 sm:w-72 flex flex-col gap-1 pointer-events-auto">
+        {visibleChat.length > 0 && (
+          <div className="space-y-0.5 bg-[#070b14]/75 border border-slate-800/70 px-2 py-1 rounded text-[10px] font-mono-num">
+            {visibleChat.map((m) => (
+              <div key={m.id} className="truncate">
+                <span className={m.channel === 'team' ? 'text-cyan-300' : 'text-amber-300'}>
+                  [{m.channel.toUpperCase()}] {m.senderName}:
+                </span>{' '}
+                <span className="text-slate-200">{m.text}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="flex items-center gap-1">
+          {onToggleVoiceMute && (
+            <button
+              type="button"
+              onClick={onToggleVoiceMute}
+              className={`px-2 py-0.5 text-[9px] font-mono-num border sci-chamfer-sm cursor-pointer ${
+                voiceMuted
+                  ? 'border-rose-500/70 bg-rose-950/70 text-rose-200'
+                  : 'border-emerald-500/70 bg-emerald-950/60 text-emerald-200'
+              }`}
+            >
+              {voiceMuted ? 'VOICE MUTED' : 'TEAM MIC ON'}
+            </button>
+          )}
+          {onSendChat && !chatOpen && (
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              className="px-2 py-0.5 text-[9px] font-mono-num border border-slate-700 bg-[#0b111e]/85 text-slate-300 hover:border-cyan-400 sci-chamfer-sm cursor-pointer"
+            >
+              [ENTER] CHAT
+            </button>
+          )}
+        </div>
+        {chatOpen && onSendChat && (
+          <form
+            className="flex items-center gap-1 bg-[#090f1d]/95 border border-cyan-500/70 p-1 rounded"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = chatDraft.trim();
+              if (clean.length > 0) {
+                onSendChat(chatChannel, clean);
+              }
+              setChatDraft('');
+              setChatOpen(false);
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setChatChannel((c) => (c === 'team' ? 'all' : 'team'))}
+              className="px-1.5 py-0.5 text-[9px] font-mono-num uppercase border border-slate-600 text-cyan-300 cursor-pointer"
+            >
+              {chatChannel}
+            </button>
+            <input
+              autoFocus
+              type="text"
+              maxLength={140}
+              value={chatDraft}
+              onChange={(e) => setChatDraft(e.target.value)}
+              placeholder="Message..."
+              className="flex-1 bg-transparent text-[11px] text-slate-100 outline-none px-1"
+            />
+          </form>
+        )}
+      </div>
+
       {/* Flashbang Whiteout Overlay */}
       {hud.flashedAlpha > 0.02 && (
         <div

@@ -37,6 +37,13 @@ import {
 } from '../shared/gunplay.ts';
 import { isDefenderPickupableGadget } from '../shared/gadgets.ts';
 import { computeAudioOcclusion, resolveSurfaceMaterial } from '../shared/intel.ts';
+import {
+  ReplayRecorder,
+  computeDamageArcAngleDeg,
+  sampleClipPose,
+  type KillcamClip,
+} from '../shared/replay.ts';
+import { DEFAULT_SETTINGS, type UserSettings } from '../shared/settings.ts';
 import { DEFAULT_MAP_ID, getMapDefinition } from '../shared/maps.ts';
 import { OPERATORS, type OperatorId } from '../shared/operators.ts';
 import { findVisibleCameraTargets, getMapSecurityCameras } from '../shared/siegeCameras.ts';
@@ -221,6 +228,17 @@ export interface EngineHudFrame {
   shakeRot: number;
   damageFlashAlpha: number;
   damagePulseSeq: number;
+  damageArcAlpha: number;
+  damageArcAngleDeg: number;
+  spectatingName: string | null;
+  replayOverlay: {
+    kind: 'killcam' | 'round_replay';
+    killerName: string;
+    victimName: string;
+    weapon: WeaponId;
+    headshot?: boolean;
+    remainingSec: number;
+  } | null;
   alive: boolean;
   eliminated: boolean;
   respawnSec: number;
@@ -507,6 +525,13 @@ export class LaserArenaEngine {
   private hitPulseAlpha = 0;
   private damageFlashAlpha = 0;
   private damagePulseSeq = 0;
+  private damageArcAlpha = 0;
+  private damageArcAngleDeg = 0;
+  private userSettings: UserSettings = DEFAULT_SETTINGS;
+  private replayRecorder = new ReplayRecorder();
+  private activeReplay: KillcamClip | null = null;
+  private lastRoundElim: EliminationEvent | null = null;
+  private spectateIndex = 0;
 
   // Timing
   private lastFrameMs = performance.now();
@@ -905,21 +930,22 @@ export class LaserArenaEngine {
     const dy = Math.max(-140, Math.min(140, rawDy));
 
     if (this.obsCamMode === 'drone') {
-      const sens = 0.0028;
+      const sens = 0.0028 * this.userSettings.droneSensitivity;
       this.droneYaw -= dx * sens;
       this.dronePitch = Math.max(-0.55, Math.min(0.65, this.dronePitch - dy * sens));
       return;
     }
     if (this.obsCamMode === 'cctv') {
-      const sens = 0.0024;
+      const sens = 0.0024 * this.userSettings.droneSensitivity;
       this.obsCamYawOffset = Math.max(-1.25, Math.min(1.25, this.obsCamYawOffset - dx * sens));
       this.obsCamPitchOffset = Math.max(-0.48, Math.min(0.45, this.obsCamPitchOffset - dy * sens));
       return;
     }
 
-    // Dampen look sensitivity cleanly when Aiming Down Sights (R6 Siege precision optic tracking)
-    const adsSensScale = 1 - this.adsBlend * (this.currentWeapon === 'rail' ? 0.52 : 0.42);
-    const sensitivity = 0.0024 * adsSensScale;
+    // Dampen look sensitivity cleanly when Aiming Down Sights + apply saved Hip/ADS settings
+    const adsSensScale =
+      1 - this.adsBlend * (1 - this.userSettings.adsSensitivity * (this.currentWeapon === 'rail' ? 0.72 : 0.85));
+    const sensitivity = 0.0024 * this.userSettings.hipSensitivity * adsSensScale;
     this.yaw -= dx * sensitivity;
     this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch - dy * sensitivity));
     this.lookSwayX = Math.max(-0.045, Math.min(0.045, this.lookSwayX - dx * 0.00028 * adsSensScale));
@@ -933,6 +959,23 @@ export class LaserArenaEngine {
 
     this.keys.add(e.code);
 
+    if (e.code === 'Space' && this.activeReplay?.kind === 'killcam' && !e.repeat) {
+      this.activeReplay = null;
+      return;
+    }
+    if (
+      (e.code === 'KeyQ' || e.code === 'ArrowLeft' || e.code === 'KeyE' || e.code === 'ArrowRight') &&
+      !e.repeat &&
+      this.obsCamMode === 'none'
+    ) {
+      const meSpec = this.localPlayerId ? this.snapshotPlayerMap.get(this.localPlayerId) : undefined;
+      if (meSpec?.eliminated && this.latestSnapshot?.mode === 'tactical') {
+        const delta = e.code === 'KeyQ' || e.code === 'ArrowLeft' ? -1 : 1;
+        this.spectateIndex = (this.spectateIndex + delta + 16) % 16;
+        this.pushHudFrame();
+        return;
+      }
+    }
     if ((e.code === 'Digit5' || e.code === 'KeyT') && !e.repeat) {
       e.preventDefault();
       this.toggleObsCamera();
@@ -1433,6 +1476,12 @@ export class LaserArenaEngine {
     return true;
   }
 
+  public applySettings(next: UserSettings): void {
+    this.userSettings = next;
+    this.camera.fov = next.fov;
+    this.camera.updateProjectionMatrix();
+  }
+
   public setInteractHeld(active: boolean): void {
     if (this.phase !== 'playing' && active) return;
     if (active && this.tryToggleRappel()) return;
@@ -1806,6 +1855,44 @@ export class LaserArenaEngine {
         }
         this.wasLocalDead = isDead;
       }
+    }
+
+    const recordNow = Date.now();
+    for (const p of snapshot.players) {
+      if (!p.eliminated && p.deadUntil <= recordNow) {
+        this.replayRecorder.record({
+          time: recordNow,
+          playerId: p.id,
+          x: p.x,
+          y: p.y + getEyeHeightForStance(p.crouching, p.prone),
+          z: p.z,
+          yaw: p.yaw,
+          pitch: p.pitch,
+        });
+      }
+    }
+    if (isNewRoundStart || prevMatchId !== snapshot.matchId) {
+      this.activeReplay = null;
+      this.lastRoundElim = null;
+    }
+    if (
+      snapshot.mode === 'tactical' &&
+      snapshot.tactical?.roundPhase === 'round_end' &&
+      this.lastRoundElim &&
+      !this.activeReplay
+    ) {
+      const ev = this.lastRoundElim;
+      this.lastRoundElim = null;
+      this.activeReplay = this.replayRecorder.createClip(
+        'round_replay',
+        ev.killerId,
+        ev.killerName,
+        ev.victimName,
+        ev.weapon,
+        false,
+        performance.now(),
+        5500
+      );
     }
 
     // Reconcile destructible glass panes, re-barricaded windows/doorways, soft walls/floors, hatches, lights & steel reinforcements
@@ -2324,6 +2411,16 @@ export class LaserArenaEngine {
       this.hudShakeY = immediateShake.hudY;
       this.hudShakeRot = immediateShake.hudRotDeg;
       const attacker = this.snapshotPlayerMap.get(attackerId);
+      if (attacker && attackerId !== this.localPlayerId) {
+        this.damageArcAngleDeg = computeDamageArcAngleDeg(
+          this.px,
+          this.pz,
+          this.yaw,
+          attacker.x,
+          attacker.z
+        );
+        this.damageArcAlpha = 1.0;
+      }
       const dmgPan = attacker
         ? computeSpatialAudio(this.px, this.pz, this.yaw, attacker.x, attacker.z, 45).pan
         : 0;
@@ -2360,8 +2457,25 @@ export class LaserArenaEngine {
     }
   }
 
-  public handleEliminationEvent(_ev: EliminationEvent): void {
-    // Visual particles & audio handled via hit/beam events
+  public handleEliminationEvent(ev: EliminationEvent): void {
+    this.lastRoundElim = ev;
+    if (
+      this.latestSnapshot?.mode === 'tactical' &&
+      this.localPlayerId &&
+      ev.victimId === this.localPlayerId &&
+      ev.killerId !== this.localPlayerId
+    ) {
+      this.activeReplay = this.replayRecorder.createClip(
+        'killcam',
+        ev.killerId,
+        ev.killerName,
+        ev.victimName,
+        ev.weapon,
+        false,
+        performance.now(),
+        4500
+      );
+    }
   }
 
   public handleExplosionEvent(ev: ExplosionEvent): void {
@@ -3353,6 +3467,10 @@ export class LaserArenaEngine {
     this.hitmarkerAlpha = Math.max(0, this.hitmarkerAlpha - dt * 3.8);
     this.hitPulseAlpha = Math.max(0, this.hitPulseAlpha - dt * 3.2);
     this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - dt * 2.9);
+    this.damageArcAlpha = Math.max(0, this.damageArcAlpha - dt * 2.85);
+    if (this.activeReplay && now >= this.activeReplay.startedAt + this.activeReplay.durationMs) {
+      this.activeReplay = null;
+    }
     this.trauma = Math.max(0, this.trauma - dt * 2.5);
     this.hitFovKick = THREE.MathUtils.damp(this.hitFovKick, 0, 12, dt);
     this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 17, dt);
@@ -3906,8 +4024,8 @@ export class LaserArenaEngine {
           this.tryFireWeapon();
         }
 
-        // Dynamic Tactical FOV: attachment sight zoom multiplier + sprint widen
-        const baseFov = sprinting && moveFwd > 0.25 ? 79 : 74;
+        // Dynamic Tactical FOV: saved user FOV + attachment sight zoom multiplier + sprint widen
+        const baseFov = sprinting && moveFwd > 0.25 ? Math.min(95, this.userSettings.fov + 5) : this.userSettings.fov;
         const sightFovMult =
           this.latestSnapshot?.mode === 'tactical'
             ? SIGHT_SPECS[meAttachments.sight].fovMult
@@ -3995,7 +4113,28 @@ export class LaserArenaEngine {
     this.hudShakeY = shake.hudY;
     this.hudShakeRot = shake.hudRotDeg;
 
-    if (this.obsCamMode === 'drone') {
+    const replayPose = this.activeReplay ? sampleClipPose(this.activeReplay, now) : null;
+    const livingTeammates =
+      isDead && this.latestSnapshot?.mode === 'tactical' && me
+        ? this.latestSnapshot.players.filter(
+            (p) => p.team === me.team && p.id !== me.id && !p.eliminated && p.deadUntil <= nowEpoch
+          )
+        : [];
+    const spectatedAlly =
+      livingTeammates.length > 0 && this.obsCamMode === 'none' && !replayPose
+        ? livingTeammates[this.spectateIndex % livingTeammates.length]
+        : null;
+
+    if (replayPose) {
+      this.camera.position.set(replayPose.x, replayPose.y, replayPose.z);
+      _euler.set(replayPose.pitch, replayPose.yaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+    } else if (spectatedAlly) {
+      const allyEye = getEyeHeightForStance(spectatedAlly.crouching, spectatedAlly.prone);
+      this.camera.position.set(spectatedAlly.x, spectatedAlly.y + allyEye, spectatedAlly.z);
+      _euler.set(spectatedAlly.pitch, spectatedAlly.yaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+    } else if (this.obsCamMode === 'drone') {
       if (Math.abs(this.camera.fov - 86) > 0.2) {
         this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 86, 14, stepDt);
         this.camera.updateProjectionMatrix();
@@ -4381,6 +4520,28 @@ export class LaserArenaEngine {
       shakeRot: this.hudShakeRot,
       damageFlashAlpha: this.damageFlashAlpha,
       damagePulseSeq: this.damagePulseSeq,
+      damageArcAlpha: Number(this.damageArcAlpha.toFixed(3)),
+      damageArcAngleDeg: Math.round(this.damageArcAngleDeg),
+      spectatingName: (() => {
+        if (!eliminated || this.obsCamMode !== 'none' || this.activeReplay || !me || !this.latestSnapshot) return null;
+        const mates = this.latestSnapshot.players.filter(
+          (p) => p.team === me.team && p.id !== me.id && !p.eliminated && p.deadUntil <= nowEpoch
+        );
+        return mates.length > 0 ? mates[this.spectateIndex % mates.length].name : null;
+      })(),
+      replayOverlay: this.activeReplay
+        ? {
+            kind: this.activeReplay.kind,
+            killerName: this.activeReplay.killerName,
+            victimName: this.activeReplay.victimName,
+            weapon: this.activeReplay.weapon,
+            headshot: this.activeReplay.headshot,
+            remainingSec: Math.max(
+              0,
+              Math.ceil((this.activeReplay.startedAt + this.activeReplay.durationMs - performance.now()) / 1000)
+            ),
+          }
+        : null,
       alive,
       eliminated,
       respawnSec: alive || eliminated ? 0 : Math.ceil((deadUntil - nowEpoch) / 1000),

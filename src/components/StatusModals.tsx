@@ -1,16 +1,18 @@
 import React from 'react';
 import { OPERATORS } from '../shared/operators.ts';
-import type { MatchSnapshot } from '../shared/types.ts';
+import type { MatchSnapshot, ReportReason } from '../shared/types.ts';
 
 interface PauseModalProps {
   onResume: () => void;
   onRestart: () => void;
+  onOpenSettings?: () => void;
   onExitTitle: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onRestart,
+  onOpenSettings,
   onExitTitle,
 }) => {
   return (
@@ -34,6 +36,15 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           >
             Resume Match
           </button>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-cyan-200 bg-[#0d1728] hover:border-cyan-400 border border-cyan-500/60 sci-chamfer-sm transition-all duration-150 cursor-pointer"
+            >
+              Settings & Controls
+            </button>
+          )}
           <button
             type="button"
             onClick={onRestart}
@@ -57,12 +68,22 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 interface ScoreboardOverlayProps {
   snapshot: MatchSnapshot;
   localPlayerId: string | null;
+  mutedChatIds?: ReadonlySet<string>;
+  mutedVoiceIds?: ReadonlySet<string>;
+  onToggleMuteChat?: (playerId: string) => void;
+  onToggleMuteVoice?: (playerId: string) => void;
+  onReportPlayer?: (playerId: string, reason: ReportReason) => void;
   onClose: () => void;
 }
 
 export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
   snapshot,
   localPlayerId,
+  mutedChatIds,
+  mutedVoiceIds,
+  onToggleMuteChat,
+  onToggleMuteVoice,
+  onReportPlayer,
   onClose,
 }) => {
   const cobalt = snapshot.players
@@ -92,6 +113,7 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
             <th className="py-1.5 font-medium text-right">Tags</th>
             <th className="py-1.5 font-medium text-right">Out</th>
             <th className="py-1.5 font-medium text-right">Score</th>
+            <th className="py-1.5 font-medium text-right">Comms</th>
           </tr>
         </thead>
         <tbody>
@@ -114,6 +136,47 @@ export const ScoreboardOverlay: React.FC<ScoreboardOverlayProps> = ({
                   {isTactical && p.eliminated ? 'ELIM' : p.deaths}
                 </td>
                 <td className="py-1.5 text-right font-mono-num">{p.score}</td>
+                <td className="py-1.5 text-right font-mono-num">
+                  {!isMe && !p.isBot && (
+                    <div className="inline-flex items-center gap-1">
+                      {onToggleMuteChat && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleMuteChat(p.id)}
+                          className={`px-1.5 py-0.5 text-[9px] border cursor-pointer ${
+                            mutedChatIds?.has(p.id)
+                              ? 'border-rose-500 text-rose-300 bg-rose-950/60'
+                              : 'border-slate-700 text-slate-300 bg-slate-900'
+                          }`}
+                        >
+                          {mutedChatIds?.has(p.id) ? 'TXT OFF' : 'TXT'}
+                        </button>
+                      )}
+                      {onToggleMuteVoice && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleMuteVoice(p.id)}
+                          className={`px-1.5 py-0.5 text-[9px] border cursor-pointer ${
+                            mutedVoiceIds?.has(p.id)
+                              ? 'border-rose-500 text-rose-300 bg-rose-950/60'
+                              : 'border-slate-700 text-slate-300 bg-slate-900'
+                          }`}
+                        >
+                          {mutedVoiceIds?.has(p.id) ? 'MIC OFF' : 'MIC'}
+                        </button>
+                      )}
+                      {onReportPlayer && (
+                        <button
+                          type="button"
+                          onClick={() => onReportPlayer(p.id, 'toxic_chat')}
+                          className="px-1.5 py-0.5 text-[9px] border border-amber-500/60 text-amber-300 bg-amber-950/40 cursor-pointer"
+                        >
+                          RPT
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </td>
               </tr>
             );
           })}
