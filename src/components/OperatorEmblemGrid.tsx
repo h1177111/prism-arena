@@ -30,6 +30,7 @@ interface OperatorEmblemGridProps {
   featuredOperatorId?: OperatorId;
   voteCounts?: Record<string, number>;
   dataAttrName?: 'operator' | 'ban-operator';
+  showFlexBadge?: boolean;
 }
 
 export const OperatorEmblemGrid: React.FC<OperatorEmblemGridProps> = ({
@@ -42,6 +43,7 @@ export const OperatorEmblemGrid: React.FC<OperatorEmblemGridProps> = ({
   featuredOperatorId,
   voteCounts,
   dataAttrName = 'operator',
+  showFlexBadge = false,
 }) => {
   const activeBorder =
     teamAccent === 'crimson'
@@ -112,6 +114,18 @@ export const OperatorEmblemGrid: React.FC<OperatorEmblemGridProps> = ({
                 }`}
                 title="Picked by teammate"
               />
+            )}
+
+            {/* Dual-side Flex operator indicator */}
+            {showFlexBadge && op.role === 'flex' && !banned && (
+              <span
+                className={`absolute top-0.5 ${
+                  taken ? 'left-3.5' : 'left-0.5'
+                } px-1 bg-[#070d1a]/92 border border-slate-600/80 text-[7px] font-mono-num font-bold uppercase tracking-wider text-amber-200 leading-tight pointer-events-none`}
+                title="Flex Operator — Available on Attack & Defense"
+              >
+                FLX
+              </span>
             )}
 
             {/* Featured on menu indicator */}

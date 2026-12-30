@@ -466,3 +466,48 @@ export function getSecondaryGadgetOptions(isAttacker: boolean): SecondaryGadgetI
 export function isValidOperatorId(value: unknown): value is OperatorId {
   return typeof value === 'string' && value in OPERATORS;
 }
+
+/**
+ * Tactical Breach side eligibility:
+ * Attackers pick from Attacker + Flex; Defenders pick from Defender + Flex.
+ */
+export function isOperatorAllowedForSide(opId: OperatorId, isAttacker: boolean): boolean {
+  const role = OPERATORS[opId].role;
+  if (role === 'flex') return true;
+  return isAttacker ? role === 'attacker' : role === 'defender';
+}
+
+/**
+ * Returns the Tactical Breach roster for a given side with dedicated side operators first,
+ * followed by Flex operators (available on both Attack and Defense).
+ */
+export function getOperatorsForSide(isAttacker: boolean): OperatorSpec[] {
+  const primaryRole: OperatorRole = isAttacker ? 'attacker' : 'defender';
+  const dedicated = OPERATOR_LIST.filter((op) => op.role === primaryRole);
+  const flex = OPERATOR_LIST.filter((op) => op.role === 'flex');
+  return [...dedicated, ...flex];
+}
+
+/**
+ * Ensures an operator pick is valid for the given Tactical Breach side and not banned.
+ */
+export function resolveOperatorForSide(
+  preferred: OperatorId | undefined,
+  isAttacker: boolean,
+  banned?: ReadonlySet<OperatorId>
+): OperatorId {
+  if (
+    preferred &&
+    isValidOperatorId(preferred) &&
+    isOperatorAllowedForSide(preferred, isAttacker) &&
+    !banned?.has(preferred)
+  ) {
+    return preferred;
+  }
+  const pool = isAttacker ? ATTACKER_DEFAULT_POOL : DEFENDER_DEFAULT_POOL;
+  const fromPool = pool.find((id) => isOperatorAllowedForSide(id, isAttacker) && !banned?.has(id));
+  if (fromPool) return fromPool;
+  const fallback = getOperatorsForSide(isAttacker).find((op) => !banned?.has(op.id));
+  return fallback?.id ?? (isAttacker ? 'cinder' : 'plate');
+}
+

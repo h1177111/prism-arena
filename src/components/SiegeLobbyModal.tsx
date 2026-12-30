@@ -14,7 +14,9 @@ import {
   OPERATOR_LIST,
   OPERATORS,
   getOperatorPrimaryOptions,
+  getOperatorsForSide,
   getSecondaryGadgetOptions,
+  resolveOperatorForSide,
   type OperatorId,
   type OperatorRole,
 } from '../shared/operators.ts';
@@ -489,11 +491,23 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
       : false;
   const activeMap = getMapDefinition(lobby.winningMapId || snapshot.mapId);
 
-  const currentOpId = me?.operatorId ?? selectedOperatorId;
+  const bannedSet = useMemo(
+    () => new Set(lobby.bannedOperators ?? []),
+    [lobby.bannedOperators]
+  );
+  const rawCurrentOpId = me?.operatorId ?? selectedOperatorId;
+  const currentOpId = isTactical
+    ? resolveOperatorForSide(rawCurrentOpId, isAttacker, bannedSet)
+    : rawCurrentOpId;
   const selectedOp = OPERATORS[currentOpId];
   const attackingTeam = snapshot.tactical?.attackingTeam ?? 'cobalt';
   const spawnOptions = getTeamSpawnPool(activeMap, snapshot.mode, myTeam, attackingTeam);
   const activeSpawnId = me?.selectedSpawnId ?? spawnOptions[0]?.id ?? '';
+
+  // Reset role micro-filter when switching side (halftime/OT) or stage
+  useEffect(() => {
+    setRoleFilter('all');
+  }, [isAttacker, lobby.stage]);
 
   // Coordinate live 3D operator backdrop with active lobby stage & step
   useEffect(() => {
@@ -505,10 +519,16 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
     }
   }, [onShowcaseChange, lobby.stage, deployStep, currentOpId, myTeam]);
 
+  // Tactical Breach locks operator selection to the team's current side (Attackers + Flex or Defenders + Flex)
+  const sideOperators = useMemo(
+    () => (isTactical ? getOperatorsForSide(isAttacker) : OPERATOR_LIST),
+    [isTactical, isAttacker]
+  );
+
   const filteredOperators = useMemo(() => {
-    if (roleFilter === 'all') return OPERATOR_LIST;
-    return OPERATOR_LIST.filter((op) => op.role === roleFilter);
-  }, [roleFilter]);
+    if (roleFilter === 'all') return sideOperators;
+    return sideOperators.filter((op) => op.role === roleFilter);
+  }, [sideOperators, roleFilter]);
 
   const teamPlayers = useMemo(
     () =>
@@ -538,13 +558,32 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3">
           <div>
-            <div className="text-[10px] font-mono-num uppercase tracking-[0.2em] text-sky-300">
-              {isTactical ? 'TACTICAL BREACH · SECTOR VOTE' : 'CLASSIC SKIRMISH · SECTOR VOTE'} ·{' '}
-              {myTeam === 'cobalt' ? 'BLUE' : 'YELLOW'}
-              {isTactical ? (isAttacker ? ' · ATTACKING' : ' · DEFENDING') : ''}
-              {snapshot.isPrivate && snapshot.roomCode ? ` · ROOM ${snapshot.roomCode}` : ''}
+            <div className="flex items-center gap-2 text-[10px] font-mono-num uppercase tracking-[0.2em] text-sky-300">
+              <span>
+                {isTactical ? 'TACTICAL BREACH · SECTOR VOTE' : 'CLASSIC SKIRMISH · SECTOR VOTE'} ·{' '}
+                {myTeam === 'cobalt' ? 'BLUE' : 'YELLOW'}
+              </span>
+              {isTactical && (
+                <span
+                  data-testid="assigned-side-pill"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 border font-bold ${
+                    isAttacker
+                      ? 'border-sky-400/70 bg-sky-500/20 text-sky-200'
+                      : 'border-amber-400/70 bg-amber-400/20 text-amber-200'
+                  }`}
+                >
+                  <TeamSideIconSvg
+                    side={isAttacker ? 'attack' : 'defense'}
+                    className="w-3 h-3"
+                  />
+                  {isAttacker ? 'YOU ARE ATTACKING' : 'YOU ARE DEFENDING'}
+                </span>
+              )}
+              {snapshot.isPrivate && snapshot.roomCode && (
+                <span className="text-amber-300">· ROOM {snapshot.roomCode}</span>
+              )}
             </div>
-            <h2 className="text-xl sm:text-2xl font-display font-extrabold uppercase tracking-wide text-white">
+            <h2 className="text-xl sm:text-2xl font-display font-extrabold uppercase tracking-wide text-white mt-0.5">
               Vote Deployment Sector
             </h2>
           </div>
@@ -743,6 +782,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
               teamAccent="crimson"
               voteCounts={voteMap}
               dataAttrName="ban-operator"
+              showFlexBadge
             />
 
             <div className="w-[260px] bg-[#090f1d]/90 border border-amber-400/45 p-4 space-y-3">
@@ -780,7 +820,6 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
   }
 
   // STAGE 3: CONNECTED 4-STEP PRE-ROUND FLOW (LOCATIONS — OPERATORS — LOADOUT — READY)
-  const bannedSet = new Set(lobby.bannedOperators ?? []);
   const primaryOptions = getOperatorPrimaryOptions(currentOpId);
   const secondaryOptions = getSecondaryGadgetOptions(isAttacker);
   const activeWeapon = me?.weapon ?? selectedOp.defaultWeapon;
@@ -1054,31 +1093,83 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
         {/* TAB 2: OPERATORS (ZERO SCROLLING: 5-Col Square Emblem Grid + Live 3D Operator & Info Panel) */}
         {deployStep === 'operators' && (
           <div className="h-full grid grid-cols-12 gap-4 items-center overflow-hidden">
-            {/* Left Half: Role Micro-Filter + Tight 5x4 Compact Square Emblem Grid */}
+            {/* Left Half: Siege Side-Locked Header + Role Micro-Filter + Compact Square Emblem Grid */}
             <div className="col-span-5 flex flex-col gap-2.5 pointer-events-auto">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: 'all', label: 'ALL' },
-                    { id: 'attacker', label: 'ATK' },
-                    { id: 'defender', label: 'DEF' },
-                    { id: 'flex', label: 'FLX' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setRoleFilter(tab.id)}
-                    className={`px-2.5 py-0.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border transition-colors cursor-pointer ${
-                      roleFilter === tab.id
-                        ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                        : 'border-slate-700/80 bg-[#0b111e]/90 text-slate-400 hover:text-slate-100'
+              {isTactical ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 max-w-[395px]">
+                  <div
+                    data-testid="tactical-side-roster-header"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 border text-[11px] font-display font-extrabold uppercase tracking-[0.14em] ${
+                      isAttacker
+                        ? 'border-sky-400/70 bg-sky-500/15 text-sky-200'
+                        : 'border-amber-400/70 bg-amber-400/15 text-amber-200'
                     }`}
                   >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+                    <TeamSideIconSvg
+                      side={isAttacker ? 'attack' : 'defense'}
+                      className="w-3.5 h-3.5"
+                    />
+                    <span>
+                      {isAttacker ? 'ATTACKING · ATTACKERS' : 'DEFENDING · DEFENDERS'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'all', label: `ALL (${sideOperators.length})` },
+                        {
+                          id: isAttacker ? 'attacker' : 'defender',
+                          label: isAttacker
+                            ? `ATK (${sideOperators.filter((o) => o.role === 'attacker').length})`
+                            : `DEF (${sideOperators.filter((o) => o.role === 'defender').length})`,
+                        },
+                        {
+                          id: 'flex',
+                          label: `FLX (${sideOperators.filter((o) => o.role === 'flex').length})`,
+                        },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setRoleFilter(tab.id)}
+                        className={`px-2 py-0.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border transition-colors cursor-pointer ${
+                          roleFilter === tab.id
+                            ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                            : 'border-slate-700/80 bg-[#0b111e]/90 text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'ALL' },
+                      { id: 'attacker', label: 'ATK' },
+                      { id: 'defender', label: 'DEF' },
+                      { id: 'flex', label: 'FLX' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setRoleFilter(tab.id)}
+                      className={`px-2.5 py-0.5 text-[10px] font-mono-num font-bold uppercase tracking-wider border transition-colors cursor-pointer ${
+                        roleFilter === tab.id
+                          ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                          : 'border-slate-700/80 bg-[#0b111e]/90 text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <OperatorEmblemGrid
                 operators={filteredOperators}
@@ -1087,6 +1178,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
                 teamAccent={myTeam}
                 bannedIds={isTactical ? bannedSet : undefined}
                 takenIds={takenByTeammate}
+                showFlexBadge={isTactical}
               />
             </div>
 

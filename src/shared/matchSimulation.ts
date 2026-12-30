@@ -85,7 +85,9 @@ import {
   OPERATORS,
   getOperatorPrimaryOptions,
   getSecondaryGadgetOptions,
+  isOperatorAllowedForSide,
   isValidOperatorId,
+  resolveOperatorForSide,
   type OperatorId,
 } from './operators.ts';
 import {
@@ -495,6 +497,9 @@ export class ArenaSimulation {
   }
 
   private pickUnbannedOperator(preferred: OperatorId, isAttacker: boolean): OperatorId {
+    if (this.mode === 'tactical') {
+      return resolveOperatorForSide(preferred, isAttacker, this.bannedOperators);
+    }
     if (!this.bannedOperators.has(preferred)) return preferred;
     const pool = isAttacker ? ATTACKER_DEFAULT_POOL : DEFENDER_DEFAULT_POOL;
     return pool.find((id) => !this.bannedOperators.has(id)) ?? preferred;
@@ -586,7 +591,12 @@ export class ArenaSimulation {
       player.defuses = 0;
       player.selectedSpawnId = null;
       player.selectedWeapon = undefined;
-      this.applyOperatorStats(player, player.pendingOperatorId ?? player.operatorId);
+      const rawOp = player.pendingOperatorId ?? player.operatorId;
+      const resolvedOp =
+        this.mode === 'tactical'
+          ? resolveOperatorForSide(rawOp, player.team === this.attackingTeam, this.bannedOperators)
+          : rawOp;
+      this.applyOperatorStats(player, resolvedOp);
       player.pendingOperatorId = undefined;
       this.respawnPlayer(player, idx, now);
     }
@@ -743,14 +753,22 @@ export class ArenaSimulation {
   private finalizeOperatorBans(now: number): void {
     const atkCounts = new Map<OperatorId, number>();
     const defCounts = new Map<OperatorId, number>();
-    const addVote = (opId: OperatorId, weight: number) => {
+    const addVote = (voterId: string, opId: OperatorId, weight: number) => {
+      const voter = this.players.get(voterId);
       const role = OPERATORS[opId].role;
-      if (role === 'attacker') atkCounts.set(opId, (atkCounts.get(opId) ?? 0) + weight);
-      else if (role === 'defender') defCounts.set(opId, (defCounts.get(opId) ?? 0) + weight);
-      else defCounts.set(opId, (defCounts.get(opId) ?? 0) + weight);
+      if (role === 'attacker') {
+        atkCounts.set(opId, (atkCounts.get(opId) ?? 0) + weight);
+      } else if (role === 'defender') {
+        defCounts.set(opId, (defCounts.get(opId) ?? 0) + weight);
+      } else if (voter && voter.team === this.defendingTeam) {
+        // Defenders banning a Flex unit counts toward the Attacker-pool ban
+        atkCounts.set(opId, (atkCounts.get(opId) ?? 0) + weight);
+      } else {
+        defCounts.set(opId, (defCounts.get(opId) ?? 0) + weight);
+      }
     };
-    for (const opId of this.botBanVotes.values()) addVote(opId, 1);
-    for (const opId of this.humanBanVotes.values()) addVote(opId, 2.5);
+    for (const [voterId, opId] of this.botBanVotes.entries()) addVote(voterId, opId, 1);
+    for (const [voterId, opId] of this.humanBanVotes.entries()) addVote(voterId, opId, 2.5);
 
     const pickTop = (counts: Map<OperatorId, number>): OperatorId | null => {
       let best: OperatorId | null = null;
@@ -803,6 +821,17 @@ export class ArenaSimulation {
     this.activeSitePairId = unlocked[0]?.id ?? map.sitePairs[0]?.id ?? '';
     for (const p of this.players.values()) {
       p.selectedSpawnId = null;
+      if (this.mode === 'tactical') {
+        const isAttacker = p.team === this.attackingTeam;
+        const resolvedOp = resolveOperatorForSide(p.operatorId, isAttacker, this.bannedOperators);
+        if (resolvedOp !== p.operatorId) {
+          this.applyOperatorStats(p, resolvedOp);
+        }
+        const allowedSec = getSecondaryGadgetOptions(isAttacker);
+        if (!allowedSec.includes(p.secondaryGadget)) {
+          p.secondaryGadget = allowedSec[0];
+        }
+      }
       if (p.isBot && p.team === this.defendingTeam && unlocked.length > 0) {
         this.siteVotes.set(p.id, unlocked[p.spawnIndex % unlocked.length].id);
       }
@@ -899,14 +928,27 @@ export class ArenaSimulation {
     if (existingPlayerId && this.players.has(existingPlayerId)) {
       const existing = this.players.get(existingPlayerId)!;
       existing.name = this.sanitizeName(name);
-      if (operatorId && isValidOperatorId(operatorId)) {
-        this.applyOperatorStats(existing, operatorId);
-      }
       if (preferredTeam === 'cobalt' || preferredTeam === 'crimson') {
         if (existing.team !== preferredTeam) {
           existing.team = preferredTeam;
           this.respawnPlayer(existing, undefined, now);
           this.rebalanceBots();
+        }
+      }
+      if (operatorId && isValidOperatorId(operatorId)) {
+        const resolved =
+          this.mode === 'tactical'
+            ? resolveOperatorForSide(operatorId, existing.team === this.attackingTeam, this.bannedOperators)
+            : operatorId;
+        this.applyOperatorStats(existing, resolved);
+      } else if (this.mode === 'tactical') {
+        const resolved = resolveOperatorForSide(
+          existing.operatorId,
+          existing.team === this.attackingTeam,
+          this.bannedOperators
+        );
+        if (resolved !== existing.operatorId) {
+          this.applyOperatorStats(existing, resolved);
         }
       }
       this.sink.sendToPlayer(existingPlayerId, {
@@ -919,12 +961,19 @@ export class ArenaSimulation {
 
     const team = this.pickTeam(preferredTeam);
     const id = `player-${this.nextEntitySeq++}`;
+    const isAttacker = team === this.attackingTeam;
     const chosenOp: OperatorId =
-      operatorId && isValidOperatorId(operatorId)
-        ? operatorId
-        : team === this.attackingTeam
-          ? 'cinder'
-          : 'plate';
+      this.mode === 'tactical'
+        ? resolveOperatorForSide(
+            operatorId && isValidOperatorId(operatorId) ? operatorId : undefined,
+            isAttacker,
+            this.bannedOperators
+          )
+        : operatorId && isValidOperatorId(operatorId)
+          ? operatorId
+          : isAttacker
+            ? 'cinder'
+            : 'plate';
     const opSpec = OPERATORS[chosenOp];
 
     const player: InternalPlayer = {
@@ -1180,7 +1229,10 @@ export class ArenaSimulation {
 
     if (msg.type === 'select_operator') {
       if (!isValidOperatorId(msg.operatorId)) return;
-      if (this.mode === 'tactical' && this.bannedOperators.has(msg.operatorId)) return;
+      if (this.mode === 'tactical') {
+        if (this.bannedOperators.has(msg.operatorId)) return;
+        if (!isOperatorAllowedForSide(msg.operatorId, player.team === this.attackingTeam)) return;
+      }
       const prepRepickAllowed =
         this.roundPhase === 'prep' &&
         (player.team !== this.attackingTeam || this.phaseEndsAt - now > 2000);
@@ -4907,6 +4959,14 @@ export class ArenaSimulation {
     const humansCrimson = Array.from(this.players.values()).filter(
       (p) => !p.isBot && p.team === 'crimson'
     ).length;
+    if (
+      humansCobalt === humansCrimson &&
+      this.mode === 'tactical' &&
+      this.siegeLobbyEnabled
+    ) {
+      // Siege-style 50/50 starting Attack vs Defense assignment when joining on Auto
+      return Math.random() < 0.5 ? 'cobalt' : 'crimson';
+    }
     return humansCobalt <= humansCrimson ? 'cobalt' : 'crimson';
   }
 

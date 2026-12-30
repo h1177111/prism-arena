@@ -350,3 +350,111 @@ test('Defender runout is clamped inside during Prep and detected outside after 1
   assert.ok(outDef.revealedUntil > t + 1200, 'Runout defender must be revealed');
   assert.ok(sent.some((m) => m.type === 'tactical_event' && m.kind === 'defender_runout'));
 });
+
+test('Tactical Breach enforces Siege side-locked operators (Flex allowed on both) and auto-swaps ops at halftime', async () => {
+  const { getOperatorsForSide, isOperatorAllowedForSide } = await import('./operators.ts');
+
+  const atkRoster = getOperatorsForSide(true);
+  const defRoster = getOperatorsForSide(false);
+  assert.equal(atkRoster.length, 10, 'Attack side should have 7 Attackers + 3 Flex = 10 operators');
+  assert.equal(defRoster.length, 13, 'Defense side should have 10 Defenders + 3 Flex = 13 operators');
+  assert.ok(atkRoster.every((op) => op.role === 'attacker' || op.role === 'flex'));
+  assert.ok(defRoster.every((op) => op.role === 'defender' || op.role === 'flex'));
+  assert.ok(atkRoster.some((op) => op.id === 'sonar') && defRoster.some((op) => op.id === 'sonar'), 'Flex must appear in both rosters');
+  assert.equal(isOperatorAllowedForSide('plate', true), false);
+  assert.equal(isOperatorAllowedForSide('cinder', false), false);
+  assert.equal(isOperatorAllowedForSide('wraith', true), true);
+  assert.equal(isOperatorAllowedForSide('wraith', false), true);
+
+  const { sim } = createSim('tactical');
+  // Joining defense with an attacker op must auto-resolve to a defender op
+  const atkId = sim.joinPlayer(null, 'Atk1', 'cobalt', 'tactical', 'cinder', {
+    mapId: 'annex',
+    useSiegeLobby: true,
+  });
+  const defId = sim.joinPlayer(null, 'Def1', 'crimson', 'tactical', 'cinder', {
+    mapId: 'annex',
+    useSiegeLobby: true,
+  });
+
+  const t0 = Date.now() + 500;
+  let snap = sim.buildSnapshot(t0);
+  const defInitial = snap.players.find((p) => p.id === defId)!;
+  assert.ok(
+    isOperatorAllowedForSide(defInitial.operatorId, false),
+    `Defender must not start with attacker-only op (got ${defInitial.operatorId})`
+  );
+
+  // Move to deploy_select
+  sim.handleClientMessage(atkId, { type: 'vote_map', mapId: 'annex', lockNow: true }, t0 + 10);
+  sim.handleClientMessage(atkId, { type: 'ban_operator', operatorId: 'static', lockNow: true }, t0 + 20);
+
+  // Attacker trying to pick Defender-only 'plate' must be rejected; Flex 'sonar' must succeed
+  sim.handleClientMessage(atkId, { type: 'select_operator', operatorId: 'plate' }, t0 + 30);
+  assert.equal(sim.buildSnapshot(t0 + 35).players.find((p) => p.id === atkId)?.operatorId, 'cinder');
+  sim.handleClientMessage(atkId, { type: 'select_operator', operatorId: 'sonar' }, t0 + 40);
+  assert.equal(sim.buildSnapshot(t0 + 45).players.find((p) => p.id === atkId)?.operatorId, 'sonar');
+  sim.handleClientMessage(atkId, { type: 'select_operator', operatorId: 'cinder' }, t0 + 50);
+  assert.equal(sim.buildSnapshot(t0 + 55).players.find((p) => p.id === atkId)?.operatorId, 'cinder');
+
+  // Defender trying to pick Attacker-only 'bulwark' must be rejected; Flex 'veil' must succeed
+  sim.handleClientMessage(defId, { type: 'select_operator', operatorId: 'bulwark' }, t0 + 60);
+  assert.notEqual(sim.buildSnapshot(t0 + 65).players.find((p) => p.id === defId)?.operatorId, 'bulwark');
+  sim.handleClientMessage(defId, { type: 'select_operator', operatorId: 'veil' }, t0 + 70);
+  assert.equal(sim.buildSnapshot(t0 + 75).players.find((p) => p.id === defId)?.operatorId, 'veil');
+
+  // Go live and finish 3 rounds to trigger halftime side swap (Round 4: cobalt DEF, crimson ATK)
+  sim.handleClientMessage(atkId, { type: 'ready_deploy' }, t0 + 80);
+  let t = t0 + 90;
+  for (let r = 1; r <= 3; r++) {
+    t += TACTICAL_PREP_MS + 100;
+    sim.step(t);
+    t += TACTICAL_ACTION_MS + 100;
+    sim.step(t);
+    t += TACTICAL_ROUND_END_MS + 100;
+    sim.step(t);
+    if (r < 3) {
+      sim.handleClientMessage(atkId, { type: 'ready_deploy' }, t + 10);
+      t += 20;
+    }
+  }
+
+  // Now in Round 4 deploy_select: cobalt (atkId) is DEFENDING, crimson (defId) is ATTACKING
+  snap = sim.buildSnapshot(t);
+  assert.equal(snap.lobby.stage, 'deploy_select');
+  assert.equal(snap.tactical?.attackingTeam, 'crimson');
+  const cobaltAfterSwap = snap.players.find((p) => p.id === atkId)!;
+  const crimsonAfterSwap = snap.players.find((p) => p.id === defId)!;
+  assert.ok(
+    isOperatorAllowedForSide(cobaltAfterSwap.operatorId, false),
+    `After swap to Defense, cinder must auto-swap to a Defense-valid op (got ${cobaltAfterSwap.operatorId})`
+  );
+  assert.equal(
+    crimsonAfterSwap.operatorId,
+    'veil',
+    'Flex operator veil should stay preserved across halftime side swap'
+  );
+
+  // Auto team join in Tactical Breach lobby always yields a valid side + matching operator
+  const { sim: autoSim } = createSim('tactical');
+  const autoId = autoSim.joinPlayer(null, 'SiegeSolo', 'auto', 'tactical', 'cinder', {
+    mapId: 'annex',
+    useSiegeLobby: true,
+  });
+  const autoSnap = autoSim.buildSnapshot();
+  const autoPlayer = autoSnap.players.find((p) => p.id === autoId)!;
+  const autoIsAttacker = autoPlayer.team === autoSnap.tactical?.attackingTeam;
+  assert.ok(
+    isOperatorAllowedForSide(autoPlayer.operatorId, autoIsAttacker),
+    'Auto-assigned Tactical Breach player must receive a side-valid operator'
+  );
+
+  // Classic Skirmish remains unrestricted across all 20 operators
+  const { sim: classicSim } = createSim('classic');
+  const clsId = classicSim.joinPlayer(null, 'ClassicAny', 'cobalt', 'classic', 'cinder', {
+    mapId: 'annex',
+  });
+  classicSim.handleClientMessage(clsId, { type: 'select_operator', operatorId: 'plate' }, Date.now() + 20);
+  assert.equal(classicSim.buildSnapshot().players.find((p) => p.id === clsId)?.operatorId, 'plate');
+});
+
