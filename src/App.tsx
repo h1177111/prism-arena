@@ -1,8 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { GameHud } from './components/GameHud.tsx';
-import { OperatorsRangeView } from './components/OperatorsRangeView.tsx';
-import { SiegeLobbyModal } from './components/SiegeLobbyModal.tsx';
-import { GameOverModal, PauseModal, ScoreboardOverlay } from './components/StatusModals.tsx';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { TitleOverlay } from './components/TitleOverlay.tsx';
 import {
   LaserArenaEngine,
@@ -10,13 +6,13 @@ import {
   type RangeHudStats,
 } from './game/LaserArenaEngine.ts';
 import { soundEngine } from './game/audio.ts';
-import { LocalArenaSession } from './game/localArenaSession.ts';
+import type { LocalArenaSession } from './game/localArenaSession.ts';
 import {
   detectTouchEnvironment,
   isOfflineModeForced,
   resolveWebSocketUrl,
 } from './game/mobile.ts';
-import { DEFAULT_MAP_ID } from './shared/maps.ts';
+import { DEFAULT_MAP_ID, isValidMapId } from './shared/maps.ts';
 import type { OperatorId } from './shared/operators.ts';
 import { DEFAULT_ATTACHMENTS, type WeaponAttachments } from './shared/gunplay.ts';
 import {
@@ -45,11 +41,167 @@ import {
   saveOperatorLoadout,
   type OperatorSavedLoadout,
 } from './components/tacticalUiData.ts';
-import { SettingsModal, TutorialModal } from './components/SettingsTutorialModals.tsx';
-import { PoseDebugViewerModal } from './components/PoseDebugViewerModal.tsx';
-import { CareerHubModal } from './components/CareerHubModal.tsx';
 import { fetchCurrentUser, reportLocalMatch } from './game/accountApi.ts';
 import type { CustomMatchRules, PlayerProfileDto } from './shared/progression.ts';
+
+const GameHud = lazy(() =>
+  import('./components/GameHud.tsx').then((m) => ({ default: m.GameHud }))
+);
+const OperatorsRangeView = lazy(() =>
+  import('./components/OperatorsRangeView.tsx').then((m) => ({ default: m.OperatorsRangeView }))
+);
+const SiegeLobbyModal = lazy(() =>
+  import('./components/SiegeLobbyModal.tsx').then((m) => ({ default: m.SiegeLobbyModal }))
+);
+const GameOverModal = lazy(() =>
+  import('./components/StatusModals.tsx').then((m) => ({ default: m.GameOverModal }))
+);
+const PauseModal = lazy(() =>
+  import('./components/StatusModals.tsx').then((m) => ({ default: m.PauseModal }))
+);
+const ScoreboardOverlay = lazy(() =>
+  import('./components/StatusModals.tsx').then((m) => ({ default: m.ScoreboardOverlay }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsTutorialModals.tsx').then((m) => ({ default: m.SettingsModal }))
+);
+const TutorialModal = lazy(() =>
+  import('./components/SettingsTutorialModals.tsx').then((m) => ({ default: m.TutorialModal }))
+);
+const PoseDebugViewerModal = lazy(() =>
+  import('./components/PoseDebugViewerModal.tsx').then((m) => ({ default: m.PoseDebugViewerModal }))
+);
+const CareerHubModal = lazy(() =>
+  import('./components/CareerHubModal.tsx').then((m) => ({ default: m.CareerHubModal }))
+);
+
+function q2(v: number): number {
+  return Math.round(v * 100);
+}
+
+function areHudFramesVisuallyEqual(
+  a: EngineHudFrame,
+  b: EngineHudFrame,
+  isTactical: boolean
+): boolean {
+  if (a === b) return true;
+  if (
+    a.mapId !== b.mapId ||
+    q2(a.hp) !== q2(b.hp) ||
+    a.maxHp !== b.maxHp ||
+    q2(a.shield) !== q2(b.shield) ||
+    a.maxShield !== b.maxShield ||
+    q2(a.energy) !== q2(b.energy) ||
+    a.maxEnergy !== b.maxEnergy ||
+    a.reloading !== b.reloading ||
+    a.overcharged !== b.overcharged ||
+    a.weapon !== b.weapon ||
+    q2(a.hitmarkerAlpha) !== q2(b.hitmarkerAlpha) ||
+    a.hitmarkerLethal !== b.hitmarkerLethal ||
+    a.hitmarkerSeq !== b.hitmarkerSeq ||
+    a.hitmarkerKind !== b.hitmarkerKind ||
+    q2(a.hitmarkerIntensity) !== q2(b.hitmarkerIntensity) ||
+    a.hitmarkerStreak !== b.hitmarkerStreak ||
+    q2(a.hitPulseAlpha) !== q2(b.hitPulseAlpha) ||
+    q2(a.shakeX) !== q2(b.shakeX) ||
+    q2(a.shakeY) !== q2(b.shakeY) ||
+    q2(a.shakeRot) !== q2(b.shakeRot) ||
+    q2(a.damageFlashAlpha) !== q2(b.damageFlashAlpha) ||
+    a.damagePulseSeq !== b.damagePulseSeq ||
+    q2(a.damageArcAlpha) !== q2(b.damageArcAlpha) ||
+    q2(a.damageArcAngleDeg) !== q2(b.damageArcAngleDeg) ||
+    a.spectatingName !== b.spectatingName ||
+    a.spectatingOperatorId !== b.spectatingOperatorId ||
+    q2(a.spectatingHp) !== q2(b.spectatingHp) ||
+    a.spectatingMaxHp !== b.spectatingMaxHp ||
+    a.spectatingWeapon !== b.spectatingWeapon ||
+    a.alive !== b.alive ||
+    a.eliminated !== b.eliminated ||
+    a.respawnSec !== b.respawnSec ||
+    a.kills !== b.kills ||
+    a.deaths !== b.deaths ||
+    a.score !== b.score ||
+    a.team !== b.team ||
+    a.operatorId !== b.operatorId ||
+    a.gadgetCharges !== b.gadgetCharges ||
+    a.maxGadgetCharges !== b.maxGadgetCharges ||
+    a.gadgetCooldownSec !== b.gadgetCooldownSec ||
+    a.breachCharges !== b.breachCharges ||
+    a.maxBreachCharges !== b.maxBreachCharges ||
+    a.breachCooldownSec !== b.breachCooldownSec ||
+    a.crouching !== b.crouching ||
+    a.prone !== b.prone ||
+    q2(a.lean) !== q2(b.lean) ||
+    a.leanTarget !== b.leanTarget ||
+    a.rappelling !== b.rappelling ||
+    a.rappelInverted !== b.rappelInverted ||
+    a.rappelPrompt !== b.rappelPrompt ||
+    q2(a.rappelChannelProgress) !== q2(b.rappelChannelProgress) ||
+    q2(a.rappelGadgetProgress) !== q2(b.rappelGadgetProgress) ||
+    a.rappelWallSprinting !== b.rappelWallSprinting ||
+    a.reverseFriendlyFire !== b.reverseFriendlyFire ||
+    a.sidearmAvailable !== b.sidearmAvailable ||
+    a.stanching !== b.stanching ||
+    a.shieldActive !== b.shieldActive ||
+    q2(a.shieldDurability) !== q2(b.shieldDurability) ||
+    a.cloaked !== b.cloaked ||
+    a.jammed !== b.jammed ||
+    a.slowed !== b.slowed ||
+    a.revealed !== b.revealed ||
+    a.vestArmor !== b.vestArmor ||
+    a.nearPrompt !== b.nearPrompt ||
+    q2(a.adsBlend) !== q2(b.adsBlend) ||
+    a.isAds !== b.isAds ||
+    a.floorLabel !== b.floorLabel ||
+    a.roomCallout !== b.roomCallout ||
+    a.compassCardinal !== b.compassCardinal ||
+    a.compassDeg !== b.compassDeg ||
+    a.traversalPrompt !== b.traversalPrompt ||
+    a.reinforcements !== b.reinforcements ||
+    a.downed !== b.downed ||
+    a.downedRemainingSec !== b.downedRemainingSec ||
+    a.obsCamMode !== b.obsCamMode ||
+    a.obsCamLabel !== b.obsCamLabel ||
+    a.obsCamIndex !== b.obsCamIndex ||
+    a.obsCamCount !== b.obsCamCount ||
+    a.obsScanCooldownSec !== b.obsScanCooldownSec ||
+    a.obsCamKind !== b.obsCamKind ||
+    a.obsCamDestroyed !== b.obsCamDestroyed ||
+    q2(a.droneJumpCooldownFrac) !== q2(b.droneJumpCooldownFrac) ||
+    a.droneJammed !== b.droneJammed ||
+    a.droneCharges !== b.droneCharges ||
+    a.placeableCameras !== b.placeableCameras ||
+    q2(a.flashedAlpha) !== q2(b.flashedAlpha) ||
+    a.carryingDefuser !== b.carryingDefuser
+  ) {
+    return false;
+  }
+  if (!isTactical) {
+    if (
+      Math.round(a.localX * 10) !== Math.round(b.localX * 10) ||
+      Math.round(a.localZ * 10) !== Math.round(b.localZ * 10) ||
+      q2(a.localYaw) !== q2(b.localYaw)
+    ) {
+      return false;
+    }
+  }
+  const ar = a.replayOverlay;
+  const br = b.replayOverlay;
+  if (ar !== br) {
+    if (
+      !ar ||
+      !br ||
+      ar.kind !== br.kind ||
+      ar.remainingSec !== br.remainingSec ||
+      ar.killerName !== br.killerName ||
+      ar.victimName !== br.victimName ||
+      ar.weapon !== br.weapon
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const INITIAL_HUD: EngineHudFrame = {
   mapId: DEFAULT_MAP_ID,
@@ -167,9 +319,29 @@ const AUTOSTART =
   typeof window !== 'undefined' &&
   new URLSearchParams(window.location.search).get('autostart') === '1';
 
+const INITIAL_QUERY_MAP: MapId | undefined = (() => {
+  if (typeof window === 'undefined') return undefined;
+  const raw = new URLSearchParams(window.location.search).get('map');
+  return raw && isValidMapId(raw) ? raw : undefined;
+})();
+
+const INITIAL_QUERY_MODE: GameMode = (() => {
+  if (typeof window === 'undefined') return 'tactical';
+  const raw = new URLSearchParams(window.location.search).get('mode');
+  return raw === 'classic' ? 'classic' : 'tactical';
+})();
+
 const PREVIEW_MAP_MODE =
   typeof window !== 'undefined' &&
   Boolean(new URLSearchParams(window.location.search).get('previewMap'));
+
+const PERF_PROBE_MODE =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('perfProbe') === '1';
+
+const PERF_SEQUENCE_MODE =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('perfSequence') === '1';
 
 const INITIAL_PHASE: GamePhase = AUTOSTART ? 'playing' : 'title';
 
@@ -178,13 +350,14 @@ export default function App() {
   const engineRef = useRef<LaserArenaEngine | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const localSessionRef = useRef<LocalArenaSession | null>(null);
+  const pendingJoinRef = useRef<ClientMessage | null>(null);
   const phaseRef = useRef<GamePhase>(INITIAL_PHASE);
   const joinedRef = useRef(INITIAL_PHASE === 'playing');
 
   const [phase, setPhaseState] = useState<GamePhase>(INITIAL_PHASE);
   const [callsign, setCallsign] = useState('Striker');
   const [preferredTeam, setPreferredTeam] = useState<TeamId | 'auto'>('auto');
-  const [gameMode, setGameMode] = useState<GameMode>('tactical');
+  const [gameMode, setGameMode] = useState<GameMode>(INITIAL_QUERY_MODE);
   const [featuredOperatorId, setFeaturedOperatorId] = useState<OperatorId>(() => loadFeaturedOperator());
   const [operatorId, setOperatorId] = useState<OperatorId>(() => loadFeaturedOperator());
   const [savedLoadouts, setSavedLoadouts] = useState<Partial<Record<OperatorId, OperatorSavedLoadout>>>(() =>
@@ -222,6 +395,7 @@ export default function App() {
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [roomError, setRoomError] = useState<string | null>(null);
+  const [perfProbeJson, setPerfProbeJson] = useState<string | null>(null);
   const roomCodeRef = useRef<string | undefined>(undefined);
   const reconnectTokenRef = useRef<string | undefined>(undefined);
   const rttSeqRef = useRef(1);
@@ -248,6 +422,9 @@ export default function App() {
     phaseRef.current = next;
     setPhaseState(next);
     document.body.dataset.state = next;
+    if (next === 'lobby' || next === 'playing') {
+      void import('./components/GameHud.tsx');
+    }
     if (next === 'title') {
       engineRef.current?.setShowcaseOperator(featuredOperatorIdRef.current, 'cobalt');
       engineRef.current?.setShowcaseLayout('center');
@@ -331,7 +508,12 @@ export default function App() {
         const s = msg.snapshot;
         const nowPerf = performance.now();
         const key = `${s.phase}|${s.mapId}|${s.matchId}|${s.lobby?.stage ?? ''}|${s.tactical?.roundPhase ?? ''}|${s.tactical?.plantedSiteId ?? ''}|${s.tactical?.channelState?.action ?? ''}|${s.teamScores.cobalt}:${s.teamScores.crimson}|${s.players.length}`;
-        const minInterval = phaseRef.current === 'playing' ? 100 : 180;
+        const minInterval =
+          phaseRef.current === 'playing'
+            ? s.mode === 'tactical'
+              ? 250
+              : 100
+            : 180;
         if (key !== lastSnapshotKeyRef.current || nowPerf - lastReactSnapshotAtRef.current >= minInterval) {
           lastSnapshotKeyRef.current = key;
           lastReactSnapshotAtRef.current = nowPerf;
@@ -390,6 +572,10 @@ export default function App() {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
+      return;
+    }
+    if (msg.type === 'join') {
+      pendingJoinRef.current = msg;
     }
   }, []);
 
@@ -402,6 +588,7 @@ export default function App() {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
+      void import('./components/GameHud.tsx');
       setRoomError(null);
       setProgressionUpdate(null);
       activeCustomRulesRef.current = roomOpts?.customRules;
@@ -413,6 +600,7 @@ export default function App() {
         name: callsignRef.current.trim() || 'Striker',
         preferredTeam: preferredTeamRef.current,
         mode: gameModeRef.current,
+        mapId: INITIAL_QUERY_MAP,
         operatorId: operatorIdRef.current,
         useSiegeLobby,
         createPrivate: roomOpts?.createPrivate,
@@ -422,6 +610,107 @@ export default function App() {
     },
     [sendMessage, setPhase]
   );
+
+  // Lightweight QA hook for headless/browser map-switch profiling (zero UI chrome)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qa = {
+      loadMap(mapId: MapId, mode?: GameMode) {
+        if (!isValidMapId(mapId)) return false;
+        const nextMode: GameMode = mode ?? gameModeRef.current;
+        if (nextMode !== gameModeRef.current) {
+          gameModeRef.current = nextMode;
+          setGameMode(nextMode);
+        }
+        joinedRef.current = true;
+        setPhase('playing');
+        sendMessage({
+          type: 'join',
+          name: callsignRef.current.trim() || 'Striker',
+          preferredTeam: preferredTeamRef.current,
+          mode: nextMode,
+          mapId,
+          operatorId: operatorIdRef.current,
+          useSiegeLobby: false,
+        });
+        return true;
+      },
+      getPhase() {
+        return phaseRef.current;
+      },
+    };
+    (window as unknown as { __PRISM_QA__?: typeof qa }).__PRISM_QA__ = qa;
+    let cancelled = false;
+    let seqTimer: number | null = null;
+    if (PERF_PROBE_MODE && PERF_SEQUENCE_MODE) {
+      const steps: Array<{ label: string; mapId: MapId; mode: GameMode }> = [
+        { label: 'annex_1', mapId: 'annex', mode: 'tactical' },
+        { label: 'harbor', mapId: 'harbor', mode: 'tactical' },
+        { label: 'observatory', mapId: 'observatory', mode: 'tactical' },
+        { label: 'annex_2', mapId: 'annex', mode: 'tactical' },
+        { label: 'labyrinth_tactical', mapId: 'labyrinth', mode: 'tactical' },
+        { label: 'classic_8v8', mapId: 'labyrinth', mode: 'classic' },
+      ];
+      const results: Record<string, unknown> = {};
+      const runStep = (idx: number) => {
+        if (cancelled) return;
+        const perf = (window as unknown as {
+          __PRISM_PERF__?: { sample: () => Record<string, unknown>; resetSamples: () => void };
+        }).__PRISM_PERF__;
+        if (!perf) {
+          seqTimer = window.setTimeout(() => runStep(idx), 400);
+          return;
+        }
+        if (idx >= steps.length) {
+          const a1 = results.annex_1 as { geometries?: number; textures?: number } | undefined;
+          const a2 = results.annex_2 as { geometries?: number; textures?: number } | undefined;
+          const g1 = a1?.geometries ?? 0;
+          const g2 = a2?.geometries ?? 0;
+          const t1 = a1?.textures ?? 0;
+          const t2 = a2?.textures ?? 0;
+          setPerfProbeJson(
+            JSON.stringify({
+              done: true,
+              checkpoints: results,
+              leakDelta: {
+                geometriesDelta: g2 - g1,
+                geometriesPct: g1 > 0 ? Number((((g2 - g1) / g1) * 100).toFixed(2)) : 0,
+                texturesDelta: t2 - t1,
+                texturesPct: t1 > 0 ? Number((((t2 - t1) / t1) * 100).toFixed(2)) : 0,
+              },
+            })
+          );
+          return;
+        }
+        const st = steps[idx];
+        qa.loadMap(st.mapId, st.mode);
+        setPerfProbeJson(JSON.stringify({ done: false, currentStep: st.label, completed: Object.keys(results) }));
+        seqTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          perf.resetSamples();
+          seqTimer = window.setTimeout(() => {
+            if (cancelled) return;
+            results[st.label] = perf.sample();
+            runStep(idx + 1);
+          }, 1800);
+        }, 1600);
+      };
+      seqTimer = window.setTimeout(() => runStep(0), 1200);
+    } else if (PERF_PROBE_MODE) {
+      seqTimer = window.setInterval(() => {
+        const perf = (window as unknown as { __PRISM_PERF__?: { sample: () => unknown } }).__PRISM_PERF__;
+        if (perf) setPerfProbeJson(JSON.stringify({ done: true, sample: perf.sample() }));
+      }, 1000);
+    }
+    return () => {
+      cancelled = true;
+      if (seqTimer !== null) {
+        clearTimeout(seqTimer);
+        clearInterval(seqTimer);
+      }
+      delete (window as unknown as { __PRISM_QA__?: typeof qa }).__PRISM_QA__;
+    };
+  }, [sendMessage, setPhase]);
 
   // Load persisted server account profile on mount (graceful Guest fallback when unauthenticated/offline)
   useEffect(() => {
@@ -602,6 +891,18 @@ export default function App() {
     setTouchEnabled((prev) => !prev);
   }, []);
 
+  const handleToggleVoiceMute = useCallback(() => {
+    setVoiceMuted((v) => !v);
+  }, []);
+
+  const handlePause = useCallback(() => {
+    setPhase('paused');
+  }, [setPhase]);
+
+  const handleToggleScoreboard = useCallback(() => {
+    setShowScoreboard((s) => !s);
+  }, []);
+
   // Initialize Three.js Engine once
   useEffect(() => {
     document.body.dataset.state = phaseRef.current;
@@ -609,7 +910,11 @@ export default function App() {
     if (!container) return;
 
     const engine = new LaserArenaEngine(container, {
-      onHudUpdate: (frame) => setHud(frame),
+      onHudUpdate: (frame) => {
+        setHud((prev) =>
+          areHudFramesVisuallyEqual(prev, frame, gameModeRef.current === 'tactical') ? prev : frame
+        );
+      },
       onRangeUpdate: (stats) => setRangeStats(stats),
       onShootCommand: (origin, dir, weapon, ads, shotDelayMs) => {
         sendMessage({ type: 'shoot', origin, dir, weapon, ads, shotDelayMs });
@@ -672,27 +977,49 @@ export default function App() {
   // Connect WebSocket with automatic standalone offline 8v8 bot arena fallback
   useEffect(() => {
     let closed = false;
+    let localFallbackStarting = false;
     let reconnectTimer: number | null = null;
     let fallbackTimer: number | null = null;
 
     const startLocalFallback = () => {
-      if (closed || localSessionRef.current) return;
-      const session = new LocalArenaSession(handleServerMessage);
-      localSessionRef.current = session;
-      if (phaseRef.current === 'playing' || phaseRef.current === 'lobby' || joinedRef.current) {
-        joinedRef.current = true;
-        session.send({
-          type: 'join',
-          name: callsignRef.current.trim() || 'Striker',
-          preferredTeam: preferredTeamRef.current,
-          mode: gameModeRef.current,
-          operatorId: operatorIdRef.current,
-          useSiegeLobby: phaseRef.current === 'lobby',
+      if (closed || localSessionRef.current || localFallbackStarting) return;
+      localFallbackStarting = true;
+      import('./game/localArenaSession.ts')
+        .then(({ LocalArenaSession }) => {
+          localFallbackStarting = false;
+          if (closed || localSessionRef.current) return;
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
+          const session = new LocalArenaSession(handleServerMessage);
+          localSessionRef.current = session;
+          const pendingJoin = pendingJoinRef.current;
+          if (pendingJoin) {
+            pendingJoinRef.current = null;
+            joinedRef.current = true;
+            session.send(pendingJoin);
+          } else if (
+            phaseRef.current === 'playing' ||
+            phaseRef.current === 'lobby' ||
+            joinedRef.current
+          ) {
+            joinedRef.current = true;
+            session.send({
+              type: 'join',
+              name: callsignRef.current.trim() || 'Striker',
+              preferredTeam: preferredTeamRef.current,
+              mode: gameModeRef.current,
+              mapId: INITIAL_QUERY_MAP,
+              operatorId: operatorIdRef.current,
+              useSiegeLobby: phaseRef.current === 'lobby',
+            });
+          }
+        })
+        .catch(() => {
+          localFallbackStarting = false;
         });
-      }
     };
 
     const stopLocalFallback = () => {
+      localFallbackStarting = false;
       if (localSessionRef.current) {
         localSessionRef.current.dispose();
         localSessionRef.current = null;
@@ -732,7 +1059,12 @@ export default function App() {
           fallbackTimer = null;
         }
         stopLocalFallback();
-        if (phaseRef.current === 'playing' || phaseRef.current === 'lobby' || joinedRef.current) {
+        const pendingJoin = pendingJoinRef.current;
+        if (pendingJoin) {
+          pendingJoinRef.current = null;
+          joinedRef.current = true;
+          ws.send(JSON.stringify(pendingJoin));
+        } else if (phaseRef.current === 'playing' || phaseRef.current === 'lobby' || joinedRef.current) {
           joinedRef.current = true;
           ws.send(
             JSON.stringify({
@@ -740,6 +1072,7 @@ export default function App() {
               name: callsignRef.current.trim() || 'Striker',
               preferredTeam: preferredTeamRef.current,
               mode: gameModeRef.current,
+              mapId: INITIAL_QUERY_MAP,
               operatorId: operatorIdRef.current,
               useSiegeLobby: phaseRef.current === 'lobby',
               roomCode: roomCodeRef.current,
@@ -1019,172 +1352,182 @@ export default function App() {
         />
       )}
 
-      {(phase === 'operators' || phase === 'range') && (
-        <OperatorsRangeView
-          inRange={phase === 'range'}
-          operatorId={operatorId}
-          featuredOperatorId={featuredOperatorId}
-          savedLoadout={savedLoadouts[operatorId]}
-          activeCombatants={snapshot?.players.length ?? 16}
-          hud={hud}
-          rangeStats={rangeStats}
-          muted={muted}
-          touchEnabled={touchEnabled}
-          onSelectTab={handleSelectTopTab}
-          onSelectOperator={handleSelectRangeOperator}
-          onSetFeaturedOperator={handleSetFeaturedOperator}
-          onSaveLoadout={handleSaveOperatorLoadout}
-          onShowcaseChange={handleShowcaseChange}
-          onOpenSettings={() => setShowSettings(true)}
-          onOpenTutorial={() => setShowTutorial(true)}
-          onEnterRange={handleEnterRange}
-          onExitRangeToOperators={() => setPhase('operators')}
-          onExitToCombat={() => setPhase('title')}
-          onSetDistance={handleSetRangeDistance}
-          onSetTargetMode={handleSetRangeTargetMode}
-          onClearHits={handleClearRangeHits}
-          onToggleMute={handleToggleMute}
-          onToggleTouch={handleToggleTouch}
-          onSelectWeapon={handleSelectWeapon}
-          onTriggerGadget={handleTriggerGadget}
-          onTriggerBreachCharge={handleTriggerBreachCharge}
-          onToggleCrouch={handleToggleCrouch}
-          onToggleProne={handleToggleProne}
-          onLeanChange={handleLeanChange}
-          onTouchMove={handleTouchMove}
-          onTouchLook={handleTouchLook}
-          onTouchFireChange={handleTouchFireChange}
-          onTouchJumpStart={handleTouchJumpStart}
-          onTouchJumpEnd={handleTouchJumpEnd}
-          onTouchReload={handleTouchReload}
-        />
-      )}
+      <Suspense fallback={null}>
+        {(phase === 'operators' || phase === 'range') && (
+          <OperatorsRangeView
+            inRange={phase === 'range'}
+            operatorId={operatorId}
+            featuredOperatorId={featuredOperatorId}
+            savedLoadout={savedLoadouts[operatorId]}
+            activeCombatants={snapshot?.players.length ?? 16}
+            hud={hud}
+            rangeStats={rangeStats}
+            muted={muted}
+            touchEnabled={touchEnabled}
+            onSelectTab={handleSelectTopTab}
+            onSelectOperator={handleSelectRangeOperator}
+            onSetFeaturedOperator={handleSetFeaturedOperator}
+            onSaveLoadout={handleSaveOperatorLoadout}
+            onShowcaseChange={handleShowcaseChange}
+            onOpenSettings={() => setShowSettings(true)}
+            onOpenTutorial={() => setShowTutorial(true)}
+            onEnterRange={handleEnterRange}
+            onExitRangeToOperators={() => setPhase('operators')}
+            onExitToCombat={() => setPhase('title')}
+            onSetDistance={handleSetRangeDistance}
+            onSetTargetMode={handleSetRangeTargetMode}
+            onClearHits={handleClearRangeHits}
+            onToggleMute={handleToggleMute}
+            onToggleTouch={handleToggleTouch}
+            onSelectWeapon={handleSelectWeapon}
+            onTriggerGadget={handleTriggerGadget}
+            onTriggerBreachCharge={handleTriggerBreachCharge}
+            onToggleCrouch={handleToggleCrouch}
+            onToggleProne={handleToggleProne}
+            onLeanChange={handleLeanChange}
+            onTouchMove={handleTouchMove}
+            onTouchLook={handleTouchLook}
+            onTouchFireChange={handleTouchFireChange}
+            onTouchJumpStart={handleTouchJumpStart}
+            onTouchJumpEnd={handleTouchJumpEnd}
+            onTouchReload={handleTouchReload}
+          />
+        )}
 
-      {phase === 'lobby' && snapshot && (
-        <SiegeLobbyModal
-          snapshot={snapshot}
-          localPlayerId={localPlayerId}
-          selectedOperatorId={operatorId}
-          onVoteMap={handleVoteMap}
-          onBanOperator={handleBanOperator}
-          onSelectOperator={handleSelectLobbyOperator}
-          onSelectSite={handleSelectSite}
-          onSelectLoadout={handleSelectLoadout}
-          onSelectSpawn={handleSelectSpawn}
-          onReadyDeploy={handleReadyDeploy}
-          onBackToTitle={() => setPhase('title')}
-          onOpenSettings={() => setShowSettings(true)}
-          onHostControl={handleHostControl}
-          onShowcaseChange={handleShowcaseChange}
-        />
-      )}
+        {phase === 'lobby' && snapshot && (
+          <SiegeLobbyModal
+            snapshot={snapshot}
+            localPlayerId={localPlayerId}
+            selectedOperatorId={operatorId}
+            onVoteMap={handleVoteMap}
+            onBanOperator={handleBanOperator}
+            onSelectOperator={handleSelectLobbyOperator}
+            onSelectSite={handleSelectSite}
+            onSelectLoadout={handleSelectLoadout}
+            onSelectSpawn={handleSelectSpawn}
+            onReadyDeploy={handleReadyDeploy}
+            onBackToTitle={() => setPhase('title')}
+            onOpenSettings={() => setShowSettings(true)}
+            onHostControl={handleHostControl}
+            onShowcaseChange={handleShowcaseChange}
+          />
+        )}
 
-      {phase === 'playing' && (
-        <GameHud
-          hud={hud}
-          snapshot={snapshot}
-          localPlayerId={localPlayerId}
-          killFeed={killFeed}
-          tacticalBanner={tacticalBanner}
-          chatMessages={chatMessages}
-          mutedChatIds={mutedChatIds}
-          voiceMuted={voiceMuted}
-          colorBlindMode={settings.colorBlindMode}
-          onToggleVoiceMute={() => setVoiceMuted((v) => !v)}
-          onSendChat={handleSendChat}
-          muted={muted}
-          touchEnabled={touchEnabled}
-          onToggleMute={handleToggleMute}
-          onToggleTouch={handleToggleTouch}
-          onPause={() => setPhase('paused')}
-          onToggleScoreboard={() => setShowScoreboard((s) => !s)}
-          onSelectWeapon={handleSelectWeapon}
-          onTriggerGadget={handleTriggerGadget}
-          onTriggerBreachCharge={handleTriggerBreachCharge}
-          onToggleCrouch={handleToggleCrouch}
-          onToggleProne={handleToggleProne}
-          onLeanChange={handleLeanChange}
-          onInteractChange={handleInteractChange}
-          onTouchMove={handleTouchMove}
-          onTouchLook={handleTouchLook}
-          onTouchFireChange={handleTouchFireChange}
-          onTouchJumpStart={handleTouchJumpStart}
-          onTouchJumpEnd={handleTouchJumpEnd}
-          onTouchReload={handleTouchReload}
-        />
-      )}
+        {phase === 'playing' && (
+          <GameHud
+            hud={hud}
+            snapshot={snapshot}
+            localPlayerId={localPlayerId}
+            killFeed={killFeed}
+            tacticalBanner={tacticalBanner}
+            chatMessages={chatMessages}
+            mutedChatIds={mutedChatIds}
+            voiceMuted={voiceMuted}
+            colorBlindMode={settings.colorBlindMode}
+            onToggleVoiceMute={handleToggleVoiceMute}
+            onSendChat={handleSendChat}
+            muted={muted}
+            touchEnabled={touchEnabled}
+            onToggleMute={handleToggleMute}
+            onToggleTouch={handleToggleTouch}
+            onPause={handlePause}
+            onToggleScoreboard={handleToggleScoreboard}
+            onSelectWeapon={handleSelectWeapon}
+            onTriggerGadget={handleTriggerGadget}
+            onTriggerBreachCharge={handleTriggerBreachCharge}
+            onToggleCrouch={handleToggleCrouch}
+            onToggleProne={handleToggleProne}
+            onLeanChange={handleLeanChange}
+            onInteractChange={handleInteractChange}
+            onTouchMove={handleTouchMove}
+            onTouchLook={handleTouchLook}
+            onTouchFireChange={handleTouchFireChange}
+            onTouchJumpStart={handleTouchJumpStart}
+            onTouchJumpEnd={handleTouchJumpEnd}
+            onTouchReload={handleTouchReload}
+          />
+        )}
 
-      {phase === 'playing' && showScoreboard && snapshot && (
-        <ScoreboardOverlay
-          snapshot={snapshot}
-          localPlayerId={localPlayerId}
-          mutedChatIds={mutedChatIds}
-          mutedVoiceIds={mutedVoiceIds}
-          onToggleMuteChat={handleToggleMuteChat}
-          onToggleMuteVoice={handleToggleMuteVoice}
-          onReportPlayer={handleReportPlayer}
-          onClose={() => setShowScoreboard(false)}
-        />
-      )}
+        {phase === 'playing' && showScoreboard && snapshot && (
+          <ScoreboardOverlay
+            snapshot={snapshot}
+            localPlayerId={localPlayerId}
+            mutedChatIds={mutedChatIds}
+            mutedVoiceIds={mutedVoiceIds}
+            onToggleMuteChat={handleToggleMuteChat}
+            onToggleMuteVoice={handleToggleMuteVoice}
+            onReportPlayer={handleReportPlayer}
+            onClose={() => setShowScoreboard(false)}
+          />
+        )}
 
-      {phase === 'paused' && (
-        <PauseModal
-          onResume={() => setPhase('playing')}
-          onRestart={handleRestartMatch}
-          onOpenSettings={() => setShowSettings(true)}
-          onVoteSurrender={handleVoteSurrender}
-          canSurrender={snapshot?.mode === 'tactical'}
-          onExitTitle={() => setPhase('title')}
-        />
-      )}
+        {phase === 'paused' && (
+          <PauseModal
+            onResume={() => setPhase('playing')}
+            onRestart={handleRestartMatch}
+            onOpenSettings={() => setShowSettings(true)}
+            onVoteSurrender={handleVoteSurrender}
+            canSurrender={snapshot?.mode === 'tactical'}
+            onExitTitle={() => setPhase('title')}
+          />
+        )}
 
-      {careerTab !== null && (
-        <CareerHubModal
-          profile={accountProfile}
-          initialTab={careerTab}
-          onProfileChange={(next) => {
-            setAccountProfile(next);
-            if (next) setCallsign(next.displayName);
-          }}
-          onClose={() => setCareerTab(null)}
-        />
-      )}
+        {careerTab !== null && (
+          <CareerHubModal
+            profile={accountProfile}
+            initialTab={careerTab}
+            onProfileChange={(next) => {
+              setAccountProfile(next);
+              if (next) setCallsign(next.displayName);
+            }}
+            onClose={() => setCareerTab(null)}
+          />
+        )}
 
-      {showSettings && (
-        <SettingsModal
-          settings={settings}
-          onChange={handleUpdateSettings}
-          onOpenPoseDebug={() => {
-            setShowSettings(false);
-            setShowPoseDebug(true);
-          }}
-          onClose={() => setShowSettings(false)}
-        />
-      )}
+        {showSettings && (
+          <SettingsModal
+            settings={settings}
+            onChange={handleUpdateSettings}
+            onOpenPoseDebug={() => {
+              setShowSettings(false);
+              setShowPoseDebug(true);
+            }}
+            onClose={() => setShowSettings(false)}
+          />
+        )}
 
-      {showPoseDebug && (
-        <PoseDebugViewerModal
-          initialOperatorId={operatorId}
-          onClose={() => setShowPoseDebug(false)}
-        />
-      )}
+        {showPoseDebug && (
+          <PoseDebugViewerModal
+            initialOperatorId={operatorId}
+            onClose={() => setShowPoseDebug(false)}
+          />
+        )}
 
-      {showTutorial && (
-        <TutorialModal
-          onClose={() => setShowTutorial(false)}
-          onOpenRange={handleEnterRange}
-        />
-      )}
+        {showTutorial && (
+          <TutorialModal
+            onClose={() => setShowTutorial(false)}
+            onOpenRange={handleEnterRange}
+          />
+        )}
 
-      {phase === 'gameover' && snapshot && (
-        <GameOverModal
-          snapshot={snapshot}
-          localPlayerId={localPlayerId}
-          progressionUpdate={progressionUpdate}
-          onPlayAgain={handleRestartMatch}
-          onVoteRematch={handleVoteRematch}
-          onExitTitle={() => setPhase('title')}
-        />
+        {phase === 'gameover' && snapshot && (
+          <GameOverModal
+            snapshot={snapshot}
+            localPlayerId={localPlayerId}
+            progressionUpdate={progressionUpdate}
+            onPlayAgain={handleRestartMatch}
+            onVoteRematch={handleVoteRematch}
+            onExitTitle={() => setPhase('title')}
+          />
+        )}
+      </Suspense>
+      {PERF_PROBE_MODE && perfProbeJson && (
+        <pre
+          data-testid="perf-probe"
+          className="fixed bottom-1 left-1 z-[9999] max-w-[95vw] overflow-auto bg-black/80 px-2 py-1 text-[10px] text-emerald-300 pointer-events-none"
+        >
+          {perfProbeJson}
+        </pre>
       )}
     </main>
   );

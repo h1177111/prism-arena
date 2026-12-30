@@ -412,6 +412,7 @@ export class LaserArenaEngine {
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
   private centerLight: THREE.PointLight;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private isSoftwareGl: boolean;
   private frameId = 0;
   private disposed = false;
@@ -422,6 +423,15 @@ export class LaserArenaEngine {
   private reinforcedIds = new Set<string>();
   private destructibleHoles = new Map<string, readonly WallHole[]>();
   private destructibleHoleSig = new Map<string, string>();
+  private destructibleMap = new Map<string, NonNullable<MatchSnapshot['destructibles']>[number]>();
+  private activePingIds = new Set<string>();
+  private activeDroneIds = new Set<string>();
+  private activeCamIds = new Set<string>();
+  private activeGadgetIds = new Set<string>();
+  private activeRemoteIds = new Set<string>();
+  private beamGeo: THREE.CylinderGeometry;
+  private swSphereGeo: THREE.SphereGeometry;
+  private swRingGeo: THREE.RingGeometry;
   private channelHolsterBlend = 0;
   private arenaBuild: ReturnType<typeof buildArenaScene>;
   private tacticalWorld: TacticalWorldVisuals;
@@ -471,6 +481,17 @@ export class LaserArenaEngine {
   private particleMesh: THREE.InstancedMesh;
   private particles: ParticleSlot[] = [];
   private particleCursor = 0;
+
+  // Lightweight read-only performance ring buffer (queried only via window.__PRISM_PERF__)
+  private perfFrameDeltas = new Float32Array(120);
+  private perfFrameCursor = 0;
+  private perfFrameCount = 0;
+  private perfLastRenderAt = 0;
+  private perfLastCalls = 0;
+  private perfLastTriangles = 0;
+  private perfLastLines = 0;
+  private perfLastPoints = 0;
+  private perfLastFrame = 0;
 
   // Simulation state
   private phase: GamePhase = 'title';
@@ -681,8 +702,11 @@ export class LaserArenaEngine {
     this.scene.fog = new THREE.FogExp2(0x0c1320, 0.0068);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.52;
+    roomEnv.dispose();
     pmrem.dispose();
 
     this.camera = new THREE.PerspectiveCamera(this.previewMapId ? 58 : 76, width / height, 0.1, 160);
@@ -731,6 +755,50 @@ export class LaserArenaEngine {
     if (this.previewMapId) {
       this.tacticalWorld.root.visible = false;
     }
+    if (typeof window !== 'undefined') {
+      const self = this;
+      (window as unknown as { __PRISM_PERF__?: unknown }).__PRISM_PERF__ = {
+        sample() {
+          const count = self.perfFrameCount;
+          let p50Ms = 0;
+          let p95Ms = 0;
+          let avgMs = 0;
+          if (count > 0) {
+            const arr = Array.from(self.perfFrameDeltas.subarray(0, count)).sort((a, b) => a - b);
+            for (let i = 0; i < count; i++) avgMs += arr[i];
+            avgMs /= count;
+            p50Ms = arr[Math.floor((count - 1) * 0.5)] ?? 0;
+            p95Ms = arr[Math.min(count - 1, Math.floor(count * 0.95))] ?? 0;
+          }
+          const mem = self.renderer.info.memory;
+          return {
+            calls: self.perfLastCalls,
+            triangles: self.perfLastTriangles,
+            lines: self.perfLastLines,
+            points: self.perfLastPoints,
+            frame: self.perfLastFrame,
+            geometries: mem.geometries,
+            textures: mem.textures,
+            programs: self.renderer.info.programs?.length ?? 0,
+            frameMs: Number(avgMs.toFixed(2)),
+            p50Ms: Number(p50Ms.toFixed(2)),
+            p95Ms: Number(p95Ms.toFixed(2)),
+            fps: avgMs > 0 ? Number((1000 / avgMs).toFixed(1)) : 0,
+            mapId: self.currentMapId,
+            phase: self.phase,
+            pixelRatio: self.renderer.getPixelRatio(),
+            shadowsEnabled: self.renderer.shadowMap.enabled,
+            remoteCount: self.remoteVisuals.size,
+            samples: count,
+          };
+        },
+        resetSamples() {
+          self.perfFrameCursor = 0;
+          self.perfFrameCount = 0;
+          self.perfLastRenderAt = 0;
+        },
+      };
+    }
     this.firingRange = buildFiringRangeScene(this.scene, maxAniso);
     this.lobbyBriefing = buildLobbyBriefingScene(this.scene, maxAniso);
     this.lobbyBriefing.setOperator(this.showcaseOperatorId, this.showcaseTeam);
@@ -741,8 +809,8 @@ export class LaserArenaEngine {
     this.attachBlaster('cobalt');
 
     // Initialize Pooled Laser Beams
-    const beamGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 6, 1, true);
-    beamGeo.rotateX(Math.PI / 2);
+    this.beamGeo = new THREE.CylinderGeometry(0.035, 0.035, 1, 6, 1, true);
+    this.beamGeo.rotateX(Math.PI / 2);
     for (let i = 0; i < MAX_BEAMS; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0x22d3ee,
@@ -751,7 +819,7 @@ export class LaserArenaEngine {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(beamGeo, mat);
+      const mesh = new THREE.Mesh(this.beamGeo, mat);
       mesh.visible = false;
       mesh.frustumCulled = false;
       this.scene.add(mesh);
@@ -759,8 +827,8 @@ export class LaserArenaEngine {
     }
 
     // Initialize Pooled 3D Explosion Shockwaves
-    const swSphereGeo = new THREE.SphereGeometry(1, 16, 12);
-    const swRingGeo = new THREE.RingGeometry(0.68, 1, 28);
+    this.swSphereGeo = new THREE.SphereGeometry(1, 16, 12);
+    this.swRingGeo = new THREE.RingGeometry(0.68, 1, 28);
     for (let i = 0; i < MAX_SHOCKWAVES; i++) {
       const sphereMat = new THREE.MeshBasicMaterial({
         color: 0xf97316,
@@ -769,7 +837,7 @@ export class LaserArenaEngine {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const sphere = new THREE.Mesh(swSphereGeo, sphereMat);
+      const sphere = new THREE.Mesh(this.swSphereGeo, sphereMat);
       sphere.visible = false;
       this.scene.add(sphere);
 
@@ -781,7 +849,7 @@ export class LaserArenaEngine {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const ring = new THREE.Mesh(swRingGeo, ringMat);
+      const ring = new THREE.Mesh(this.swRingGeo, ringMat);
       ring.rotation.x = -Math.PI / 2;
       ring.visible = false;
       this.scene.add(ring);
@@ -1650,9 +1718,6 @@ export class LaserArenaEngine {
     if (boxes.length === 0) {
       return { x, y, z, occluded: false, maxDistance };
     }
-    const destMap = new Map(
-      (this.latestSnapshot?.destructibles ?? []).map((d) => [d.id, d])
-    );
     const occ = computeAudioOcclusion(
       this.camera.position.x,
       this.camera.position.y,
@@ -1662,7 +1727,7 @@ export class LaserArenaEngine {
       z,
       boxes,
       this.brokenIds,
-      destMap
+      this.destructibleMap
     );
     return {
       x,
@@ -1907,6 +1972,10 @@ export class LaserArenaEngine {
     for (const p of snapshot.players) {
       this.snapshotPlayerMap.set(p.id, p);
     }
+    this.destructibleMap.clear();
+    for (const d of snapshot.destructibles ?? []) {
+      this.destructibleMap.set(d.id, d);
+    }
 
     // Hot-swap 3D map geometry & tactical sites whenever mapId changes
     const isRangeScene = this.phase === 'range';
@@ -1916,6 +1985,9 @@ export class LaserArenaEngine {
     if (!this.previewMapId && snapshot.mapId && snapshot.mapId !== this.currentMapId) {
       this.currentMapId = snapshot.mapId;
       this.brokenIds.clear();
+      this.reinforcedIds.clear();
+      this.destructibleHoles.clear();
+      this.destructibleHoleSig.clear();
       this.rappelling = false;
       this.rappelAnchorId = null;
 
@@ -1925,8 +1997,33 @@ export class LaserArenaEngine {
       }
       this.pickupMeshes.clear();
 
+      for (const d of this.droneMeshes.values()) {
+        this.scene.remove(d.group);
+        disposeObject3D(d.group);
+      }
+      this.droneMeshes.clear();
+
+      for (const c of this.cameraMeshes.values()) {
+        this.scene.remove(c.group);
+        disposeObject3D(c.group);
+      }
+      this.cameraMeshes.clear();
+
+      for (const p of this.pingMeshes.values()) {
+        this.scene.remove(p.group);
+        disposeObject3D(p.group);
+      }
+      this.pingMeshes.clear();
+
+      for (const g of this.gadgetMeshes.values()) {
+        this.scene.remove(g.group);
+        disposeObject3D(g.group);
+      }
+      this.gadgetMeshes.clear();
+
       this.tacticalWorld.dispose();
       this.arenaBuild.dispose();
+      this.renderer.renderLists.dispose();
       const mapDef = getMapDefinition(this.currentMapId);
       const maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
       this.arenaBuild = buildArenaScene(this.scene, maxAniso, mapDef, () => {
@@ -2136,7 +2233,8 @@ export class LaserArenaEngine {
     }
 
     // Reconcile 3D floating Tactical Pings (Yellow Ping / Red Cam Scan)
-    const activePingIds = new Set<string>();
+    const activePingIds = this.activePingIds;
+    activePingIds.clear();
     const myTeam = snapshot.players.find((p) => p.id === this.localPlayerId)?.team ?? this.blasterTeam;
     for (const ping of snapshot.tactical?.pings ?? []) {
       if (myTeam && ping.team !== myTeam) continue;
@@ -2174,7 +2272,8 @@ export class LaserArenaEngine {
     }
 
     // Reconcile physical 3D server-simulated Attacker Drones (visible & shootable!)
-    const activeDroneIds = new Set<string>();
+    const activeDroneIds = this.activeDroneIds;
+    activeDroneIds.clear();
     for (const d of snapshot.tactical?.drones ?? []) {
       if (d.destroyed) continue;
       activeDroneIds.add(d.id);
@@ -2197,7 +2296,8 @@ export class LaserArenaEngine {
     }
 
     // Reconcile physical 3D Fixed & Placeable Destructible Cameras
-    const activeCamIds = new Set<string>();
+    const activeCamIds = this.activeCamIds;
+    activeCamIds.clear();
     for (const c of snapshot.tactical?.cameras ?? []) {
       if (c.destroyed) continue;
       activeCamIds.add(c.id);
@@ -2270,7 +2370,8 @@ export class LaserArenaEngine {
     }
 
     // Reconcile deployed gadgets (with pop-in spawn timestamp & GPU disposal)
-    const activeGadgetIds = new Set<string>();
+    const activeGadgetIds = this.activeGadgetIds;
+    activeGadgetIds.clear();
     const nowPerf = performance.now();
     for (const g of snapshot.gadgets ?? []) {
       activeGadgetIds.add(g.id);
@@ -2303,13 +2404,15 @@ export class LaserArenaEngine {
     const localTeam = localMe?.team;
 
     // Reconcile remote combatant visuals
-    const activeIds = new Set<string>();
+    const activeIds = this.activeRemoteIds;
+    activeIds.clear();
     for (const p of snapshot.players) {
       if (p.id === this.localPlayerId && this.phase !== 'title') continue;
       if (p.hidden) {
         const existingVis = this.remoteVisuals.get(p.id);
         if (existingVis) {
           existingVis.rig.root.visible = false;
+          existingVis.rappelRope.setVisible(false);
         }
         continue;
       }
@@ -2321,6 +2424,8 @@ export class LaserArenaEngine {
         if (vis) {
           this.scene.remove(vis.rig.root);
           disposeObject3D(vis.rig.root);
+          this.scene.remove(vis.rappelRope.group);
+          vis.rappelRope.dispose();
         }
         const rig = buildCombatantRig(p.team, p.archetype, p.operatorId);
         rig.root.position.set(p.x, p.y, p.z);
@@ -3515,7 +3620,8 @@ export class LaserArenaEngine {
 
         vis.rig.root.visible = !hiddenByCloak;
         if (!hiddenByCloak) {
-          updateCombatantRigLod(vis.rig, distToMe);
+          const onGround = !isDead && !snapPlayer?.rappelling && Math.abs(vis.currY - vis.prevY) < 0.08;
+          updateCombatantRigLod(vis.rig, distToMe, onGround);
         }
         vis.rig.root.position.set(vis.currX, vis.currY, vis.currZ);
         vis.rig.root.rotation.set(0, vis.currYaw, 0);
@@ -3786,6 +3892,25 @@ export class LaserArenaEngine {
     );
 
     this.renderer.render(this.scene, this.camera);
+
+    // Record lightweight frame & renderer stats for read-only window.__PRISM_PERF__
+    const rInfo = this.renderer.info.render;
+    this.perfLastCalls = rInfo.calls;
+    this.perfLastTriangles = rInfo.triangles;
+    this.perfLastLines = rInfo.lines;
+    this.perfLastPoints = rInfo.points;
+    this.perfLastFrame = rInfo.frame;
+    if (this.perfLastRenderAt > 0) {
+      const frameDelta = now - this.perfLastRenderAt;
+      if (frameDelta > 0 && frameDelta < 5000) {
+        this.perfFrameDeltas[this.perfFrameCursor] = frameDelta;
+        this.perfFrameCursor = (this.perfFrameCursor + 1) % this.perfFrameDeltas.length;
+        if (this.perfFrameCount < this.perfFrameDeltas.length) {
+          this.perfFrameCount += 1;
+        }
+      }
+    }
+    this.perfLastRenderAt = now;
 
     // Higher-rate HUD sync during active hit/shake/lean/ADS feedback
     const feedbackActive =
@@ -5010,8 +5135,17 @@ export class LaserArenaEngine {
 
   private applyMapAtmosphere(mapId: MapId, isRangeScene: boolean): void {
     const cfg = isRangeScene ? RANGE_ATMOSPHERE : MAP_THEMES[mapId];
-    this.scene.background = new THREE.Color(cfg.skyHex);
-    this.scene.fog = new THREE.FogExp2(cfg.fogHex, cfg.fogDensity);
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setHex(cfg.skyHex);
+    } else {
+      this.scene.background = new THREE.Color(cfg.skyHex);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(cfg.fogHex);
+      this.scene.fog.density = cfg.fogDensity;
+    } else {
+      this.scene.fog = new THREE.FogExp2(cfg.fogHex, cfg.fogDensity);
+    }
     this.scene.environmentIntensity = cfg.environmentIntensity;
     this.renderer.toneMappingExposure = cfg.exposure;
 
@@ -5281,10 +5415,52 @@ export class LaserArenaEngine {
       disposeObject3D(pk);
     }
     this.pickupMeshes.clear();
+    for (const d of this.droneMeshes.values()) {
+      this.scene.remove(d.group);
+      disposeObject3D(d.group);
+    }
+    this.droneMeshes.clear();
+    for (const c of this.cameraMeshes.values()) {
+      this.scene.remove(c.group);
+      disposeObject3D(c.group);
+    }
+    this.cameraMeshes.clear();
+    for (const b of this.beamPool) {
+      this.scene.remove(b.mesh);
+      b.mat.dispose();
+    }
+    this.beamPool.length = 0;
+    this.beamGeo.dispose();
+    for (const sw of this.shockwaves) {
+      this.scene.remove(sw.sphere);
+      this.scene.remove(sw.ring);
+      sw.sphereMat.dispose();
+      sw.ringMat.dispose();
+    }
+    this.shockwaves.length = 0;
+    this.swSphereGeo.dispose();
+    this.swRingGeo.dispose();
+    this.scene.remove(this.particleMesh);
+    this.particleMesh.geometry.dispose();
+    (this.particleMesh.material as THREE.Material).dispose();
+    this.particleMesh.dispose();
+    this.keyLight.shadow.map?.dispose();
+    this.keyLight.dispose();
+    this.hemiLight.dispose();
+    this.centerLight.dispose();
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
+    this.scene.environment = null;
     this.lobbyBriefing.dispose();
     this.firingRange.dispose();
     this.tacticalWorld.dispose();
     this.arenaBuild.dispose();
+    this.renderer.renderLists.dispose();
+    if (typeof window !== 'undefined') {
+      delete (window as unknown as { __PRISM_PERF__?: unknown }).__PRISM_PERF__;
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

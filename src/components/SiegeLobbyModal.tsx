@@ -460,7 +460,7 @@ const PersistentTopMatchBar: React.FC<TopMatchBarProps> = ({
   );
 };
 
-export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
+export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = React.memo(function SiegeLobbyModal({
   snapshot,
   localPlayerId,
   selectedOperatorId,
@@ -475,7 +475,7 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
   onOpenSettings,
   onHostControl,
   onShowcaseChange,
-}) => {
+}) {
   const isHost = Boolean(localPlayerId && snapshot.hostPlayerId === localPlayerId);
   const [roleFilter, setRoleFilter] = useState<'all' | OperatorRole>('all');
   const [mapPreviewMode, setMapPreviewMode] = useState<'3d' | 'blueprint'>('3d');
@@ -1342,4 +1342,4 @@ export const SiegeLobbyModal: React.FC<SiegeLobbyModalProps> = ({
       </div>
     </div>
   );
-};
+});

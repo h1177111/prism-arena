@@ -135,7 +135,7 @@ const PLAYLIST_ITEMS: ReadonlyArray<{
   },
 ];
 
-export const TitleOverlay: React.FC<TitleOverlayProps> = ({
+export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(function TitleOverlay({
   callsign,
   onCallsignChange,
   preferredTeam,
@@ -153,7 +153,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onStart,
   touchEnabled,
   roomError,
-}) => {
+}) {
   const [selectedPlaylist, setSelectedPlaylist] = useState<MenuPlaylistId>(
     gameMode === 'classic' ? 'classic' : 'quick_match'
   );
@@ -816,4 +816,4 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       </div>
     </div>
   );
-};
+});

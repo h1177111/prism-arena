@@ -51,6 +51,11 @@ export class LaserGameServer {
 
     const transport: ClientTransport = {
       send: (msg: ServerMessage) => this.sendTo(ws, msg),
+      sendRaw: (json: string) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(json);
+        }
+      },
       close: () => {
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
           ws.close(4000, 'Removed from room');

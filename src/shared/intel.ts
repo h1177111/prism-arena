@@ -115,6 +115,25 @@ function boxOverlapsVent(box: ArenaBox, vents?: readonly DroneVent[]): boolean {
   return false;
 }
 
+const ventFilteredBoxesCache = new WeakMap<
+  readonly ArenaBox[],
+  WeakMap<readonly DroneVent[], ArenaBox[]>
+>();
+
+function getVentFilteredBoxes(boxes: ArenaBox[], vents: readonly DroneVent[]): ArenaBox[] {
+  let byVents = ventFilteredBoxesCache.get(boxes);
+  if (!byVents) {
+    byVents = new WeakMap();
+    ventFilteredBoxesCache.set(boxes, byVents);
+  }
+  let filtered = byVents.get(vents);
+  if (!filtered) {
+    filtered = boxes.filter((b) => !boxOverlapsVent(b, vents));
+    byVents.set(vents, filtered);
+  }
+  return filtered;
+}
+
 export function stepDronePhysics(
   drone: DroneState,
   input: DroneControlInput | null,
@@ -170,7 +189,7 @@ export function stepDronePhysics(
   const inVent =
     isDroneInsideVent(drone.x, drone.y, drone.z, vents) ||
     isDroneInsideVent(nx, drone.y, nz, vents);
-  const effectiveBoxes = inVent ? boxes.filter((b) => !boxOverlapsVent(b, vents)) : boxes;
+  const effectiveBoxes = inVent && vents ? getVentFilteredBoxes(boxes, vents) : boxes;
 
   const resolved = resolveHorizontalCollision(
     nx,

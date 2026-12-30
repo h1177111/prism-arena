@@ -1,3 +1,4 @@
+import { getBoxSpatialGrid, nextGridStamp } from './arena.ts';
 import type { ArenaBox } from './maps.ts';
 import type { DestructibleState, HoleShape, WallHole } from './types.ts';
 
@@ -22,21 +23,17 @@ export interface HoleSpec {
   isRect: boolean;
 }
 
+const HOLE_SPECS: Readonly<Record<HoleShape, HoleSpec>> = {
+  bullet: { radiusU: 0.07, radiusV: 0.07, breaksStuds: false, isRect: false },
+  melee: { radiusU: 0.24, radiusV: 0.24, breaksStuds: false, isRect: true },
+  shotgun: { radiusU: 0.4, radiusV: 0.4, breaksStuds: true, isRect: false },
+  impact: { radiusU: 0.85, radiusV: 0.85, breaksStuds: true, isRect: false },
+  breach: { radiusU: 0.74, radiusV: 1.15, breaksStuds: true, isRect: true },
+  hard_breach: { radiusU: 0.95, radiusV: 1.15, breaksStuds: true, isRect: true },
+};
+
 export function createHoleSpec(shape: HoleShape): HoleSpec {
-  switch (shape) {
-    case 'bullet':
-      return { radiusU: 0.07, radiusV: 0.07, breaksStuds: false, isRect: false };
-    case 'melee':
-      return { radiusU: 0.24, radiusV: 0.24, breaksStuds: false, isRect: true };
-    case 'shotgun':
-      return { radiusU: 0.4, radiusV: 0.4, breaksStuds: true, isRect: false };
-    case 'impact':
-      return { radiusU: 0.85, radiusV: 0.85, breaksStuds: true, isRect: false };
-    case 'breach':
-      return { radiusU: 0.74, radiusV: 1.15, breaksStuds: true, isRect: true };
-    case 'hard_breach':
-      return { radiusU: 0.95, radiusV: 1.15, breaksStuds: true, isRect: true };
-  }
+  return HOLE_SPECS[shape];
 }
 
 export function isSoftDestructibleKind(kind: ArenaBox['kind']): boolean {
@@ -48,10 +45,16 @@ export function isSoftDestructibleKind(kind: ArenaBox['kind']): boolean {
   );
 }
 
+const surfaceFrameCache = new WeakMap<ArenaBox, SurfaceFrame>();
+
 export function getSurfaceFrame(box: ArenaBox): SurfaceFrame {
+  const cached = surfaceFrameCache.get(box);
+  if (cached) return cached;
+
+  let frame: SurfaceFrame;
   const isHorizontal = box.kind === 'soft_floor' || box.kind === 'hatch';
   if (isHorizontal) {
-    return {
+    frame = {
       axisU: 'x',
       axisV: 'z',
       originU: box.minX,
@@ -60,29 +63,33 @@ export function getSurfaceFrame(box: ArenaBox): SurfaceFrame {
       spanV: Math.max(0.1, box.maxZ - box.minZ),
       isHorizontal: true,
     };
+  } else {
+    const wx = box.maxX - box.minX;
+    const wz = box.maxZ - box.minZ;
+    if (wx >= wz) {
+      frame = {
+        axisU: 'x',
+        axisV: 'y',
+        originU: box.minX,
+        originV: box.minY,
+        spanU: Math.max(0.1, wx),
+        spanV: Math.max(0.1, box.maxY - box.minY),
+        isHorizontal: false,
+      };
+    } else {
+      frame = {
+        axisU: 'z',
+        axisV: 'y',
+        originU: box.minZ,
+        originV: box.minY,
+        spanU: Math.max(0.1, wz),
+        spanV: Math.max(0.1, box.maxY - box.minY),
+        isHorizontal: false,
+      };
+    }
   }
-  const wx = box.maxX - box.minX;
-  const wz = box.maxZ - box.minZ;
-  if (wx >= wz) {
-    return {
-      axisU: 'x',
-      axisV: 'y',
-      originU: box.minX,
-      originV: box.minY,
-      spanU: Math.max(0.1, wx),
-      spanV: Math.max(0.1, box.maxY - box.minY),
-      isHorizontal: false,
-    };
-  }
-  return {
-    axisU: 'z',
-    axisV: 'y',
-    originU: box.minZ,
-    originV: box.minY,
-    spanU: Math.max(0.1, wz),
-    spanV: Math.max(0.1, box.maxY - box.minY),
-    isHorizontal: false,
-  };
+  surfaceFrameCache.set(box, frame);
+  return frame;
 }
 
 export function worldPointToSurfaceUV(
@@ -184,6 +191,8 @@ export function computeOpenAreaRatio(box: ArenaBox, holes: readonly WallHole[] |
   return open / (cols * rows);
 }
 
+const PASS_U_OFFSETS = [-0.32, 0, 0.32] as const;
+
 /**
  * Checks whether a player/bot capsule can pass through carved rotation holes in a vertical
  * soft_wall or barricade (e.g. impact hole, breach archway, hard breach, or multi-shell shotgun opening).
@@ -206,23 +215,19 @@ export function canPassThroughHoles(
   const vHead = vFoot + Math.min(stanceHeight * 0.82, 1.15);
 
   // Sample 3 horizontal x 2 vertical points across player shoulder width (0.68m)
-  const uOffsets = [-0.32, 0, 0.32];
-  const vSamples = [vMid, vHead];
-  for (const du of uOffsets) {
-    const su = uCenter + du;
+  for (let uIdx = 0; uIdx < 3; uIdx++) {
+    const su = uCenter + PASS_U_OFFSETS[uIdx];
     if (su < 0 || su > frame.spanU) return false;
-    for (const sv of vSamples) {
-      let covered = false;
-      for (let i = 0; i < holes.length; i++) {
-        const h = holes[i];
-        if (h.shape === 'bullet' || h.shape === 'melee') continue;
-        if (isUVInsideHole(su, sv, h)) {
-          covered = true;
-          break;
-        }
-      }
-      if (!covered) return false;
+    let coveredMid = false;
+    let coveredHead = false;
+    for (let i = 0; i < holes.length; i++) {
+      const h = holes[i];
+      if (h.shape === 'bullet' || h.shape === 'melee') continue;
+      if (!coveredMid && isUVInsideHole(su, vMid, h)) coveredMid = true;
+      if (!coveredHead && isUVInsideHole(su, vHead, h)) coveredHead = true;
+      if (coveredMid && coveredHead) break;
     }
+    if (!coveredMid || !coveredHead) return false;
   }
   return true;
 }
@@ -238,6 +243,9 @@ export interface DestructionRayHit {
   reinforced: boolean;
 }
 
+let slabEntry = 0;
+let slabExit = 0;
+
 function rayBoxEntryExit(
   ox: number,
   oy: number,
@@ -248,32 +256,62 @@ function rayBoxEntryExit(
   box: ArenaBox,
   minT: number,
   maxT: number
-): { entry: number; exit: number } | null {
+): boolean {
   let tmin = minT;
   let tmax = maxT;
 
-  const checkAxis = (o: number, d: number, bmin: number, bmax: number): boolean => {
-    if (Math.abs(d) < 1e-8) {
-      return o >= bmin && o <= bmax;
-    }
-    const inv = 1 / d;
-    let t1 = (bmin - o) * inv;
-    let t2 = (bmax - o) * inv;
+  if (Math.abs(dx) < 1e-8) {
+    if (ox < box.minX || ox > box.maxX) return false;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (box.minX - ox) * inv;
+    let t2 = (box.maxX - ox) * inv;
     if (t1 > t2) {
       const tmp = t1;
       t1 = t2;
       t2 = tmp;
     }
-    tmin = Math.max(tmin, t1);
-    tmax = Math.min(tmax, t2);
-    return tmin <= tmax;
-  };
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return false;
+  }
 
-  if (!checkAxis(ox, dx, box.minX, box.maxX)) return null;
-  if (!checkAxis(oy, dy, box.minY, box.maxY)) return null;
-  if (!checkAxis(oz, dz, box.minZ, box.maxZ)) return null;
-  if (tmin < minT || tmin > maxT) return null;
-  return { entry: tmin, exit: Math.min(maxT, tmax) };
+  if (Math.abs(dy) < 1e-8) {
+    if (oy < box.minY || oy > box.maxY) return false;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (box.minY - oy) * inv;
+    let t2 = (box.maxY - oy) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return false;
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (oz < box.minZ || oz > box.maxZ) return false;
+  } else {
+    const inv = 1 / dz;
+    let t1 = (box.minZ - oz) * inv;
+    let t2 = (box.maxZ - oz) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return false;
+  }
+
+  if (tmin < minT || tmin > maxT) return false;
+  slabEntry = tmin;
+  slabExit = tmax < maxT ? tmax : maxT;
+  return true;
 }
 
 /**
@@ -296,20 +334,81 @@ export function raycastWithDestruction(
   const hits: DestructionRayHit[] = [];
   let cursorT = 0;
   let softLayers = 0;
+  const grid = getBoxSpatialGrid(boxes);
+  const stepX = dx > 1e-8 ? 1 : dx < -1e-8 ? -1 : 0;
+  const stepZ = dz > 1e-8 ? 1 : dz < -1e-8 ? -1 : 0;
+  const invDx = stepX !== 0 ? 1 / dx : 0;
+  const invDz = stepZ !== 0 ? 1 / dz : 0;
+  const tDeltaX = grid && stepX !== 0 ? Math.abs(grid.cellSize * invDx) : Infinity;
+  const tDeltaZ = grid && stepZ !== 0 ? Math.abs(grid.cellSize * invDz) : Infinity;
 
   for (let step = 0; step < 12 && cursorT < maxDist; step++) {
     let bestBox: ArenaBox | null = null;
     let bestEntry = maxDist;
     let bestExit = maxDist;
+    const minT = cursorT + 1e-4;
 
-    for (let i = 0; i < boxes.length; i++) {
-      const box = boxes[i];
-      if (brokenIds.has(box.id)) continue;
-      const res = rayBoxEntryExit(ox, oy, oz, dx, dy, dz, box, cursorT + 1e-4, bestEntry);
-      if (res && res.entry < bestEntry) {
-        bestEntry = res.entry;
-        bestExit = res.exit;
-        bestBox = box;
+    const sx = ox + dx * cursorT;
+    const sz = oz + dz * cursorT;
+
+    if (
+      grid &&
+      sx >= grid.minX &&
+      sx < grid.maxX &&
+      sz >= grid.minZ &&
+      sz < grid.maxZ
+    ) {
+      const dim = grid.dim;
+      const minX = grid.minX;
+      const minZ = grid.minZ;
+      const cellSize = grid.cellSize;
+      const invCell = grid.invCellSize;
+      const cells = grid.cells;
+      const stamps = grid.stamps;
+      const stamp = nextGridStamp(grid);
+
+      let cx = Math.floor((sx - minX) * invCell);
+      let cz = Math.floor((sz - minZ) * invCell);
+
+      let tMaxX = stepX !== 0 ? (minX + (cx + (stepX > 0 ? 1 : 0)) * cellSize - sx) * invDx : Infinity;
+      let tMaxZ = stepZ !== 0 ? (minZ + (cz + (stepZ > 0 ? 1 : 0)) * cellSize - sz) * invDz : Infinity;
+      let cellEntryT = cursorT;
+
+      while (cx >= 0 && cx < dim && cz >= 0 && cz < dim && cellEntryT <= bestEntry) {
+        const cell = cells[cz * dim + cx];
+        for (let k = 0; k < cell.length; k++) {
+          const idx = cell[k];
+          if (stamps[idx] === stamp) continue;
+          stamps[idx] = stamp;
+          const box = boxes[idx];
+          if (brokenIds.has(box.id)) continue;
+          if (rayBoxEntryExit(ox, oy, oz, dx, dy, dz, box, minT, bestEntry) && slabEntry < bestEntry) {
+            bestEntry = slabEntry;
+            bestExit = slabExit;
+            bestBox = box;
+          }
+        }
+
+        if (tMaxX < tMaxZ) {
+          cellEntryT = cursorT + tMaxX;
+          tMaxX += tDeltaX;
+          cx += stepX;
+        } else {
+          if (tMaxZ === Infinity) break;
+          cellEntryT = cursorT + tMaxZ;
+          tMaxZ += tDeltaZ;
+          cz += stepZ;
+        }
+      }
+    } else {
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
+        if (brokenIds.has(box.id)) continue;
+        if (rayBoxEntryExit(ox, oy, oz, dx, dy, dz, box, minT, bestEntry) && slabEntry < bestEntry) {
+          bestEntry = slabEntry;
+          bestExit = slabExit;
+          bestBox = box;
+        }
       }
     }
 

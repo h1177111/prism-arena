@@ -28,7 +28,7 @@ const NAV_TABS: ReadonlyArray<{ id: MainNavTab; label: string; testId?: string }
   { id: 'settings', label: 'SETTINGS', testId: 'nav-settings' },
 ];
 
-export const MainTopNav: React.FC<MainTopNavProps> = ({
+export const MainTopNav: React.FC<MainTopNavProps> = React.memo(function MainTopNav({
   activeTab,
   squadCount = 1,
   squadMax = 5,
@@ -39,7 +39,7 @@ export const MainTopNav: React.FC<MainTopNavProps> = ({
   onClickSquad,
   onClickCareer,
   onOpenSettings,
-}) => {
+}) {
   return (
     <header className="w-full h-11 sm:h-12 px-4 sm:px-7 flex items-center justify-between gap-4 bg-[#060a14]/82 border-b border-slate-800/80 pointer-events-auto shrink-0">
       {/* Left: Prism Mark + Horizontal Tabs with bold Yellow active underline */}
@@ -129,4 +129,4 @@ export const MainTopNav: React.FC<MainTopNavProps> = ({
       </div>
     </header>
   );
-};
+});

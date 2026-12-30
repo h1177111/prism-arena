@@ -1076,6 +1076,8 @@ export function buildSiegeMapDressing(
     const stencilMesh = new THREE.Mesh(stencilGeo, stencilMat);
     stencilMesh.rotation.x = -Math.PI / 2;
     stencilMesh.position.set(site.x, site.y + 0.055, site.z);
+    stencilMesh.matrixAutoUpdate = false;
+    stencilMesh.updateMatrix();
     root.add(stencilMesh);
     disposables.push(stencilTex, stencilMat, stencilGeo);
   }
@@ -1144,6 +1146,8 @@ export function buildSiegeMapDressing(
     execFloor.rotation.x = -Math.PI / 2;
     execFloor.position.set(0, 3.83, -5.0);
     execFloor.receiveShadow = true;
+    execFloor.matrixAutoUpdate = false;
+    execFloor.updateMatrix();
     root.add(execFloor);
     disposables.push(woodTex, woodFloorMat, execFloorGeo);
 
@@ -1364,6 +1368,8 @@ export function buildSiegeMapDressing(
     f1Wood.rotation.x = -Math.PI / 2;
     f1Wood.position.set(0, 0.038, 0);
     f1Wood.receiveShadow = true;
+    f1Wood.matrixAutoUpdate = false;
+    f1Wood.updateMatrix();
     root.add(f1Wood);
 
     const f2WoodGeo = new THREE.PlaneGeometry(35.0, 20.6);
@@ -1371,6 +1377,8 @@ export function buildSiegeMapDressing(
     f2Wood.rotation.x = -Math.PI / 2;
     f2Wood.position.set(0, 3.83, -5.4);
     f2Wood.receiveShadow = true;
+    f2Wood.matrixAutoUpdate = false;
+    f2Wood.updateMatrix();
     root.add(f2Wood);
     disposables.push(woodTex, woodFloorMat, f1WoodGeo, f2WoodGeo);
 
@@ -1532,6 +1540,8 @@ export function buildSiegeMapDressing(
     f1Wood.rotation.x = -Math.PI / 2;
     f1Wood.position.set(0, 0.038, 0);
     f1Wood.receiveShadow = true;
+    f1Wood.matrixAutoUpdate = false;
+    f1Wood.updateMatrix();
     root.add(f1Wood);
 
     const f2WoodGeo = new THREE.PlaneGeometry(36.2, 24.4);
@@ -1539,6 +1549,8 @@ export function buildSiegeMapDressing(
     f2Wood.rotation.x = -Math.PI / 2;
     f2Wood.position.set(0, 3.83, -4.5);
     f2Wood.receiveShadow = true;
+    f2Wood.matrixAutoUpdate = false;
+    f2Wood.updateMatrix();
     root.add(f2Wood);
     disposables.push(woodTex, woodFloorMat, f1WoodGeo, f2WoodGeo);
 
@@ -1614,10 +1626,16 @@ export function buildSiegeMapDressing(
     receiveShadow: boolean,
     addToRaycast = false
   ) => {
-    if (geos.length === 0) return;
+    if (geos.length === 0) {
+      mat.dispose();
+      return;
+    }
     const merged = mergeGeometries(geos, false);
     for (const g of geos) g.dispose();
-    if (!merged) return;
+    if (!merged) {
+      mat.dispose();
+      return;
+    }
     const mesh = new THREE.Mesh(merged, mat);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = receiveShadow;
@@ -1800,7 +1818,7 @@ export function buildSiegeMapDressing(
     inst.matrixAutoUpdate = false;
     inst.updateMatrix();
     root.add(inst);
-    disposables.push(lightGeo, lightMat);
+    disposables.push(inst, lightGeo, lightMat);
   }
 
   return { roofGroup };

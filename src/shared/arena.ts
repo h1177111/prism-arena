@@ -168,6 +168,96 @@ function getWalkableBoxes(boxes: ArenaBox[]): ArenaBox[] {
   return cached;
 }
 
+const GRID_MIN = -44;
+const GRID_MAX = 44;
+const GRID_CELL_SIZE = 4;
+const GRID_INV_CELL_SIZE = 1 / GRID_CELL_SIZE;
+const GRID_DIM = 22; // 22 * 4 = 88m covering [-44, 44]
+const EMPTY_INT32 = new Int32Array(0);
+
+export interface BoxSpatialGrid {
+  readonly boxes: readonly ArenaBox[];
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly cellSize: number;
+  readonly invCellSize: number;
+  readonly dim: number;
+  /** cells[cz * dim + cx] contains sorted original box indices */
+  readonly cells: readonly Int32Array[];
+  readonly stamps: Uint32Array;
+  stamp: number;
+}
+
+const boxGridCache = new WeakMap<readonly ArenaBox[], BoxSpatialGrid | null>();
+
+export function getBoxSpatialGrid(boxes: readonly ArenaBox[]): BoxSpatialGrid | null {
+  const cached = boxGridCache.get(boxes);
+  if (cached !== undefined) return cached;
+
+  if (boxes.length <= 12) {
+    boxGridCache.set(boxes, null);
+    return null;
+  }
+
+  const totalCells = GRID_DIM * GRID_DIM;
+  const buckets: number[][] = new Array(totalCells);
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    const cx0 = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.minX - GRID_MIN) * GRID_INV_CELL_SIZE)));
+    const cx1 = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.maxX - GRID_MIN) * GRID_INV_CELL_SIZE)));
+    const cz0 = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.minZ - GRID_MIN) * GRID_INV_CELL_SIZE)));
+    const cz1 = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.maxZ - GRID_MIN) * GRID_INV_CELL_SIZE)));
+    for (let cz = cz0; cz <= cz1; cz++) {
+      const rowOff = cz * GRID_DIM;
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const cellIdx = rowOff + cx;
+        let bucket = buckets[cellIdx];
+        if (!bucket) {
+          bucket = [];
+          buckets[cellIdx] = bucket;
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const cells: Int32Array[] = new Array(totalCells);
+  for (let i = 0; i < totalCells; i++) {
+    const bucket = buckets[i];
+    cells[i] = bucket ? Int32Array.from(bucket) : EMPTY_INT32;
+  }
+
+  const grid: BoxSpatialGrid = {
+    boxes,
+    minX: GRID_MIN,
+    maxX: GRID_MAX,
+    minZ: GRID_MIN,
+    maxZ: GRID_MAX,
+    cellSize: GRID_CELL_SIZE,
+    invCellSize: GRID_INV_CELL_SIZE,
+    dim: GRID_DIM,
+    cells,
+    stamps: new Uint32Array(boxes.length),
+    stamp: 0,
+  };
+  boxGridCache.set(boxes, grid);
+  return grid;
+}
+
+export function nextGridStamp(grid: BoxSpatialGrid): number {
+  let s = (grid.stamp + 1) >>> 0;
+  if (s === 0) {
+    grid.stamps.fill(0);
+    s = 1;
+  }
+  grid.stamp = s;
+  return s;
+}
+
+let collisionCandidates = new Int32Array(128);
+
 export function groundHeightAt(
   x: number,
   z: number,
@@ -224,9 +314,108 @@ export function resolveHorizontalCollision(
 ): { x: number; z: number } {
   let outX = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, x));
   let outZ = Math.max(-ARENA_HALF_SIZE + radius, Math.min(ARENA_HALF_SIZE - radius, z));
+  const radiusSq = radius * radius;
+  const grid = getBoxSpatialGrid(boxes);
+
+  if (!grid) {
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
+        if (brokenIds && brokenIds.has(box.id)) continue;
+        if (box.kind === 'light_prop') continue;
+        if (y + stanceHeight <= box.minY + 0.05) continue;
+        if (y >= box.maxY - (box.walkableTop ? 0.58 : 0.05)) continue;
+        if (destructibleHoles) {
+          const holes = destructibleHoles.get(box.id);
+          if (holes && canPassThroughHoles(box, outX, y, outZ, stanceHeight, holes)) {
+            continue;
+          }
+        }
+
+        const closestX = Math.max(box.minX, Math.min(outX, box.maxX));
+        const closestZ = Math.max(box.minZ, Math.min(outZ, box.maxZ));
+        const dx = outX - closestX;
+        const dz = outZ - closestZ;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq < radiusSq) {
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            outX += (dx / dist) * push;
+            outZ += (dz / dist) * push;
+          } else {
+            const penLeft = Math.abs(outX - box.minX);
+            const penRight = Math.abs(box.maxX - outX);
+            const penTop = Math.abs(outZ - box.minZ);
+            const penBottom = Math.abs(box.maxZ - outZ);
+            const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+            if (minPen === penLeft) outX = box.minX - radius;
+            else if (minPen === penRight) outX = box.maxX + radius;
+            else if (minPen === penTop) outZ = box.minZ - radius;
+            else outZ = box.maxZ + radius;
+          }
+        }
+      }
+    }
+    return { x: outX, z: outZ };
+  }
+
+  const dim = grid.dim;
+  const minX = grid.minX;
+  const minZ = grid.minZ;
+  const invCell = grid.invCellSize;
+  const cells = grid.cells;
+  const stamps = grid.stamps;
 
   for (let pass = 0; pass < 2; pass++) {
-    for (const box of boxes) {
+    const cx0 = Math.max(0, Math.min(dim - 1, Math.floor((outX - radius - minX) * invCell)));
+    const cx1 = Math.max(0, Math.min(dim - 1, Math.floor((outX + radius - minX) * invCell)));
+    const cz0 = Math.max(0, Math.min(dim - 1, Math.floor((outZ - radius - minZ) * invCell)));
+    const cz1 = Math.max(0, Math.min(dim - 1, Math.floor((outZ + radius - minZ) * invCell)));
+
+    let list: Int32Array;
+    let count: number;
+
+    if (cx0 === cx1 && cz0 === cz1) {
+      // Single cell is already deduplicated and sorted by original box index
+      list = cells[cz0 * dim + cx0];
+      count = list.length;
+    } else {
+      const stamp = nextGridStamp(grid);
+      count = 0;
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const rowOff = cz * dim;
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const cell = cells[rowOff + cx];
+          for (let k = 0; k < cell.length; k++) {
+            const idx = cell[k];
+            if (stamps[idx] === stamp) continue;
+            stamps[idx] = stamp;
+            if (count >= collisionCandidates.length) {
+              const grown = new Int32Array(collisionCandidates.length * 2);
+              grown.set(collisionCandidates);
+              collisionCandidates = grown;
+            }
+            collisionCandidates[count++] = idx;
+          }
+        }
+      }
+      // Insertion-sort candidates by original box index for bit-for-bit identical push order
+      for (let i = 1; i < count; i++) {
+        const v = collisionCandidates[i];
+        let j = i - 1;
+        while (j >= 0 && collisionCandidates[j] > v) {
+          collisionCandidates[j + 1] = collisionCandidates[j];
+          j--;
+        }
+        collisionCandidates[j + 1] = v;
+      }
+      list = collisionCandidates;
+    }
+
+    for (let k = 0; k < count; k++) {
+      const box = boxes[list[k]];
       if (brokenIds && brokenIds.has(box.id)) continue;
       if (box.kind === 'light_prop') continue;
       if (y + stanceHeight <= box.minY + 0.05) continue;
@@ -244,7 +433,7 @@ export function resolveHorizontalCollision(
       const dz = outZ - closestZ;
       const distSq = dx * dx + dz * dz;
 
-      if (distSq < radius * radius) {
+      if (distSq < radiusSq) {
         if (distSq > 1e-6) {
           const dist = Math.sqrt(distSq);
           const push = radius - dist;
@@ -332,6 +521,108 @@ export function rayIntersectsBox(
   return tmin >= 0 && tmin <= maxDist ? tmin : null;
 }
 
+let lastRaycastHitBox: ArenaBox | null = null;
+
+function raycastArenaWallsInternal(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+  boxes: ArenaBox[],
+  brokenIds?: ReadonlySet<string>
+): number {
+  let closest = maxDist;
+  let hitBox: ArenaBox | null = null;
+
+  const grid = getBoxSpatialGrid(boxes);
+  if (
+    !grid ||
+    ox < grid.minX ||
+    ox >= grid.maxX ||
+    oz < grid.minZ ||
+    oz >= grid.maxZ
+  ) {
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i];
+      if (brokenIds && brokenIds.has(box.id)) continue;
+      const t = rayIntersectsBox(ox, oy, oz, dx, dy, dz, box, closest);
+      if (t !== null && t < closest) {
+        closest = t;
+        hitBox = box;
+      }
+    }
+    lastRaycastHitBox = hitBox;
+    return closest;
+  }
+
+  const dim = grid.dim;
+  const minX = grid.minX;
+  const minZ = grid.minZ;
+  const cellSize = grid.cellSize;
+  const invCell = grid.invCellSize;
+  const cells = grid.cells;
+  const stamps = grid.stamps;
+  const stamp = nextGridStamp(grid);
+
+  let cx = Math.floor((ox - minX) * invCell);
+  let cz = Math.floor((oz - minZ) * invCell);
+
+  const stepX = dx > 1e-8 ? 1 : dx < -1e-8 ? -1 : 0;
+  const stepZ = dz > 1e-8 ? 1 : dz < -1e-8 ? -1 : 0;
+
+  let tDeltaX = Infinity;
+  let tMaxX = Infinity;
+  if (stepX !== 0) {
+    const invDx = 1 / dx;
+    tDeltaX = Math.abs(cellSize * invDx);
+    const nextBoundX = minX + (cx + (stepX > 0 ? 1 : 0)) * cellSize;
+    tMaxX = (nextBoundX - ox) * invDx;
+  }
+
+  let tDeltaZ = Infinity;
+  let tMaxZ = Infinity;
+  if (stepZ !== 0) {
+    const invDz = 1 / dz;
+    tDeltaZ = Math.abs(cellSize * invDz);
+    const nextBoundZ = minZ + (cz + (stepZ > 0 ? 1 : 0)) * cellSize;
+    tMaxZ = (nextBoundZ - oz) * invDz;
+  }
+
+  let cellEntryT = 0;
+  while (cx >= 0 && cx < dim && cz >= 0 && cz < dim && cellEntryT <= closest) {
+    const cell = cells[cz * dim + cx];
+    for (let k = 0; k < cell.length; k++) {
+      const idx = cell[k];
+      if (stamps[idx] === stamp) continue;
+      stamps[idx] = stamp;
+      const box = boxes[idx];
+      if (brokenIds && brokenIds.has(box.id)) continue;
+      const t = rayIntersectsBox(ox, oy, oz, dx, dy, dz, box, closest);
+      if (t !== null && t < closest) {
+        closest = t;
+        hitBox = box;
+      }
+    }
+
+    if (tMaxX < tMaxZ) {
+      cellEntryT = tMaxX;
+      tMaxX += tDeltaX;
+      cx += stepX;
+    } else {
+      if (tMaxZ === Infinity) break;
+      cellEntryT = tMaxZ;
+      tMaxZ += tDeltaZ;
+      cz += stepZ;
+    }
+  }
+
+  lastRaycastHitBox = hitBox;
+  return closest;
+}
+
 export function raycastArenaWallsWithHit(
   ox: number,
   oy: number,
@@ -343,17 +634,8 @@ export function raycastArenaWallsWithHit(
   boxes: ArenaBox[] = ARENA_BOXES,
   brokenIds?: ReadonlySet<string>
 ): { dist: number; hitBox: ArenaBox | null } {
-  let closest = maxDist;
-  let hitBox: ArenaBox | null = null;
-  for (const box of boxes) {
-    if (brokenIds && brokenIds.has(box.id)) continue;
-    const t = rayIntersectsBox(ox, oy, oz, dx, dy, dz, box, closest);
-    if (t !== null && t < closest) {
-      closest = t;
-      hitBox = box;
-    }
-  }
-  return { dist: closest, hitBox };
+  const dist = raycastArenaWallsInternal(ox, oy, oz, dx, dy, dz, maxDist, boxes, brokenIds);
+  return { dist, hitBox: lastRaycastHitBox };
 }
 
 export function raycastArenaWalls(
@@ -367,7 +649,7 @@ export function raycastArenaWalls(
   boxes: ArenaBox[] = ARENA_BOXES,
   brokenIds?: ReadonlySet<string>
 ): number {
-  return raycastArenaWallsWithHit(ox, oy, oz, dx, dy, dz, maxDist, boxes, brokenIds).dist;
+  return raycastArenaWallsInternal(ox, oy, oz, dx, dy, dz, maxDist, boxes, brokenIds);
 }
 
 export function rayIntersectsPlayerHitbox(
@@ -417,20 +699,89 @@ export function hasLineOfSight(
   const vy = by - ay;
   const vz = bz - az;
   const dist = Math.hypot(vx, vy, vz);
-  if (dist < 1e-4) return true;
+  if (dist <= 0.1) return true;
   const inv = 1 / dist;
-  const hitWallDist = raycastArenaWalls(
-    ax,
-    ay,
-    az,
-    vx * inv,
-    vy * inv,
-    vz * inv,
-    dist,
-    boxes,
-    brokenIds
-  );
-  return hitWallDist >= dist - 0.1;
+  const dx = vx * inv;
+  const dy = vy * inv;
+  const dz = vz * inv;
+  const limit = dist - 0.1;
+
+  const grid = getBoxSpatialGrid(boxes);
+  if (
+    !grid ||
+    ax < grid.minX ||
+    ax >= grid.maxX ||
+    az < grid.minZ ||
+    az >= grid.maxZ
+  ) {
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i];
+      if (brokenIds && brokenIds.has(box.id)) continue;
+      const t = rayIntersectsBox(ax, ay, az, dx, dy, dz, box, limit);
+      if (t !== null && t < limit) return false;
+    }
+    return true;
+  }
+
+  const dim = grid.dim;
+  const minX = grid.minX;
+  const minZ = grid.minZ;
+  const cellSize = grid.cellSize;
+  const invCell = grid.invCellSize;
+  const cells = grid.cells;
+  const stamps = grid.stamps;
+  const stamp = nextGridStamp(grid);
+
+  let cx = Math.floor((ax - minX) * invCell);
+  let cz = Math.floor((az - minZ) * invCell);
+
+  const stepX = dx > 1e-8 ? 1 : dx < -1e-8 ? -1 : 0;
+  const stepZ = dz > 1e-8 ? 1 : dz < -1e-8 ? -1 : 0;
+
+  let tDeltaX = Infinity;
+  let tMaxX = Infinity;
+  if (stepX !== 0) {
+    const invDx = 1 / dx;
+    tDeltaX = Math.abs(cellSize * invDx);
+    const nextBoundX = minX + (cx + (stepX > 0 ? 1 : 0)) * cellSize;
+    tMaxX = (nextBoundX - ax) * invDx;
+  }
+
+  let tDeltaZ = Infinity;
+  let tMaxZ = Infinity;
+  if (stepZ !== 0) {
+    const invDz = 1 / dz;
+    tDeltaZ = Math.abs(cellSize * invDz);
+    const nextBoundZ = minZ + (cz + (stepZ > 0 ? 1 : 0)) * cellSize;
+    tMaxZ = (nextBoundZ - az) * invDz;
+  }
+
+  let cellEntryT = 0;
+  while (cx >= 0 && cx < dim && cz >= 0 && cz < dim && cellEntryT < limit) {
+    const cell = cells[cz * dim + cx];
+    for (let k = 0; k < cell.length; k++) {
+      const idx = cell[k];
+      if (stamps[idx] === stamp) continue;
+      stamps[idx] = stamp;
+      const box = boxes[idx];
+      if (brokenIds && brokenIds.has(box.id)) continue;
+      const t = rayIntersectsBox(ax, ay, az, dx, dy, dz, box, limit);
+      if (t !== null && t < limit) return false;
+    }
+
+    if (tMaxX < tMaxZ) {
+      cellEntryT = tMaxX;
+      tMaxX += tDeltaX;
+      cx += stepX;
+    } else {
+      if (tMaxZ === Infinity) break;
+      cellEntryT = tMaxZ;
+      tMaxZ += tDeltaZ;
+      cz += stepZ;
+    }
+  }
+
+  return true;
 }
 
 export function hasLineOfSightWithHoles(
@@ -758,17 +1109,25 @@ export function computeSpawnOffsetForIndex(
 interface CachedNavEdge {
   to: number;
   baseWeight: number;
+  /** Indices into CachedNavTable.relevantBoxes that intersect this horizontal edge */
+  blockingBoxIndices: Int16Array;
 }
 
 interface CachedNavTable {
   n: number;
   /** nextHop[s * n + t] holds the index of the first step from s toward t (-1 if unreachable) */
   nextHop: Int16Array;
-  /** Undirected adjacency list for dynamic O(n^2) Dijkstra when barricades or reinforcements are active */
+  /** Undirected adjacency list with precomputed intersecting destructible/barricade indices */
   adj: CachedNavEdge[][];
+  /** Destructible/barricade boxes that actually intersect at least one nav edge */
+  relevantBoxes: ArenaBox[];
+  /** Bounded cache (max 32 entries) of dynamic Floyd-Warshall nextHop tables keyed by active barricade+reinforced state */
+  dynamicCache: Map<string, Int16Array>;
 }
 
 const navCache = new WeakMap<MapDefinition, CachedNavTable>();
+const MAX_DYNAMIC_NAV_CACHE = 32;
+const EMPTY_INT16 = new Int16Array(0);
 
 function getNavTable(map: MapDefinition): CachedNavTable {
   const existing = navCache.get(map);
@@ -783,7 +1142,7 @@ function getNavTable(map: MapDefinition): CachedNavTable {
     if (existingEdge) {
       if (w < existingEdge.baseWeight) existingEdge.baseWeight = w;
     } else {
-      adj[a].push({ to: b, baseWeight: w });
+      adj[a].push({ to: b, baseWeight: w, blockingBoxIndices: EMPTY_INT16 });
     }
   };
 
@@ -838,90 +1197,165 @@ function getNavTable(map: MapDefinition): CachedNavTable {
     }
   }
 
-  const table: CachedNavTable = { n, nextHop, adj };
+  // Precompute which soft_wall / barricade / hatch boxes intersect each horizontal nav edge
+  const candidateBoxes: ArenaBox[] = [];
+  for (let i = 0; i < map.boxes.length; i++) {
+    const b = map.boxes[i];
+    if (b.kind === 'soft_wall' || b.kind === 'barricade' || b.kind === 'hatch') {
+      candidateBoxes.push(b);
+    }
+  }
+
+  const relevantBoxes: ArenaBox[] = [];
+  const boxToRelIdx = new Map<ArenaBox, number>();
+
+  if (candidateBoxes.length > 0 && n > 0) {
+    for (let u = 0; u < n; u++) {
+      const nu = nodes[u];
+      const edges = adj[u];
+      for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+        const edge = edges[eIdx];
+        const nv = nodes[edge.to];
+        if (Math.abs(nu.y - nv.y) > 1.2) continue;
+        const dx = nv.x - nu.x;
+        const dz = nv.z - nu.z;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen <= 1e-4) continue;
+        const inv = 1 / segLen;
+        const ox = nu.x;
+        const oy = Math.min(nu.y, nv.y) + 1.0;
+        const oz = nu.z;
+        const dirX = dx * inv;
+        const dirZ = dz * inv;
+
+        let hits: number[] | null = null;
+        for (let c = 0; c < candidateBoxes.length; c++) {
+          const box = candidateBoxes[c];
+          if (rayIntersectsBox(ox, oy, oz, dirX, 0, dirZ, box, segLen) !== null) {
+            let relIdx = boxToRelIdx.get(box);
+            if (relIdx === undefined) {
+              relIdx = relevantBoxes.length;
+              relevantBoxes.push(box);
+              boxToRelIdx.set(box, relIdx);
+            }
+            if (!hits) hits = [];
+            hits.push(relIdx);
+          }
+        }
+        if (hits) {
+          edge.blockingBoxIndices = Int16Array.from(hits);
+        }
+      }
+    }
+  }
+
+  const table: CachedNavTable = {
+    n,
+    nextHop,
+    adj,
+    relevantBoxes,
+    dynamicCache: new Map(),
+  };
   navCache.set(map, table);
   return table;
 }
 
-function computeDynamicNextHops(
-  nodes: readonly NavNode[],
-  adj: readonly CachedNavEdge[][],
-  startIdx: number,
-  endIdx: number,
-  penaltyBoxes: readonly { box: ArenaBox; penalty: number }[]
-): { hopIdx: number; hop2Idx: number } {
-  const n = nodes.length;
-  const dist = new Float64Array(n).fill(Infinity);
-  const prev = new Int16Array(n).fill(-1);
-  const visited = new Uint8Array(n);
-  dist[startIdx] = 0;
+let navBoxPenalties = new Float64Array(64);
 
-  for (let iter = 0; iter < n; iter++) {
-    let u = -1;
-    let bestD = Infinity;
-    for (let i = 0; i < n; i++) {
-      if (!visited[i] && dist[i] < bestD) {
-        bestD = dist[i];
-        u = i;
+function getDynamicNextHopTable(
+  table: CachedNavTable,
+  brokenIds?: ReadonlySet<string>,
+  reinforcedIds?: ReadonlySet<string>
+): Int16Array {
+  const rel = table.relevantBoxes;
+  const relLen = rel.length;
+  if (relLen === 0) return table.nextHop;
+
+  if (navBoxPenalties.length < relLen) {
+    navBoxPenalties = new Float64Array(relLen);
+  }
+
+  let anyActive = false;
+  let key = '';
+  for (let i = 0; i < relLen; i++) {
+    const b = rel[i];
+    let pen = 0;
+    let code = '0';
+    if (!brokenIds || !brokenIds.has(b.id)) {
+      if (reinforcedIds && reinforcedIds.has(b.id)) {
+        pen = 220;
+        code = '2';
+        anyActive = true;
+      } else if (b.kind === 'barricade') {
+        pen = 14;
+        code = '1';
+        anyActive = true;
       }
     }
-    if (u < 0 || u === endIdx) break;
-    visited[u] = 1;
+    navBoxPenalties[i] = pen;
+    key += code;
+  }
 
-    const nu = nodes[u];
-    const edges = adj[u];
+  if (!anyActive) return table.nextHop;
+
+  const cached = table.dynamicCache.get(key);
+  if (cached) return cached;
+
+  const n = table.n;
+  const nextHop = new Int16Array(n * n).fill(-1);
+  const dist = new Float64Array(n * n).fill(Infinity);
+
+  for (let u = 0; u < n; u++) {
+    dist[u * n + u] = 0;
+    nextHop[u * n + u] = u;
+    const edges = table.adj[u];
     for (let eIdx = 0; eIdx < edges.length; eIdx++) {
       const edge = edges[eIdx];
-      const v = edge.to;
-      if (visited[v]) continue;
-
       let w = edge.baseWeight;
-      const nv = nodes[v];
-      if (Math.abs(nu.y - nv.y) <= 1.2) {
-        const dx = nv.x - nu.x;
-        const dz = nv.z - nu.z;
-        const segLen = Math.hypot(dx, dz);
-        if (segLen > 1e-4) {
-          const inv = 1 / segLen;
-          const ox = nu.x;
-          const oy = Math.min(nu.y, nv.y) + 1.0;
-          const oz = nu.z;
-          const dirX = dx * inv;
-          const dirZ = dz * inv;
-          for (let p = 0; p < penaltyBoxes.length; p++) {
-            const pb = penaltyBoxes[p];
-            if (rayIntersectsBox(ox, oy, oz, dirX, 0, dirZ, pb.box, segLen) !== null) {
-              w += pb.penalty;
-            }
-          }
-        }
+      const blockers = edge.blockingBoxIndices;
+      for (let b = 0; b < blockers.length; b++) {
+        w += navBoxPenalties[blockers[b]];
       }
-
-      const nd = bestD + w;
-      if (nd < dist[v]) {
-        dist[v] = nd;
-        prev[v] = u;
+      const v = edge.to;
+      if (w < dist[u * n + v]) {
+        dist[u * n + v] = w;
+        nextHop[u * n + v] = v;
       }
     }
   }
 
-  if (prev[endIdx] < 0) {
-    return { hopIdx: -1, hop2Idx: -1 };
+  for (let k = 0; k < n; k++) {
+    const kRow = k * n;
+    for (let i = 0; i < n; i++) {
+      const iRow = i * n;
+      const ik = dist[iRow + k];
+      if (!Number.isFinite(ik)) continue;
+      const firstHop = nextHop[iRow + k];
+      for (let j = 0; j < n; j++) {
+        const throughK = ik + dist[kRow + j];
+        if (throughK < dist[iRow + j]) {
+          dist[iRow + j] = throughK;
+          nextHop[iRow + j] = firstHop;
+        }
+      }
+    }
   }
 
-  let hop1 = endIdx;
-  let hop2 = -1;
-  let cur = endIdx;
-  while (prev[cur] !== startIdx && prev[cur] >= 0) {
-    hop2 = hop1;
-    hop1 = prev[cur];
-    cur = prev[cur];
+  if (table.dynamicCache.size >= MAX_DYNAMIC_NAV_CACHE) {
+    const oldest = table.dynamicCache.keys().next().value;
+    if (oldest !== undefined) table.dynamicCache.delete(oldest);
   }
-  if (prev[cur] !== startIdx) {
-    return { hopIdx: -1, hop2Idx: -1 };
-  }
-  return { hopIdx: hop1, hop2Idx: hop2 };
+  table.dynamicCache.set(key, nextHop);
+  return nextHop;
 }
+
+// Module-scope scratch arrays for getMapNavStep lower-bound pruning
+let navStartLB = new Float64Array(64);
+let navStartElev = new Float64Array(64);
+let navStartNearRamp = new Uint8Array(64);
+let navEndLB = new Float64Array(64);
+let navEndElev = new Float64Array(64);
+let navOrder = new Int16Array(64);
 
 export function hasWalkableClearance(
   ax: number,
@@ -1148,40 +1582,92 @@ export function getMapNavStep(
   const table = getNavTable(map);
   const n = table.n;
 
-  // Pick nearest WALL-REACHABLE node for start and end (heavily penalize nodes behind solid walls!)
-  let startIdx = 0;
-  let bestStartScore = Infinity;
-  let endIdx = 0;
-  let bestEndScore = Infinity;
+  if (navStartLB.length < n) {
+    navStartLB = new Float64Array(n);
+    navStartElev = new Float64Array(n);
+    navStartNearRamp = new Uint8Array(n);
+    navEndLB = new Float64Array(n);
+    navEndElev = new Float64Array(n);
+    navOrder = new Int16Array(n);
+  }
 
+  // Precompute cheap lower bounds for all nodes before running any raycasts
   for (let i = 0; i < n; i++) {
     const node = nodes[i];
     const startElevDiff = Math.abs(node.y - fromY);
     const startDist = Math.hypot(node.x - fromX, node.z - fromZ);
     const nearActiveRamp = activeRamp !== null && isRampEndpointNode(node, activeRamp);
-    const startClear = nearActiveRamp
-      ? true
-      : startElevDiff < 1.15
-        ? hasWalkableClearance(fromX, fromY, fromZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.34)
-        : hasLineOfSight(fromX, fromY + 1.0, fromZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
-    const ds =
-      startDist +
-      startElevDiff * 3.8 +
-      (startClear ? 0 : 48) +
-      (isMidRamp && !nearActiveRamp ? 24 : 0);
-    if (ds < bestStartScore) {
-      bestStartScore = ds;
-      startIdx = i;
-    }
+    navStartElev[i] = startElevDiff;
+    navStartNearRamp[i] = nearActiveRamp ? 1 : 0;
+    navStartLB[i] = startDist + startElevDiff * 3.8 + (isMidRamp && !nearActiveRamp ? 24 : 0);
 
     const endElevDiff = Math.abs(node.y - goalY);
     const endDist = Math.hypot(node.x - goalX, node.z - goalZ);
+    navEndElev[i] = endElevDiff;
+    navEndLB[i] = endDist + endElevDiff * 16.0;
+    navOrder[i] = i;
+  }
+
+  // Insertion-sort node order by start lower bound (ascending) so we prune ~90% of raycasts
+  for (let i = 1; i < n; i++) {
+    const idx = navOrder[i];
+    const lb = navStartLB[idx];
+    let j = i - 1;
+    while (j >= 0 && navStartLB[navOrder[j]] > lb) {
+      navOrder[j + 1] = navOrder[j];
+      j--;
+    }
+    navOrder[j + 1] = idx;
+  }
+
+  let startIdx = 0;
+  let bestStartScore = Infinity;
+  for (let k = 0; k < n; k++) {
+    const i = navOrder[k];
+    const lb = navStartLB[i];
+    if (lb > bestStartScore) break;
+    if (lb === bestStartScore && i >= startIdx) continue;
+    const node = nodes[i];
+    const startClear =
+      navStartNearRamp[i] === 1
+        ? true
+        : navStartElev[i] < 1.15
+          ? hasWalkableClearance(fromX, fromY, fromZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.34)
+          : hasLineOfSight(fromX, fromY + 1.0, fromZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
+    const ds = lb + (startClear ? 0 : 48);
+    if (ds < bestStartScore || (ds === bestStartScore && i < startIdx)) {
+      bestStartScore = ds;
+      startIdx = i;
+    }
+  }
+
+  // Insertion-sort node order by end lower bound (ascending)
+  for (let i = 0; i < n; i++) navOrder[i] = i;
+  for (let i = 1; i < n; i++) {
+    const idx = navOrder[i];
+    const lb = navEndLB[idx];
+    let j = i - 1;
+    while (j >= 0 && navEndLB[navOrder[j]] > lb) {
+      navOrder[j + 1] = navOrder[j];
+      j--;
+    }
+    navOrder[j + 1] = idx;
+  }
+
+  let endIdx = 0;
+  let bestEndScore = Infinity;
+  for (let k = 0; k < n; k++) {
+    const i = navOrder[k];
+    const lb = navEndLB[i];
+    if (lb > bestEndScore) break;
+    if (lb === bestEndScore && i >= endIdx) continue;
+    const node = nodes[i];
     const endClear =
-      endElevDiff < 1.15
+      navEndElev[i] < 1.15
         ? hasWalkableClearance(goalX, goalY, goalZ, node.x, node.y, node.z, map.boxes, brokenIds, 0.32)
         : hasLineOfSight(goalX, goalY + 1.0, goalZ, node.x, node.y + 1.0, node.z, map.boxes, brokenIds);
-    const de = endDist + endElevDiff * 16.0 + (endClear ? 0 : 32);
-    if (de < bestEndScore) {
+    const de = lb + (endClear ? 0 : 32);
+    if (de < bestEndScore || (de === bestEndScore && i < endIdx)) {
       bestEndScore = de;
       endIdx = i;
     }
@@ -1201,30 +1687,9 @@ export function getMapNavStep(
   const startNode = nodes[startIdx];
   const distToStart = Math.hypot(startNode.x - fromX, startNode.z - fromZ);
 
-  // Collect intact barricades and active (unbroken) reinforced boxes for dynamic edge weighting
-  let penaltyBoxes: Array<{ box: ArenaBox; penalty: number }> | null = null;
-  for (let i = 0; i < map.boxes.length; i++) {
-    const b = map.boxes[i];
-    if (brokenIds && brokenIds.has(b.id)) continue;
-    if (reinforcedIds && reinforcedIds.has(b.id)) {
-      if (!penaltyBoxes) penaltyBoxes = [];
-      penaltyBoxes.push({ box: b, penalty: 220 });
-    } else if (b.kind === 'barricade') {
-      if (!penaltyBoxes) penaltyBoxes = [];
-      penaltyBoxes.push({ box: b, penalty: 14 });
-    }
-  }
-
-  let hopIdx: number;
-  let hop2Idx: number;
-  if (penaltyBoxes !== null) {
-    const dynamic = computeDynamicNextHops(nodes, table.adj, startIdx, endIdx, penaltyBoxes);
-    hopIdx = dynamic.hopIdx;
-    hop2Idx = dynamic.hop2Idx;
-  } else {
-    hopIdx = table.nextHop[startIdx * n + endIdx];
-    hop2Idx = hopIdx >= 0 ? table.nextHop[hopIdx * n + endIdx] : -1;
-  }
+  const activeNextHop = getDynamicNextHopTable(table, brokenIds, reinforcedIds);
+  const hopIdx = activeNextHop[startIdx * n + endIdx];
+  const hop2Idx = hopIdx >= 0 ? activeNextHop[hopIdx * n + endIdx] : -1;
 
   if (hopIdx < 0) {
     return { x: startNode.x, y: startNode.y, z: startNode.z };

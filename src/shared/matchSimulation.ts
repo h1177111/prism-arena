@@ -76,6 +76,7 @@ import {
   getMapDefinition,
   isValidMapId,
   type MapDefinition,
+  type NavNode,
   type ObjectiveSite,
   type ObjectiveSitePair,
 } from './maps.ts';
@@ -127,8 +128,24 @@ import {
   type TacticalSide,
   type TacticalStateSnapshot,
   type TeamId,
+  type WallHole,
   type WeaponId,
 } from './types.ts';
+
+const round1 = (v: number): number => Math.round(v * 10) / 10;
+const round2 = (v: number): number => Math.round(v * 100) / 100;
+const round3 = (v: number): number => Math.round(v * 1000) / 1000;
+
+const ELECTRONIC_GADGET_KINDS = new Set<GadgetKind>([
+  'shock_clamp',
+  'disruptor_node',
+  'arc_coil',
+  'interceptor_pylon',
+  'trip_mine',
+  'cryo_valve',
+]);
+
+const interiorNavNodesCache = new WeakMap<MapDefinition, readonly NavNode[]>();
 
 export const TARGET_TEAM_SIZE = 8; // Classic Skirmish 8v8 = 16 combatants
 export const TACTICAL_TEAM_SIZE = 5; // Tactical Breach 5v5 = 10 combatants
@@ -352,6 +369,26 @@ export class ArenaSimulation {
   private gadgets: InternalGadget[] = [];
   private destructibles = new Map<string, DestructibleState>();
   private brokenIds = new Set<string>();
+  private reinforcedIds = new Set<string>();
+  private destructibleHolesCache = new Map<string, readonly WallHole[]>();
+  private destructiblesSnapshotCache: DestructibleState[] | null = null;
+  private lobbyStaticCache: {
+    votes: MapVoteTally[];
+    humanVoteMapId: MapId | null;
+    bannedOperators: OperatorId[];
+    banVotes: { attacker: Record<string, number>; defender: Record<string, number> };
+    humanBanVote: OperatorId | null;
+    siteVotes: SiteVoteTally[];
+    selectedSitePairId: string;
+    winningMapId: MapId;
+  } | null = null;
+  private tickHasHumanAttacker = false;
+  private tickHasHumanDefender = false;
+  private stateVersion = 0;
+  private cachedTickNow = -1;
+  private cachedTickVersion = -1;
+  private cachedBaseSnapshot: MatchSnapshot | null = null;
+  private cachedTeamLosVisible: Record<TeamId, Set<string>> | null = null;
   private drones: DroneState[] = [];
   private droneInputs = new Map<string, DroneControlInput>();
   private cameras: CameraState[] = [];
@@ -477,10 +514,12 @@ export class ArenaSimulation {
     hostPlayerId?: string | null;
     roomLocked?: boolean;
   }): void {
+    this.stateVersion++;
     this.roomMeta = { ...meta };
   }
 
   public setPlayerDisconnected(playerId: string, disconnected: boolean): void {
+    this.stateVersion++;
     const p = this.players.get(playerId);
     if (!p) return;
     p.disconnected = disconnected;
@@ -493,6 +532,7 @@ export class ArenaSimulation {
   }
 
   public swapPlayerTeam(playerId: string, now = Date.now()): void {
+    this.stateVersion++;
     const p = this.players.get(playerId);
     if (!p) return;
     p.team = p.team === 'cobalt' ? 'crimson' : 'cobalt';
@@ -502,6 +542,8 @@ export class ArenaSimulation {
   }
 
   public forceStartFromLobby(now = Date.now()): void {
+    this.stateVersion++;
+    this.lobbyStaticCache = null;
     if (this.lobbyStage === 'map_vote') {
       this.mapId = this.computeWinningMap();
       this.resetMapEntities(now);
@@ -547,9 +589,9 @@ export class ArenaSimulation {
     if (this.defuserCarrierId !== player.id) return;
     this.defuserCarrierId = null;
     this.droppedDefuserPos = [
-      Number(player.x.toFixed(2)),
-      Number(player.y.toFixed(2)),
-      Number(player.z.toFixed(2)),
+      round2(player.x),
+      round2(player.y),
+      round2(player.z),
     ];
     this.droppedDefuserIgnoreId = player.id;
     this.droppedDefuserIgnoreUntil = now + 1800;
@@ -583,6 +625,7 @@ export class ArenaSimulation {
   }
 
   public setCustomRules(raw?: Partial<CustomMatchRules> | null): void {
+    this.stateVersion++;
     this.rules = sanitizeCustomMatchRules(raw);
     if (!this.rules.mapPool.includes(this.mapId)) {
       this.mapId = this.rules.mapPool[0] ?? DEFAULT_MAP_ID;
@@ -661,6 +704,8 @@ export class ArenaSimulation {
   }
 
   public initMatch(mode?: GameMode, mapId?: MapId, useSiegeLobby = false): void {
+    this.stateVersion++;
+    this.lobbyStaticCache = null;
     if (mode) this.mode = mode;
     if (mapId && isValidMapId(mapId)) this.mapId = mapId;
     else if (this.mode === 'tactical' && !this.rules.mapPool.includes(this.mapId)) {
@@ -786,14 +831,31 @@ export class ArenaSimulation {
     return false;
   }
 
-  private getDestructibleHolesMap(): Map<string, readonly import('./types.ts').WallHole[]> {
-    const out = new Map<string, readonly import('./types.ts').WallHole[]>();
-    for (const [id, st] of this.destructibles.entries()) {
-      if (!st.broken && !st.reinforced && st.holes && st.holes.length > 0) {
-        out.set(id, st.holes);
-      }
+  private getDestructibleHolesMap(): ReadonlyMap<string, readonly WallHole[]> {
+    return this.destructibleHolesCache;
+  }
+
+  private getInteriorNavNodes(map: MapDefinition): readonly NavNode[] {
+    let cached = interiorNavNodesCache.get(map);
+    if (!cached) {
+      const filtered = map.navNodes.filter((n) => !this.isOutsideBuilding(map, n.x, n.z));
+      cached = filtered.length > 0 ? filtered : map.navNodes;
+      interiorNavNodesCache.set(map, cached);
     }
-    return out;
+    return cached;
+  }
+
+  private updateTickHumanFlags(): void {
+    let hasAtk = false;
+    let hasDef = false;
+    for (const p of this.players.values()) {
+      if (p.isBot) continue;
+      if (p.team === this.attackingTeam) hasAtk = true;
+      else if (p.team === this.defendingTeam) hasDef = true;
+      if (hasAtk && hasDef) break;
+    }
+    this.tickHasHumanAttacker = hasAtk;
+    this.tickHasHumanDefender = hasDef;
   }
 
   private resetMapEntities(_now: number): void {
@@ -819,6 +881,10 @@ export class ArenaSimulation {
 
     this.destructibles.clear();
     this.brokenIds.clear();
+    this.reinforcedIds.clear();
+    this.destructibleHolesCache.clear();
+    this.destructiblesSnapshotCache = null;
+    this.lobbyStaticCache = null;
     this.drones = [];
     this.droneInputs.clear();
     this.identifiedByTeam.cobalt.clear();
@@ -875,6 +941,7 @@ export class ArenaSimulation {
   }
 
   private startMapVoteStage(now: number): void {
+    this.lobbyStaticCache = null;
     this.lobbyStage = 'map_vote';
     this.lobbyStageEndsAt = now + MAP_VOTE_MS;
     this.humanVotes.clear();
@@ -893,6 +960,7 @@ export class ArenaSimulation {
   }
 
   private startOperatorBanStage(now: number): void {
+    this.lobbyStaticCache = null;
     this.lobbyStage = 'operator_ban';
     this.lobbyStageEndsAt = now + OPERATOR_BAN_MS;
     this.humanBanVotes.clear();
@@ -905,6 +973,7 @@ export class ArenaSimulation {
   }
 
   private finalizeOperatorBans(now: number): void {
+    this.lobbyStaticCache = null;
     const atkCounts = new Map<OperatorId, number>();
     const defCounts = new Map<OperatorId, number>();
     const addVote = (voterId: string, opId: OperatorId, weight: number) => {
@@ -963,6 +1032,7 @@ export class ArenaSimulation {
   }
 
   private startDeploySelectStage(now: number): void {
+    this.lobbyStaticCache = null;
     this.lobbyStage = 'deploy_select';
     this.lobbyStageEndsAt = now + DEPLOY_SELECT_MS;
     this.siteVotes.clear();
@@ -1016,6 +1086,7 @@ export class ArenaSimulation {
   }
 
   private finalizeDeployAndGoLive(now: number): void {
+    this.lobbyStaticCache = null;
     this.lobbyStage = 'live';
     if (this.mode === 'tactical') {
       this.activeSitePairId = this.resolveWinningSitePair();
@@ -1061,6 +1132,7 @@ export class ArenaSimulation {
     operatorId?: OperatorId,
     options?: { mapId?: MapId; useSiegeLobby?: boolean; customRules?: Partial<CustomMatchRules> }
   ): string {
+    this.stateVersion++;
     const now = Date.now();
     const otherHumanCount = Array.from(this.players.values()).filter(
       (p) => !p.isBot && p.id !== existingPlayerId
@@ -1248,6 +1320,8 @@ export class ArenaSimulation {
   }
 
   public removePlayer(playerId: string): void {
+    this.stateVersion++;
+    this.lobbyStaticCache = null;
     const departing = this.players.get(playerId);
     if (departing) {
       this.dropDefuserForPlayer(departing, Date.now());
@@ -1267,6 +1341,7 @@ export class ArenaSimulation {
   }
 
   public handleClientMessage(playerId: string, rawMsg: ClientMessage, now = Date.now()): void {
+    this.stateVersion++;
     const player = this.players.get(playerId);
     if (!player) return;
     const msg = validateClientMessage(rawMsg);
@@ -1276,6 +1351,7 @@ export class ArenaSimulation {
       if (!isValidMapId(msg.mapId) || this.lobbyStage !== 'map_vote') return;
       if (this.mode === 'tactical' && !this.rules.mapPool.includes(msg.mapId)) return;
       this.humanVotes.set(playerId, msg.mapId);
+      this.lobbyStaticCache = null;
       if (msg.lockNow) {
         const winner = this.computeWinningMap();
         this.mapId = winner;
@@ -1294,6 +1370,7 @@ export class ArenaSimulation {
     if (msg.type === 'ban_operator') {
       if (this.lobbyStage !== 'operator_ban' || !isValidOperatorId(msg.operatorId)) return;
       this.humanBanVotes.set(playerId, msg.operatorId);
+      this.lobbyStaticCache = null;
       if (msg.lockNow) {
         this.finalizeOperatorBans(now);
         this.startDeploySelectStage(now);
@@ -1310,6 +1387,7 @@ export class ArenaSimulation {
       if (!pair || this.lockedSitePairIds.has(pair.id)) return;
       this.siteVotes.set(playerId, pair.id);
       this.activeSitePairId = this.resolveWinningSitePair();
+      this.lobbyStaticCache = null;
       return;
     }
 
@@ -1860,11 +1938,20 @@ export class ArenaSimulation {
 
   private broadcastOrSendSnapshots(now: number): void {
     if (this.mode === 'tactical') {
+      let hasRecipient = false;
+      for (const p of this.players.values()) {
+        if (!p.isBot && !p.disconnected) {
+          hasRecipient = true;
+          break;
+        }
+      }
+      if (!hasRecipient) return;
+      const base = this.getOrBuildTickBaseSnapshot(now);
       for (const p of this.players.values()) {
         if (!p.isBot && !p.disconnected) {
           this.sink.sendToPlayer(p.id, {
             type: 'snapshot',
-            snapshot: this.buildSnapshotForPlayer(p.id, now),
+            snapshot: this.filterSnapshotForPlayer(base, p.id, now),
           });
         }
       }
@@ -1877,8 +1964,10 @@ export class ArenaSimulation {
   }
 
   public step(now = Date.now()): void {
+    this.stateVersion++;
     const dt = Math.min(0.1, Math.max(0, (now - this.lastTickAt) / 1000));
     this.lastTickAt = now;
+    this.updateTickHumanFlags();
 
     this.activeSmokes.length = 0;
     for (const g of this.gadgets) {
@@ -1891,6 +1980,7 @@ export class ArenaSimulation {
       for (const item of this.botVoteSchedule) {
         if (now >= item.castAt && !this.botVotes.has(item.botName)) {
           this.botVotes.set(item.botName, item.mapId);
+          this.lobbyStaticCache = null;
         }
       }
       if (now >= this.lobbyStageEndsAt) {
@@ -1951,21 +2041,7 @@ export class ArenaSimulation {
       }
     }
 
-    if (this.mode === 'tactical') {
-      for (const p of this.players.values()) {
-        if (!p.isBot && !p.disconnected) {
-          this.sink.sendToPlayer(p.id, {
-            type: 'snapshot',
-            snapshot: this.buildSnapshotForPlayer(p.id, now),
-          });
-        }
-      }
-    } else {
-      this.sink.broadcast({
-        type: 'snapshot',
-        snapshot: this.buildSnapshot(now),
-      });
-    }
+    this.broadcastOrSendSnapshots(now);
   }
 
   private stepClassic(dt: number, now: number): void {
@@ -2163,8 +2239,6 @@ export class ArenaSimulation {
     if (this.tacticalPings.length > 0) {
       this.tacticalPings = this.tacticalPings.filter((p) => p.expiresAt > now);
     }
-
-    this.stepDronesAndIntel(dt, now);
 
     if (this.roundPhase === 'prep') {
       this.stepObjectiveChanneling(now);
@@ -2714,6 +2788,7 @@ export class ArenaSimulation {
     const winnerSide: TacticalSide = winnerTeam === this.attackingTeam ? 'attackers' : 'defenders';
     if (winnerSide === 'defenders' && this.activeSitePairId) {
       this.lockedSitePairIds.add(this.activeSitePairId);
+      this.lobbyStaticCache = null;
     }
 
     let enteredOvertimeNow = false;
@@ -2902,6 +2977,9 @@ export class ArenaSimulation {
         st!.reinforced = true;
         st!.holes = [];
         st!.hp = st!.maxHp * 4;
+        this.reinforcedIds.add(ch.targetId);
+        this.destructibleHolesCache.delete(ch.targetId);
+        this.destructiblesSnapshotCache = null;
         this.syncDefenderReinforcements();
         actor!.score += 40;
         const box = map.boxes.find((b) => b.id === ch.targetId);
@@ -3078,6 +3156,9 @@ export class ArenaSimulation {
               st.reinforced = true;
               st.holes = [];
               st.hp = st.maxHp * 4;
+              this.reinforcedIds.add(ch.targetId);
+              this.destructibleHolesCache.delete(ch.targetId);
+              this.destructiblesSnapshotCache = null;
               if (!ch.reservedReinforcement && this.defenderReinforcementPool > 0) {
                 this.defenderReinforcementPool -= 1;
               }
@@ -3106,6 +3187,8 @@ export class ArenaSimulation {
               st.holes = [];
               st.meleeHits = 0;
               this.brokenIds.delete(ch.targetId);
+              this.destructibleHolesCache.delete(ch.targetId);
+              this.destructiblesSnapshotCache = null;
               actor!.score += 25;
               const box = map.boxes.find((b) => b.id === ch.targetId);
               this.sink.broadcast({
@@ -3413,7 +3496,19 @@ export class ArenaSimulation {
   }
 
   private stepGadgets(now: number): void {
-    this.sonarPulses = this.sonarPulses.filter((p) => p.expiresAt > now);
+    if (this.sonarPulses.length > 0) {
+      let anyExpired = false;
+      for (let i = 0; i < this.sonarPulses.length; i++) {
+        if (this.sonarPulses[i].expiresAt <= now) {
+          anyExpired = true;
+          break;
+        }
+      }
+      if (anyExpired) {
+        this.sonarPulses = this.sonarPulses.filter((p) => p.expiresAt > now);
+      }
+    }
+    if (this.gadgets.length === 0) return;
     const map = this.getMap();
 
     // First pass: Electrified walls/clamps destroy nearby enemy breaching charges on contact!
@@ -3495,18 +3590,10 @@ export class ArenaSimulation {
       }
 
       if (g.kind === 'emp_orb' && now >= g.armAt) {
-        const electronicKinds = new Set<GadgetKind>([
-          'shock_clamp',
-          'disruptor_node',
-          'arc_coil',
-          'interceptor_pylon',
-          'trip_mine',
-          'cryo_valve',
-        ]);
         let disabledCount = 0;
         for (const other of this.gadgets) {
           if (other.team === g.team || other.hp <= 0 || other.expiresAt <= now) continue;
-          if (!electronicKinds.has(other.kind)) continue;
+          if (!ELECTRONIC_GADGET_KINDS.has(other.kind)) continue;
           if (
             Math.hypot(other.x - g.x, other.z - g.z) <= g.radius &&
             Math.abs(other.y - g.y) <= 2.8 &&
@@ -3749,15 +3836,19 @@ export class ArenaSimulation {
 
     const { u, v } = worldPointToSurfaceUV(box, hitX, hitY, hitZ);
     st.holes = addHoleToSurface(st.holes, u, v, shape, `hole-${this.nextEntitySeq++}`);
+    if (!st.broken && !st.reinforced && st.holes.length > 0) {
+      this.destructibleHolesCache.set(box.id, st.holes);
+    }
+    this.destructiblesSnapshotCache = null;
 
     this.sink.broadcast({
       type: 'tactical_event',
       kind: 'wall_hole',
       team: actor?.team,
       playerId: actor?.id,
-      x: Number(hitX.toFixed(2)),
-      y: Number(hitY.toFixed(2)),
-      z: Number(hitZ.toFixed(2)),
+      x: round2(hitX),
+      y: round2(hitY),
+      z: round2(hitZ),
       label: shape === 'impact' ? 'Rotation Hole' : undefined,
     });
 
@@ -3767,6 +3858,9 @@ export class ArenaSimulation {
         st.broken = true;
         st.reinforced = false;
         this.brokenIds.add(box.id);
+        this.reinforcedIds.delete(box.id);
+        this.destructibleHolesCache.delete(box.id);
+        this.destructiblesSnapshotCache = null;
         if (actor) actor.score += 30;
         this.sink.broadcast({
           type: 'tactical_event',
@@ -3789,6 +3883,9 @@ export class ArenaSimulation {
         st.broken = true;
         st.reinforced = false;
         this.brokenIds.add(box.id);
+        this.reinforcedIds.delete(box.id);
+        this.destructibleHolesCache.delete(box.id);
+        this.destructiblesSnapshotCache = null;
         if (actor) actor.score += st.kind === 'soft_wall' ? 35 : 15;
         this.sink.broadcast({
           type: 'tactical_event',
@@ -3818,10 +3915,13 @@ export class ArenaSimulation {
       return false;
     }
     state.hp = Math.max(0, state.hp - amount);
+    this.destructiblesSnapshotCache = null;
     if (state.hp <= 0) {
       state.broken = true;
       state.reinforced = false;
       this.brokenIds.add(boxId);
+      this.reinforcedIds.delete(boxId);
+      this.destructibleHolesCache.delete(boxId);
       if (actor) actor.score += state.kind === 'soft_wall' ? 35 : state.kind === 'hatch' ? 30 : 10;
       const box = this.getMap().boxes.find((b) => b.id === boxId);
       if (box) {
@@ -3865,6 +3965,7 @@ export class ArenaSimulation {
     ignoreGadgetId?: string,
     teamOverride?: TeamId
   ): void {
+    this.stateVersion++;
     const team = teamOverride ?? owner?.team ?? this.attackingTeam;
     const map = this.getMap();
     const isHardBreach = kind === 'thermic' || kind === 'charge';
@@ -3874,9 +3975,9 @@ export class ArenaSimulation {
       type: 'explosion',
       explosion: {
         id: `exp-${this.nextEntitySeq++}`,
-        x: Number(x.toFixed(2)),
-        y: Number(y.toFixed(2)),
-        z: Number(z.toFixed(2)),
+        x: round2(x),
+        y: round2(y),
+        z: round2(z),
         radius,
         team,
         kind,
@@ -6073,6 +6174,7 @@ export class ArenaSimulation {
       const st = this.destructibles.get(wallHit.hitBox.id);
       if (st && !st.broken) {
         st.meleeHits = (st.meleeHits ?? 0) + 1;
+        this.destructiblesSnapshotCache = null;
         this.punchHoleOnDestructible(wallHit.hitBox, hitX, hitY, hitZ, 'melee', actor);
         if (st.meleeHits >= 3) {
           this.damageDestructible(wallHit.hitBox.id, st.maxHp * 2, actor);
@@ -6107,9 +6209,9 @@ export class ArenaSimulation {
       team: actor.team,
       playerId: actor.id,
       kind,
-      x: Number(x.toFixed(2)),
-      y: Number(y.toFixed(2)),
-      z: Number(z.toFixed(2)),
+      x: round2(x),
+      y: round2(y),
+      z: round2(z),
       label: label?.slice(0, 28) ?? (kind === 'red' ? 'HOSTILE SPOTTED' : 'PING'),
       expiresAt: now + TACTICAL_PING_MS,
     };
@@ -6219,14 +6321,8 @@ export class ArenaSimulation {
     });
   }
 
-  private getReinforcedIds(): Set<string> {
-    const ids = new Set<string>();
-    for (const [id, st] of this.destructibles.entries()) {
-      if (st.reinforced && !st.broken) {
-        ids.add(id);
-      }
-    }
-    return ids;
+  private getReinforcedIds(): ReadonlySet<string> {
+    return this.reinforcedIds;
   }
 
   private stepDronesAndIntel(dt: number, now: number): void {
@@ -6235,9 +6331,7 @@ export class ArenaSimulation {
     const reinforcedIds = this.getReinforcedIds();
 
     // Phase 8 Tactical Bot Prep-Phase Droning: when attackers are bot-led, deploy up to 2 drones 1.5s into Prep
-    const hasHumanAttacker = Array.from(this.players.values()).some(
-      (p) => !p.isBot && p.team === this.attackingTeam
-    );
+    const hasHumanAttacker = this.tickHasHumanAttacker;
     if (
       this.mode === 'tactical' &&
       this.roundPhase === 'prep' &&
@@ -7118,9 +7212,7 @@ export class ArenaSimulation {
 
     // Defender Prep Phase: up to 3 defender bots concurrently reinforce distinct soft walls & hatches!
     // Leave at least 2 charges in the pool if a human defender is on the team.
-    const hasHumanDefender = Array.from(this.players.values()).some(
-      (p) => !p.isBot && p.team === this.defendingTeam
-    );
+    const hasHumanDefender = this.tickHasHumanDefender;
     const botMinPoolReserve = Math.max(hasHumanDefender ? 2 : 0, 4);
     const prepElapsedMs = isPrep ? Math.max(0, this.getEffectivePrepMs() - (this.phaseEndsAt - now)) : 0;
     const botCanReinforceNow = !hasHumanDefender || prepElapsedMs >= 20000;
@@ -7807,8 +7899,7 @@ export class ArenaSimulation {
               brain.goalY = closestEnemy.y;
               brain.goalZ = closestEnemy.z;
             } else if (map.navNodes.length > 0) {
-              const interiorNodes = map.navNodes.filter((n) => !this.isOutsideBuilding(map, n.x, n.z));
-              const pool = interiorNodes.length > 0 ? interiorNodes : map.navNodes;
+              const pool = this.getInteriorNavNodes(map);
               const patrolNode = pool[(botPlayer.spawnIndex * 3 + Math.floor(now / 6500)) % pool.length];
               brain.goalX = patrolNode.x;
               brain.goalY = patrolNode.y;
@@ -8567,38 +8658,136 @@ export class ArenaSimulation {
     this.handleShoot(botPlayer, [ox, oy, oz], [dx / len, dy / len, dz / len], botPlayer.weapon, now, false);
   }
 
+  private getDestructiblesSnapshot(): DestructibleState[] {
+    if (!this.destructiblesSnapshotCache) {
+      const out: DestructibleState[] = [];
+      for (const d of this.destructibles.values()) {
+        const item: DestructibleState = {
+          id: d.id,
+          kind: d.kind,
+          hp: d.hp,
+          maxHp: d.maxHp,
+          broken: d.broken,
+          reinforced: Boolean(d.reinforced),
+        };
+        if (d.holes && d.holes.length > 0) {
+          item.holes = d.holes.map((h) => ({ ...h }));
+        }
+        if (d.meleeHits && d.meleeHits > 0) {
+          item.meleeHits = d.meleeHits;
+        }
+        out.push(item);
+      }
+      this.destructiblesSnapshotCache = out;
+    }
+    return this.destructiblesSnapshotCache;
+  }
+
+  private getLobbyStaticSnapshot() {
+    if (!this.lobbyStaticCache) {
+      const votes: MapVoteTally[] = MAP_LIST.map((m) => {
+        const voters: string[] = [];
+        for (const [bName, mId] of this.botVotes.entries()) {
+          if (mId === m.id) voters.push(bName);
+        }
+        for (const [hId, mId] of this.humanVotes.entries()) {
+          if (mId === m.id) {
+            const hp = this.players.get(hId);
+            voters.unshift(hp ? hp.name : 'You');
+          }
+        }
+        return {
+          mapId: m.id,
+          votes: voters.length,
+          voterNames: voters,
+        };
+      });
+
+      const firstHumanVote = this.humanVotes.values().next().value ?? null;
+      const firstHumanBan = this.humanBanVotes.values().next().value ?? null;
+
+      const banVotes: { attacker: Record<string, number>; defender: Record<string, number> } = {
+        attacker: {},
+        defender: {},
+      };
+      const addBanTally = (opId: OperatorId) => {
+        const bucket = OPERATORS[opId].role === 'attacker' ? banVotes.attacker : banVotes.defender;
+        bucket[opId] = (bucket[opId] ?? 0) + 1;
+      };
+      for (const opId of this.botBanVotes.values()) addBanTally(opId);
+      for (const opId of this.humanBanVotes.values()) addBanTally(opId);
+
+      const map = this.getMap();
+      const siteVotes: SiteVoteTally[] = map.sitePairs.map((pair) => {
+        let count = 0;
+        for (const pairId of this.siteVotes.values()) {
+          if (pairId === pair.id) count += 1;
+        }
+        return {
+          pairId: pair.id,
+          label: pair.label,
+          floorLabel: pair.floorLabel,
+          votes: count,
+          locked: this.lockedSitePairIds.has(pair.id),
+        };
+      });
+
+      this.lobbyStaticCache = {
+        votes,
+        humanVoteMapId: firstHumanVote,
+        bannedOperators: Array.from(this.bannedOperators),
+        banVotes,
+        humanBanVote: firstHumanBan,
+        siteVotes,
+        selectedSitePairId: this.activeSitePairId,
+        winningMapId: this.lobbyStage === 'map_vote' ? this.computeWinningMap() : this.mapId,
+      };
+    }
+    return this.lobbyStaticCache;
+  }
+
   public buildSnapshot(now = Date.now()): MatchSnapshot {
+    const isTactical = this.mode === 'tactical';
     const timeRemainingSec =
-      this.mode === 'classic'
-        ? this.phase === 'active'
-          ? Math.max(0, Math.ceil((this.matchEndsAt - now) / 1000))
-          : 0
-        : this.phase === 'active'
-          ? Math.max(0, Math.ceil((this.phaseEndsAt - now) / 1000))
-          : 0;
+      this.phase === 'active'
+        ? Math.max(0, Math.ceil(((isTactical ? this.phaseEndsAt : this.matchEndsAt) - now) / 1000))
+        : 0;
 
     const players: PlayerState[] = [];
+    let connectedHumans = 0;
+    let connectedHumansCobalt = 0;
+    let connectedHumansCrimson = 0;
+    const defenderRunoutIds: string[] = [];
+
     for (const p of this.players.values()) {
-      players.push({
+      if (!p.isBot && !p.disconnected) {
+        connectedHumans += 1;
+        if (p.team === 'cobalt') connectedHumansCobalt += 1;
+        else connectedHumansCrimson += 1;
+      }
+      if (isTactical && p.outsideDetected && !p.eliminated && p.deadUntil <= now) {
+        defenderRunoutIds.push(p.id);
+      }
+
+      const ps: PlayerState = {
         id: p.id,
         name: p.name,
         team: p.team,
         isBot: p.isBot,
         archetype: p.archetype,
         operatorId: p.operatorId,
-        x: Number(p.x.toFixed(2)),
-        y: Number(p.y.toFixed(2)),
-        z: Number(p.z.toFixed(2)),
-        yaw: Number(p.yaw.toFixed(3)),
-        pitch: Number(p.pitch.toFixed(3)),
-        vx: Number(p.vx.toFixed(2)),
-        vz: Number(p.vz.toFixed(2)),
+        x: round2(p.x),
+        y: round2(p.y),
+        z: round2(p.z),
+        yaw: round3(p.yaw),
+        pitch: round3(p.pitch),
+        vx: round2(p.vx),
+        vz: round2(p.vz),
         crouching: p.crouching,
         prone: p.prone,
-        lean: Number(p.lean.toFixed(3)),
+        lean: round3(p.lean),
         rappelling: p.rappelling,
         rappelAnchorId: p.rappelAnchorId,
-        rappelInverted: p.rappelInverted || undefined,
         selectedSpawnId: p.selectedSpawnId,
         hp: p.hp,
         maxHp: p.maxHp,
@@ -8632,98 +8821,56 @@ export class ArenaSimulation {
         reinforcements: p.reinforcements,
         downed: p.downed,
         downedUntil: p.downedUntil,
-        disconnected: p.disconnected || undefined,
         secondaryGadget: p.secondaryGadget,
-        plants: p.plants,
-        defuses: p.defuses,
-        outsideDetected: p.outsideDetected || undefined,
-        attachments: this.mode === 'tactical' ? p.attachments : undefined,
-        reverseFriendlyFire: p.reverseFriendlyFire || undefined,
-        stanching: p.stanching || undefined,
-        chambered:
-          this.mode === 'tactical'
-            ? p.energy > TACTICAL_WEAPON_PROFILES[p.weapon].magSize
-            : undefined,
-        droneCharges: this.mode === 'tactical' ? p.droneCharges : undefined,
-        placeableCameras: this.mode === 'tactical' ? p.placeableCameras : undefined,
-        flashedUntil: p.flashedUntil > now ? p.flashedUntil : undefined,
-      });
+      };
+      if (p.rappelInverted) ps.rappelInverted = true;
+      if (p.disconnected) ps.disconnected = true;
+      if (p.plants > 0) ps.plants = p.plants;
+      if (p.defuses > 0) ps.defuses = p.defuses;
+      if (p.outsideDetected) ps.outsideDetected = true;
+      if (p.reverseFriendlyFire) ps.reverseFriendlyFire = true;
+      if (p.stanching) ps.stanching = true;
+      if (p.flashedUntil > now) ps.flashedUntil = p.flashedUntil;
+      if (isTactical) {
+        ps.attachments = p.attachments;
+        if (p.energy > TACTICAL_WEAPON_PROFILES[p.weapon].magSize) {
+          ps.chambered = true;
+        }
+        ps.droneCharges = p.droneCharges;
+        ps.placeableCameras = p.placeableCameras;
+      }
+      players.push(ps);
     }
 
-    const gadgets: DeployedGadgetState[] = this.gadgets
-      .filter((g) => g.expiresAt > now && g.hp > 0)
-      .map((g) => ({
+    const gadgets: DeployedGadgetState[] = [];
+    for (let i = 0; i < this.gadgets.length; i++) {
+      const g = this.gadgets[i];
+      if (g.expiresAt <= now || g.hp <= 0) continue;
+      const item: DeployedGadgetState = {
         id: g.id,
         kind: g.kind,
         operatorId: g.operatorId,
         ownerId: g.ownerId,
         team: g.team,
-        x: Number(g.x.toFixed(2)),
-        y: Number(g.y.toFixed(2)),
-        z: Number(g.z.toFixed(2)),
-        yaw: Number(g.yaw.toFixed(3)),
+        x: round2(g.x),
+        y: round2(g.y),
+        z: round2(g.z),
+        yaw: round3(g.yaw),
         radius: g.radius,
         hp: g.hp,
         maxHp: g.maxHp,
         chargesLeft: g.chargesLeft,
         armAt: g.armAt,
         expiresAt: g.expiresAt,
-        attachedBoxId: g.attachedBoxId,
-      }));
-
-    const votes: MapVoteTally[] = MAP_LIST.map((m) => {
-      const voters: string[] = [];
-      for (const [bName, mId] of this.botVotes.entries()) {
-        if (mId === m.id) voters.push(bName);
-      }
-      for (const [hId, mId] of this.humanVotes.entries()) {
-        if (mId === m.id) {
-          const hp = this.players.get(hId);
-          voters.unshift(hp ? hp.name : 'You');
-        }
-      }
-      return {
-        mapId: m.id,
-        votes: voters.length,
-        voterNames: voters,
       };
-    });
+      if (g.attachedBoxId !== undefined) item.attachedBoxId = g.attachedBoxId;
+      gadgets.push(item);
+    }
 
-    const firstHumanVote = this.humanVotes.values().next().value ?? null;
-    const firstHumanBan = this.humanBanVotes.values().next().value ?? null;
-
-    const banVotes: { attacker: Record<string, number>; defender: Record<string, number> } = {
-      attacker: {},
-      defender: {},
-    };
-    const addBanTally = (opId: OperatorId) => {
-      const bucket = OPERATORS[opId].role === 'attacker' ? banVotes.attacker : banVotes.defender;
-      bucket[opId] = (bucket[opId] ?? 0) + 1;
-    };
-    for (const opId of this.botBanVotes.values()) addBanTally(opId);
-    for (const opId of this.humanBanVotes.values()) addBanTally(opId);
-
-    const map = this.getMap();
-    const siteVotes: SiteVoteTally[] = map.sitePairs.map((pair) => {
-      let count = 0;
-      for (const pairId of this.siteVotes.values()) {
-        if (pairId === pair.id) count += 1;
-      }
-      return {
-        pairId: pair.id,
-        label: pair.label,
-        floorLabel: pair.floorLabel,
-        votes: count,
-        locked: this.lockedSitePairIds.has(pair.id),
-      };
-    });
-
-    const connectedHumans = Array.from(this.players.values()).filter(
-      (p) => !p.isBot && !p.disconnected
-    ).length;
+    const lobbyStatic = this.getLobbyStaticSnapshot();
 
     let tactical: TacticalStateSnapshot | undefined;
-    if (this.mode === 'tactical') {
+    if (isTactical) {
       let channelState: TacticalStateSnapshot['channelState'] = null;
       if (this.activeChannel) {
         const chDur = this.getChannelDurationMs(this.activeChannel.action);
@@ -8734,6 +8881,39 @@ export class ArenaSimulation {
           progress: Math.max(0, Math.min(1, (now - this.activeChannel.startedAt) / chDur)),
         };
       }
+
+      const activeSites = this.getActiveObjectiveSites();
+      let secureZone: TacticalStateSnapshot['secureZone'] = null;
+      if (this.rules.objectiveMode === 'secure_zone' && activeSites[0]) {
+        const z = activeSites[0];
+        secureZone = {
+          siteId: z.id,
+          x: z.x,
+          y: z.y,
+          z: z.z,
+          radius: z.radius,
+          progress: round1(this.secureProgress),
+          contested: this.secureContested,
+          securingTeam: this.secureSecuringTeam,
+        };
+      }
+
+      let surrenderVotes: TacticalStateSnapshot['surrenderVotes'] = null;
+      if (this.surrenderVoters.size > 0) {
+        for (const [team, voters] of this.surrenderVoters.entries()) {
+          if (voters.size > 0) {
+            const teamHumans = team === 'cobalt' ? connectedHumansCobalt : connectedHumansCrimson;
+            surrenderVotes = {
+              team,
+              yes: voters.size,
+              needed: Math.max(1, teamHumans),
+              voterIds: Array.from(voters),
+            };
+            break;
+          }
+        }
+      }
+
       tactical = {
         roundNumber: this.roundNumber,
         targetRounds: TACTICAL_TARGET_ROUNDS,
@@ -8745,7 +8925,7 @@ export class ArenaSimulation {
         roundPhase: this.roundPhase,
         phaseTimeRemainingSec: Math.max(0, Math.ceil((this.phaseEndsAt - now) / 1000)),
         activeSitePairId: this.activeSitePairId,
-        activeSites: this.getActiveObjectiveSites().map((s) => ({ ...s })),
+        activeSites: activeSites.map((s) => ({ ...s })),
         objectivesDiscovered: this.objectivesDiscovered,
         defuserCarrierId: this.defuserCarrierId,
         droppedDefuserPos: this.droppedDefuserPos ? [...this.droppedDefuserPos] : null,
@@ -8764,46 +8944,18 @@ export class ArenaSimulation {
           needed: Math.max(1, connectedHumans),
           voterIds: Array.from(this.rematchVoters),
         },
-        defenderRunoutIds: Array.from(this.players.values())
-          .filter((p) => p.outsideDetected && !p.eliminated && p.deadUntil <= now)
-          .map((p) => p.id),
+        defenderRunoutIds,
         defenderReinforcementPool: this.defenderReinforcementPool,
         drones: this.drones.map((d) => ({ ...d })),
         cameras: this.cameras.map((c) => ({ ...c, activeViewerIds: [...c.activeViewerIds] })),
         identifiedEnemyIds: Array.from(this.identifiedByTeam[this.attackingTeam]),
-        sonarPulses: this.sonarPulses.filter((s) => s.expiresAt > now),
-        pings: this.tacticalPings.filter((p) => p.expiresAt > now),
+        sonarPulses: this.sonarPulses.length > 0 ? this.sonarPulses.filter((s) => s.expiresAt > now) : [],
+        pings: this.tacticalPings.length > 0 ? this.tacticalPings.filter((p) => p.expiresAt > now) : [],
         objectiveMode: this.rules.objectiveMode,
         playlist: this.rules.playlist,
-        secureZone: (() => {
-          const z = this.getActiveObjectiveSites()[0];
-          if (this.rules.objectiveMode !== 'secure_zone' || !z) return null;
-          return {
-            siteId: z.id,
-            x: z.x,
-            y: z.y,
-            z: z.z,
-            radius: z.radius,
-            progress: Number(this.secureProgress.toFixed(1)),
-            contested: this.secureContested,
-            securingTeam: this.secureSecuringTeam,
-          };
-        })(),
+        secureZone,
         hostage: this.hostageState ? { ...this.hostageState } : null,
-        surrenderVotes: (() => {
-          for (const [team, voters] of this.surrenderVoters.entries()) {
-            if (voters.size > 0) {
-              const needed = Math.max(
-                1,
-                Array.from(this.players.values()).filter(
-                  (p) => p.team === team && !p.isBot && !p.disconnected
-                ).length
-              );
-              return { team, yes: voters.size, needed, voterIds: Array.from(voters) };
-            }
-          }
-          return null;
-        })(),
+        surrenderVotes,
       };
     }
 
@@ -8813,29 +8965,26 @@ export class ArenaSimulation {
       phase: this.phase,
       matchId: this.matchId,
       timeRemainingSec,
-      targetScore: this.mode === 'tactical' ? this.winTargetRounds : TARGET_SCORE,
-      teamScores: this.mode === 'tactical' ? { ...this.roundScores } : { ...this.teamScores },
+      targetScore: isTactical ? this.winTargetRounds : TARGET_SCORE,
+      teamScores: isTactical ? { ...this.roundScores } : { ...this.teamScores },
       players,
       pickups: this.pickups.map((p) => ({ ...p })),
       gadgets,
-      destructibles: Array.from(this.destructibles.values()).map((d) => ({
-        ...d,
-        holes: d.holes ? d.holes.map((h) => ({ ...h })) : undefined,
-      })),
+      destructibles: this.getDestructiblesSnapshot(),
       lobby: {
         stage: this.lobbyStage,
         stageTimeRemainingSec:
           this.lobbyStage === 'live'
             ? 0
             : Math.max(0, Math.ceil((this.lobbyStageEndsAt - now) / 1000)),
-        winningMapId: this.lobbyStage === 'map_vote' ? this.computeWinningMap() : this.mapId,
-        votes,
-        humanVoteMapId: firstHumanVote,
-        bannedOperators: Array.from(this.bannedOperators),
-        banVotes,
-        humanBanVote: firstHumanBan,
-        siteVotes,
-        selectedSitePairId: this.activeSitePairId,
+        winningMapId: lobbyStatic.winningMapId,
+        votes: lobbyStatic.votes,
+        humanVoteMapId: lobbyStatic.humanVoteMapId,
+        bannedOperators: lobbyStatic.bannedOperators,
+        banVotes: lobbyStatic.banVotes,
+        humanBanVote: lobbyStatic.humanBanVote,
+        siteVotes: lobbyStatic.siteVotes,
+        selectedSitePairId: lobbyStatic.selectedSitePairId,
       },
       tactical,
       winner: this.winner,
@@ -8843,12 +8992,75 @@ export class ArenaSimulation {
       isPrivate: this.roomMeta.isPrivate,
       hostPlayerId: this.roomMeta.hostPlayerId,
       roomLocked: this.roomMeta.roomLocked,
-      rules: this.mode === 'tactical' ? this.getCustomRules() : undefined,
+      rules: isTactical ? this.getCustomRules() : undefined,
     };
   }
 
-  public buildSnapshotForPlayer(viewerId: string, now = Date.now()): MatchSnapshot {
-    const full = this.buildSnapshot(now);
+  private getOrBuildTickBaseSnapshot(now: number): MatchSnapshot {
+    if (
+      this.cachedBaseSnapshot &&
+      this.cachedTickNow === now &&
+      this.cachedTickVersion === this.stateVersion
+    ) {
+      return this.cachedBaseSnapshot;
+    }
+    const base = this.buildSnapshot(now);
+    this.cachedTickNow = now;
+    this.cachedTickVersion = this.stateVersion;
+    this.cachedBaseSnapshot = base;
+    this.cachedTeamLosVisible = null;
+    return base;
+  }
+
+  private getTeamLosVisibleEnemyIds(team: TeamId, now: number): Set<string> {
+    if (
+      this.cachedTeamLosVisible &&
+      this.cachedTickNow === now &&
+      this.cachedTickVersion === this.stateVersion
+    ) {
+      return this.cachedTeamLosVisible[team];
+    }
+
+    const livingCobalt: InternalPlayer[] = [];
+    const livingCrimson: InternalPlayer[] = [];
+    for (const p of this.players.values()) {
+      if (p.eliminated || p.deadUntil > now) continue;
+      if (p.team === 'cobalt') livingCobalt.push(p);
+      else livingCrimson.push(p);
+    }
+
+    const computeVisibleFor = (allies: InternalPlayer[], enemies: InternalPlayer[]): Set<string> => {
+      const visible = new Set<string>();
+      for (let e = 0; e < enemies.length; e++) {
+        const enemy = enemies[e];
+        const targetEyeY = enemy.y + getEyeHeightForStance(enemy.crouching, enemy.prone) * 0.72;
+        for (let a = 0; a < allies.length; a++) {
+          const ally = allies[a];
+          const allyEyeY = ally.y + getEyeHeightForStance(ally.crouching, ally.prone);
+          if (this.hasLineOfSightWithSmoke(ally.x, allyEyeY, ally.z, enemy.x, targetEyeY, enemy.z)) {
+            visible.add(enemy.id);
+            break;
+          }
+        }
+      }
+      return visible;
+    };
+
+    const byTeam: Record<TeamId, Set<string>> = {
+      cobalt: computeVisibleFor(livingCobalt, livingCrimson),
+      crimson: computeVisibleFor(livingCrimson, livingCobalt),
+    };
+    if (this.cachedTickNow === now && this.cachedTickVersion === this.stateVersion) {
+      this.cachedTeamLosVisible = byTeam;
+    }
+    return byTeam[team];
+  }
+
+  private filterSnapshotForPlayer(
+    full: MatchSnapshot,
+    viewerId: string,
+    now: number
+  ): MatchSnapshot {
     if (this.mode !== 'tactical' || this.phase === 'ended' || this.roundPhase === 'round_end') {
       return full;
     }
@@ -8858,13 +9070,7 @@ export class ArenaSimulation {
     }
 
     const map = this.getMap();
-    const livingAllies: InternalPlayer[] = [];
-    for (const p of this.players.values()) {
-      if (p.team === viewer.team && !p.eliminated && p.deadUntil <= now) {
-        livingAllies.push(p);
-      }
-    }
-
+    const teamLosVisible = this.getTeamLosVisibleEnemyIds(viewer.team, now);
     const viewerEyeY = viewer.y + getEyeHeightForStance(viewer.crouching, viewer.prone);
 
     const filteredPlayers: PlayerState[] = full.players.map((p) => {
@@ -8875,21 +9081,11 @@ export class ArenaSimulation {
       const distViewer = Math.hypot(p.x - viewer.x, p.z - viewer.z);
       const isCloakedFar = p.cloakUntil > now && p.revealedUntil <= now && distViewer > 5.0;
 
-      let entitled =
+      const entitled =
         p.revealedUntil > now ||
         (rawEnemy ? now - rawEnemy.lastFireAt <= 650 : false) ||
-        (distViewer <= 9.0 && !isCloakedFar);
-
-      if (!entitled && !isCloakedFar) {
-        const targetEyeY = p.y + getEyeHeightForStance(p.crouching, p.prone) * 0.72;
-        for (const ally of livingAllies) {
-          const allyEyeY = ally.y + getEyeHeightForStance(ally.crouching, ally.prone);
-          if (this.hasLineOfSightWithSmoke(ally.x, allyEyeY, ally.z, p.x, targetEyeY, p.z)) {
-            entitled = true;
-            break;
-          }
-        }
-      }
+        (distViewer <= 9.0 && !isCloakedFar) ||
+        (!isCloakedFar && teamLosVisible.has(p.id));
 
       if (!entitled) {
         return {
@@ -8958,8 +9154,8 @@ export class ArenaSimulation {
           ...full.tactical,
           activeSites: hideSitesFromAttacker ? [] : full.tactical.activeSites,
           identifiedEnemyIds: Array.from(this.identifiedByTeam[viewer.team]),
-          pings: full.tactical.pings.filter((pg) => pg.team === viewer.team),
-          sonarPulses: full.tactical.sonarPulses.filter((sp) => sp.team === viewer.team),
+          pings: full.tactical.pings.length > 0 ? full.tactical.pings.filter((pg) => pg.team === viewer.team) : [],
+          sonarPulses: full.tactical.sonarPulses.length > 0 ? full.tactical.sonarPulses.filter((sp) => sp.team === viewer.team) : [],
         }
       : undefined;
 
@@ -8970,6 +9166,11 @@ export class ArenaSimulation {
       tactical: filteredTactical,
     };
   }
+
+  public buildSnapshotForPlayer(viewerId: string, now = Date.now()): MatchSnapshot {
+    const base = this.getOrBuildTickBaseSnapshot(now);
+    return this.filterSnapshotForPlayer(base, viewerId, now);
+  }
 }
 
 function moveLenCheck(x: number, z: number): boolean {
@@ -8977,5 +9178,5 @@ function moveLenCheck(x: number, z: number): boolean {
 }
 
 function endPosSafe(pt: [number, number, number]): [number, number, number] {
-  return [Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2)), Number(pt[2].toFixed(2))];
+  return [round2(pt[0]), round2(pt[1]), round2(pt[2])];
 }

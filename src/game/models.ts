@@ -72,11 +72,178 @@ type PbrTexturePrefix =
   | 'soft_wall_breach'
   | 'metal_trim';
 
+interface RefCountedModelEntry {
+  promise: Promise<THREE.Group | null>;
+  group: THREE.Group | null;
+  refs: number;
+}
+
+interface RefCountedTextureEntry {
+  promise: Promise<THREE.Texture | null>;
+  texture: THREE.Texture | null;
+  refs: number;
+}
+
 const modelCache = new Map<string, Promise<THREE.Group | null>>();
-const pbrBaseTexCache = new Map<string, Promise<THREE.Texture | null>>();
-const pbrConfiguredTexCache = new Map<string, THREE.Texture>();
+const transientModelCache = new Map<string, RefCountedModelEntry>();
+const pbrBaseTexCache = new Map<string, RefCountedTextureEntry>();
 const coverMaterialCache = new Map<string, Map<THREE.Material, THREE.Material>>();
+const sharedGltfLoader = new GLTFLoader();
+const sharedTextureLoader = new THREE.TextureLoader();
 let detailedModelsEnabled = true;
+
+const MATERIAL_TEX_KEYS = [
+  'map',
+  'bumpMap',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'emissiveMap',
+  'alphaMap',
+] as const;
+
+function tagMaterialTexturesShared(mat: THREE.Material): void {
+  const rec = mat as unknown as Record<string, unknown>;
+  for (const key of MATERIAL_TEX_KEYS) {
+    const tex = rec[key];
+    if (tex instanceof THREE.Texture) {
+      tex.userData.sharedTexture = true;
+    }
+  }
+}
+
+function normalizeGeometriesForMerge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry[] {
+  if (geos.length <= 1) return geos;
+  const anyIndexed = geos.some((g) => g.index !== null);
+  const allIndexed = geos.every((g) => g.index !== null);
+  const needNonIndexed = anyIndexed && !allIndexed;
+
+  // Find intersection of attribute names present on every geometry
+  const commonAttrs = new Set<string>(Object.keys(geos[0].attributes));
+  for (let i = 1; i < geos.length; i++) {
+    for (const k of [...commonAttrs]) {
+      if (!geos[i].attributes[k]) commonAttrs.delete(k);
+    }
+  }
+
+  return geos.map((g) => {
+    const out = needNonIndexed && g.index ? g.toNonIndexed() : g;
+    for (const k of Object.keys(out.attributes)) {
+      if (!commonAttrs.has(k)) {
+        out.deleteAttribute(k);
+      }
+    }
+    return out;
+  });
+}
+
+function mergeMeshGroupByMaterial(
+  parent: THREE.Object3D,
+  meshes: THREE.Mesh[],
+  bakeRelativeTo: THREE.Object3D,
+  markShared = true
+): void {
+  if (meshes.length <= 1) return;
+  bakeRelativeTo.updateMatrixWorld(true);
+  const invParent = new THREE.Matrix4().copy(bakeRelativeTo.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  const buckets = new Map<THREE.Material, THREE.Mesh[]>();
+  for (const m of meshes) {
+    if (Array.isArray(m.material) || !m.geometry) continue;
+    let list = buckets.get(m.material);
+    if (!list) {
+      list = [];
+      buckets.set(m.material, list);
+    }
+    list.push(m);
+  }
+
+  for (const [mat, list] of buckets.entries()) {
+    if (list.length <= 1) continue;
+    const clonedGeos: THREE.BufferGeometry[] = [];
+    for (const m of list) {
+      const g = m.geometry.clone();
+      relMat.multiplyMatrices(invParent, m.matrixWorld);
+      g.applyMatrix4(relMat);
+      clonedGeos.push(g);
+    }
+    const normGeos = normalizeGeometriesForMerge(clonedGeos);
+    const merged = mergeGeometries(normGeos, false);
+    for (const g of clonedGeos) g.dispose();
+    for (const g of normGeos) {
+      if (!clonedGeos.includes(g)) g.dispose();
+    }
+    if (!merged) continue;
+    if (markShared) merged.userData.sharedGeometry = true;
+    const mergedMesh = new THREE.Mesh(merged, mat);
+    mergedMesh.name = list[0].name;
+    mergedMesh.castShadow = list[0].castShadow;
+    mergedMesh.receiveShadow = list[0].receiveShadow;
+    if (markShared) mergedMesh.userData.sharedGeometry = true;
+    for (const m of list) {
+      m.removeFromParent();
+      m.geometry.dispose();
+    }
+    parent.add(mergedMesh);
+  }
+}
+
+function optimizeGlbGroup(root: THREE.Group, isStaticWhole: boolean, markShared = true): THREE.Group {
+  root.updateMatrixWorld(true);
+  if (markShared) {
+    root.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.geometry) mesh.geometry.userData.sharedGeometry = true;
+      if (Array.isArray(mesh.material)) {
+        for (const m of mesh.material) tagMaterialTexturesShared(m);
+      } else if (mesh.material) {
+        tagMaterialTexturesShared(mesh.material);
+      }
+    });
+  }
+
+  if (isStaticWhole) {
+    const allMeshes: THREE.Mesh[] = [];
+    root.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.isMesh && !Array.isArray(mesh.material)) {
+        allMeshes.push(mesh);
+      }
+    });
+    if (allMeshes.length > 1) {
+      mergeMeshGroupByMaterial(root, allMeshes, root, markShared);
+    }
+  } else {
+    // Merge sibling static meshes sharing the exact same material within each named node/joint
+    const containers: THREE.Object3D[] = [];
+    root.traverse((node) => {
+      if (node.children.length > 1) containers.push(node);
+    });
+    for (const container of containers) {
+      const directLeafMeshes = container.children.filter(
+        (c): c is THREE.Mesh =>
+          (c as THREE.Mesh).isMesh && c.children.length === 0 && !Array.isArray((c as THREE.Mesh).material)
+      );
+      if (directLeafMeshes.length > 1) {
+        mergeMeshGroupByMaterial(container, directLeafMeshes, container, markShared);
+      }
+    }
+  }
+
+  return root;
+}
+
+const STATIC_WHOLE_GLBS = new Set<string>([
+  MODEL_FILES.cover,
+  MODEL_FILES.windowFrame,
+  MODEL_FILES.hvacRoof,
+  MODEL_FILES.crateTactical,
+  MODEL_FILES.serverRack,
+  MODEL_FILES.consoleDesk,
+]);
 
 function freezeStaticHierarchy(root: THREE.Object3D): void {
   root.updateMatrixWorld(true);
@@ -100,9 +267,10 @@ function loadModel(file: string): Promise<THREE.Group | null> {
   if (cached) return cached;
 
   const base = resolveAssetBase();
-  const request = new GLTFLoader()
+  const isStaticWhole = STATIC_WHOLE_GLBS.has(file) || file.startsWith('map_');
+  const request = sharedGltfLoader
     .loadAsync(`${base}models/${file}`)
-    .then((gltf) => gltf.scene)
+    .then((gltf) => optimizeGlbGroup(gltf.scene, isStaticWhole))
     .catch((error: unknown) => {
       console.warn(`[models] could not load ${file}; keeping procedural fallback`, error);
       return null;
@@ -111,20 +279,145 @@ function loadModel(file: string): Promise<THREE.Group | null> {
   return request;
 }
 
-function loadBaseTexture(file: string): Promise<THREE.Texture | null> {
+function loadUncachedModel(file: string, isStaticWhole = true): Promise<THREE.Group | null> {
   if (!detailedModelsEnabled) return Promise.resolve(null);
-  const cached = pbrBaseTexCache.get(file);
-  if (cached) return cached;
+  const base = resolveAssetBase();
+  return sharedGltfLoader
+    .loadAsync(`${base}models/${file}`)
+    .then((gltf) => optimizeGlbGroup(gltf.scene, isStaticWhole, false))
+    .catch((error: unknown) => {
+      console.warn(`[models] could not load ${file}; keeping procedural fallback`, error);
+      return null;
+    });
+}
+
+function disposeTemplateGroup(root: THREE.Object3D): void {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  const disposedTexs = new Set<THREE.Texture>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+      disposedGeos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    const mats = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+    for (const mat of mats) {
+      if (disposedMats.has(mat)) continue;
+      disposedMats.add(mat);
+      const rec = mat as unknown as Record<string, unknown>;
+      for (const key of MATERIAL_TEX_KEYS) {
+        const tex = rec[key];
+        if (tex instanceof THREE.Texture && !disposedTexs.has(tex)) {
+          disposedTexs.add(tex);
+          tex.dispose();
+        }
+      }
+      mat.dispose();
+    }
+  });
+}
+
+function acquireTransientModel(file: string): Promise<THREE.Group | null> {
+  if (!detailedModelsEnabled) return Promise.resolve(null);
+  let entry = transientModelCache.get(file);
+  if (entry) {
+    entry.refs += 1;
+    return entry.promise;
+  }
 
   const base = resolveAssetBase();
-  const request = new THREE.TextureLoader()
+  const isStaticWhole = STATIC_WHOLE_GLBS.has(file);
+  const newEntry: RefCountedModelEntry = {
+    promise: Promise.resolve(null),
+    group: null,
+    refs: 1,
+  };
+  newEntry.promise = sharedGltfLoader
+    .loadAsync(`${base}models/${file}`)
+    .then((gltf) => {
+      const group = optimizeGlbGroup(gltf.scene, isStaticWhole, true);
+      if (newEntry.refs <= 0) {
+        disposeTemplateGroup(group);
+        return null;
+      }
+      newEntry.group = group;
+      return group;
+    })
+    .catch((error: unknown) => {
+      console.warn(`[models] could not load ${file}; keeping procedural fallback`, error);
+      return null;
+    });
+  transientModelCache.set(file, newEntry);
+  return newEntry.promise;
+}
+
+function releaseTransientModel(file: string): void {
+  const entry = transientModelCache.get(file);
+  if (!entry) return;
+  entry.refs -= 1;
+  if (entry.refs <= 0) {
+    transientModelCache.delete(file);
+    if (entry.group) {
+      disposeTemplateGroup(entry.group);
+      entry.group = null;
+    }
+  }
+}
+
+function registerDisposeHook(obj: THREE.Object3D, fn: () => void): void {
+  let hooks = obj.userData.__onDispose as Array<() => void> | undefined;
+  if (!hooks) {
+    hooks = [];
+    obj.userData.__onDispose = hooks;
+  }
+  hooks.push(fn);
+}
+
+function acquireBaseTexture(file: string): Promise<THREE.Texture | null> {
+  if (!detailedModelsEnabled) return Promise.resolve(null);
+  const cached = pbrBaseTexCache.get(file);
+  if (cached) {
+    cached.refs += 1;
+    return cached.promise;
+  }
+
+  const base = resolveAssetBase();
+  const entry: RefCountedTextureEntry = {
+    promise: Promise.resolve(null),
+    texture: null,
+    refs: 1,
+  };
+  entry.promise = sharedTextureLoader
     .loadAsync(`${base}textures/${file}`)
+    .then((tex) => {
+      if (entry.refs <= 0) {
+        tex.dispose();
+        return null;
+      }
+      tex.userData.sharedTexture = true;
+      entry.texture = tex;
+      return tex;
+    })
     .catch((error: unknown) => {
       console.warn(`[models] could not load texture ${file}; keeping procedural fallback`, error);
       return null;
     });
-  pbrBaseTexCache.set(file, request);
-  return request;
+  pbrBaseTexCache.set(file, entry);
+  return entry.promise;
+}
+
+function releaseBaseTexture(file: string): void {
+  const entry = pbrBaseTexCache.get(file);
+  if (!entry) return;
+  entry.refs -= 1;
+  if (entry.refs <= 0) {
+    pbrBaseTexCache.delete(file);
+    if (entry.texture) {
+      entry.texture.dispose();
+      entry.texture = null;
+    }
+  }
 }
 
 async function applyPbrTextureSet(
@@ -140,21 +433,36 @@ async function applyPbrTextureSet(
     metalness?: number;
     disposables: Array<{ dispose: () => void }>;
     isDisposed: () => boolean;
+    texCache?: Map<string, THREE.Texture>;
   }
 ): Promise<void> {
-  if (!detailedModelsEnabled) return;
+  if (!detailedModelsEnabled || opts.isDisposed()) return;
+  const baseFile = `${prefix}_basecolor.webp`;
+  const normFile = `${prefix}_normal.webp`;
+  const ormFile = `${prefix}_orm.webp`;
+  let released = false;
+  opts.disposables.push({
+    dispose: () => {
+      if (released) return;
+      released = true;
+      releaseBaseTexture(baseFile);
+      releaseBaseTexture(normFile);
+      releaseBaseTexture(ormFile);
+    },
+  });
   const [baseTex, normTex, ormTex] = await Promise.all([
-    loadBaseTexture(`${prefix}_basecolor.webp`),
-    loadBaseTexture(`${prefix}_normal.webp`),
-    loadBaseTexture(`${prefix}_orm.webp`),
+    acquireBaseTexture(baseFile),
+    acquireBaseTexture(normFile),
+    acquireBaseTexture(ormFile),
   ]);
   if (opts.isDisposed()) return;
 
   const configure = (src: THREE.Texture, kind: 'base' | 'norm' | 'orm', srgb: boolean): THREE.Texture => {
     const key = `${prefix}:${kind}:${opts.repeatX}:${opts.repeatY}:${opts.maxAnisotropy}`;
-    const existing = pbrConfiguredTexCache.get(key);
+    const existing = opts.texCache?.get(key);
     if (existing) return existing;
     const tex = src.clone();
+    tex.userData.sharedTexture = false;
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
@@ -162,7 +470,8 @@ async function applyPbrTextureSet(
     tex.anisotropy = opts.maxAnisotropy;
     tex.channel = 0;
     tex.needsUpdate = true;
-    pbrConfiguredTexCache.set(key, tex);
+    opts.texCache?.set(key, tex);
+    opts.disposables.push(tex);
     return tex;
   };
 
@@ -527,37 +836,61 @@ function alignBoxUVsToSurfaceFrame(geo: THREE.BoxGeometry, box: ArenaBox): void 
 }
 
 function createHoleCutoutSurface(
+  mesh: THREE.Mesh,
   baseMat: THREE.MeshStandardMaterial,
   box: ArenaBox,
   disposables: Array<{ dispose: () => void }>,
   studs: Array<{ mesh: THREE.Mesh; uPos: number }> = []
-): { material: THREE.MeshStandardMaterial; updateHoles: (holes: readonly WallHole[]) => void } {
+): { updateHoles: (holes: readonly WallHole[]) => void } {
   const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, size, size);
-
-  const alphaTex = new THREE.CanvasTexture(canvas);
-  alphaTex.minFilter = THREE.LinearFilter;
-  alphaTex.magFilter = THREE.LinearFilter;
-  alphaTex.generateMipmaps = false;
-  alphaTex.needsUpdate = true;
-
-  const material = baseMat.clone();
-  material.alphaMap = alphaTex;
-  material.alphaTest = 0.5;
-  material.side = THREE.DoubleSide;
-  material.needsUpdate = true;
-  disposables.push(alphaTex, material);
+  let ctx: CanvasRenderingContext2D | null = null;
+  let alphaTex: THREE.CanvasTexture | null = null;
+  let cutoutMat: THREE.MeshStandardMaterial | null = null;
 
   const frame = getSurfaceFrame(box);
   const spanU = Math.max(0.05, frame.spanU);
   const spanV = Math.max(0.05, frame.spanV);
 
+  const ensureCutoutAllocated = () => {
+    if (cutoutMat && alphaTex && ctx) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+
+    alphaTex = new THREE.CanvasTexture(canvas);
+    alphaTex.minFilter = THREE.LinearFilter;
+    alphaTex.magFilter = THREE.LinearFilter;
+    alphaTex.generateMipmaps = false;
+    alphaTex.needsUpdate = true;
+
+    cutoutMat = baseMat.clone();
+    cutoutMat.alphaMap = alphaTex;
+    cutoutMat.alphaTest = 0.5;
+    cutoutMat.side = THREE.DoubleSide;
+    cutoutMat.needsUpdate = true;
+    disposables.push(alphaTex, cutoutMat);
+  };
+
   const updateHoles = (holes: readonly WallHole[]) => {
+    if (holes.length === 0) {
+      if (mesh.material !== baseMat) {
+        mesh.material = baseMat;
+      }
+      for (const stud of studs) {
+        stud.mesh.visible = false;
+      }
+      return;
+    }
+
+    ensureCutoutAllocated();
+    if (!ctx || !alphaTex || !cutoutMat) return;
+    if (mesh.material !== cutoutMat) {
+      mesh.material = cutoutMat;
+    }
+
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, size, size);
     ctx.fillStyle = '#000000';
@@ -599,7 +932,7 @@ function createHoleCutoutSurface(
     }
     alphaTex.needsUpdate = true;
 
-    // Hide internal studs/joists destroyed by shotgun or explosive breaches
+    // Reveal intact internal studs/joists; hide those destroyed by shotgun or explosive breaches
     for (const stud of studs) {
       let broken = false;
       for (const hole of holes) {
@@ -613,7 +946,7 @@ function createHoleCutoutSurface(
     }
   };
 
-  return { material, updateHoles };
+  return { updateHoles };
 }
 
 export function buildArenaScene(
@@ -627,6 +960,7 @@ export function buildArenaScene(
   scene.add(root);
 
   const disposables: Array<{ dispose: () => void }> = [];
+  const pbrMapCache = new Map<string, THREE.Texture>();
   const pbrTasks: Array<Promise<void>> = [];
   const wallMeshes: THREE.Object3D[] = [];
   const destructibleMeshes = new Map<string, DestructibleMeshEntry>();
@@ -661,6 +995,8 @@ export function buildArenaScene(
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
+  floor.matrixAutoUpdate = false;
+  floor.updateMatrix();
   root.add(floor);
   disposables.push(floorGeo, floorMat);
 
@@ -674,6 +1010,7 @@ export function buildArenaScene(
         aoMapIntensity: 0.85,
         disposables,
         isDisposed: () => disposed,
+        texCache: pbrMapCache,
       })
     );
   }
@@ -695,6 +1032,8 @@ export function buildArenaScene(
     intFloor.rotation.x = -Math.PI / 2;
     intFloor.position.y = 0.028;
     intFloor.receiveShadow = true;
+    intFloor.matrixAutoUpdate = false;
+    intFloor.updateMatrix();
     root.add(intFloor);
     disposables.push(intFloorGeo, intFloorMat);
 
@@ -707,6 +1046,7 @@ export function buildArenaScene(
         aoMapIntensity: 0.8,
         disposables,
         isDisposed: () => disposed,
+        texCache: pbrMapCache,
       })
     );
   }
@@ -739,11 +1079,15 @@ export function buildArenaScene(
     const cobaltZone = new THREE.Mesh(stripeGeo, cobaltFloorMat);
     cobaltZone.rotation.x = -Math.PI / 2;
     cobaltZone.position.set(-34, 0.036, 0);
+    cobaltZone.matrixAutoUpdate = false;
+    cobaltZone.updateMatrix();
     root.add(cobaltZone);
 
     const crimsonZone = new THREE.Mesh(stripeGeo, crimsonFloorMat);
     crimsonZone.rotation.x = -Math.PI / 2;
     crimsonZone.position.set(34, 0.036, 0);
+    crimsonZone.matrixAutoUpdate = false;
+    crimsonZone.updateMatrix();
     root.add(crimsonZone);
     disposables.push(stripeGeo, cobaltFloorMat, crimsonFloorMat);
   }
@@ -848,10 +1192,34 @@ export function buildArenaScene(
     metalness: 0.55,
   });
 
+  const softFloorMat = softWallMat.clone();
+  softFloorMat.color.setHex(0x8d6e53);
+  const studMat = new THREE.MeshStandardMaterial({
+    color: 0x7c5838,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
+  const joistMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4c32,
+    roughness: 0.9,
+    metalness: 0.05,
+  });
+  const lightPropMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    emissive: 0xfff3d1,
+    emissiveIntensity: 1.8,
+    roughness: 0.25,
+    metalness: 0.2,
+  });
+
   disposables.push(
     wallMat,
     interiorWallMat,
     softWallMat,
+    softFloorMat,
+    studMat,
+    joistMat,
+    lightPropMat,
     glassMat,
     deckMat,
     slabMat,
@@ -873,6 +1241,7 @@ export function buildArenaScene(
       aoMapIntensity: 0.85,
       disposables,
       isDisposed: () => disposed,
+      texCache: pbrMapCache,
     }),
     applyPbrTextureSet(interiorWallMat, 'wall_interior', {
       maxAnisotropy,
@@ -882,6 +1251,7 @@ export function buildArenaScene(
       aoMapIntensity: 0.85,
       disposables,
       isDisposed: () => disposed,
+      texCache: pbrMapCache,
     }),
     applyPbrTextureSet(deckMat, 'metal_trim', {
       maxAnisotropy,
@@ -891,6 +1261,7 @@ export function buildArenaScene(
       aoMapIntensity: 0.8,
       disposables,
       isDisposed: () => disposed,
+      texCache: pbrMapCache,
     }),
     applyPbrTextureSet(slabMat, 'wall_interior', {
       maxAnisotropy,
@@ -900,6 +1271,7 @@ export function buildArenaScene(
       aoMapIntensity: 0.75,
       disposables,
       isDisposed: () => disposed,
+      texCache: pbrMapCache,
     }),
     applyPbrTextureSet(plinthMat, 'metal_trim', {
       maxAnisotropy,
@@ -909,6 +1281,7 @@ export function buildArenaScene(
       aoMapIntensity: 0.8,
       disposables,
       isDisposed: () => disposed,
+      texCache: pbrMapCache,
     })
   );
   if (!isCompound) {
@@ -921,6 +1294,17 @@ export function buildArenaScene(
         aoMapIntensity: 0.9,
         disposables,
         isDisposed: () => disposed,
+        texCache: pbrMapCache,
+      }),
+      applyPbrTextureSet(softFloorMat, 'soft_wall_breach', {
+        maxAnisotropy,
+        repeatX: 1,
+        repeatY: 1,
+        normalScale: 0.85,
+        aoMapIntensity: 0.9,
+        disposables,
+        isDisposed: () => disposed,
+        texCache: pbrMapCache,
       })
     );
   }
@@ -996,12 +1380,6 @@ export function buildArenaScene(
       group.position.set(cx, cy, cz);
 
       const frame = getSurfaceFrame(box);
-      const studMat = new THREE.MeshStandardMaterial({
-        color: 0x7c5838,
-        roughness: 0.9,
-        metalness: 0.04,
-      });
-      disposables.push(studMat);
       const studs: Array<{ mesh: THREE.Mesh; uPos: number }> = [];
       const studSpan = frame.spanU;
       const studCount = Math.max(2, Math.floor(studSpan / 0.72));
@@ -1017,29 +1395,25 @@ export function buildArenaScene(
         const stud = new THREE.Mesh(studGeo, studMat);
         if (frame.axisU === 'x') stud.position.set(localU, 0, 0);
         else stud.position.set(0, 0, localU);
+        // Hidden while intact; revealed by updateHoles once >= 1 hole is punched
+        stud.visible = false;
         group.add(stud);
         studs.push({ mesh: stud, uPos });
       }
 
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
       alignBoxUVsToSurfaceFrame(bodyGeo, box);
-      const cutout = createHoleCutoutSurface(softWallMat, box, disposables, studs);
-      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      const body = new THREE.Mesh(bodyGeo, softWallMat);
       body.castShadow = true;
       body.receiveShadow = true;
       group.add(body);
       wallMeshes.push(body);
       disposables.push(bodyGeo);
+      const cutout = createHoleCutoutSurface(body, softWallMat, box, disposables, studs);
 
-      const railGeo = new THREE.BoxGeometry(w + 0.06, 0.14, d + 0.06);
-      const topRail = new THREE.Mesh(railGeo, trimNeutralMat);
-      topRail.position.y = h / 2 - 0.12;
-      group.add(topRail);
-
-      const botRail = new THREE.Mesh(railGeo, plinthMat);
-      botRail.position.y = -h / 2 + 0.08;
-      group.add(botRail);
-      disposables.push(railGeo);
+      // Merge static topRail and botRail frame geometries into static merged buckets
+      pushBox(staticBuckets.trimNeutral, w + 0.06, 0.14, d + 0.06, cx, cy + h / 2 - 0.12, cz);
+      pushBox(staticBuckets.plinth, w + 0.06, 0.14, d + 0.06, cx, cy - h / 2 + 0.08, cz);
 
       // Corrugated dark steel Siege wall reinforcement armor (toggled on when Defender reinforces)
       const reinfGeo = new THREE.BoxGeometry(w + 0.04, h + 0.02, d + 0.04);
@@ -1061,12 +1435,6 @@ export function buildArenaScene(
       group.position.set(cx, cy, cz);
 
       const frame = getSurfaceFrame(box);
-      const joistMat = new THREE.MeshStandardMaterial({
-        color: 0x6b4c32,
-        roughness: 0.9,
-        metalness: 0.05,
-      });
-      disposables.push(joistMat);
       const joists: Array<{ mesh: THREE.Mesh; uPos: number }> = [];
       const spanU = frame.spanU;
       const joistCount = Math.max(2, Math.floor(spanU / 0.78));
@@ -1076,20 +1444,21 @@ export function buildArenaScene(
         const uPos = (spanU * i) / joistCount;
         const joist = new THREE.Mesh(joistGeo, joistMat);
         joist.position.set(uPos - spanU / 2, 0, 0);
+        // Hidden while intact; revealed by updateHoles once >= 1 hole is punched
+        joist.visible = false;
         group.add(joist);
         joists.push({ mesh: joist, uPos });
       }
 
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
       alignBoxUVsToSurfaceFrame(bodyGeo, box);
-      const cutout = createHoleCutoutSurface(softWallMat, box, disposables, joists);
-      cutout.material.color.setHex(0x8d6e53);
-      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      const body = new THREE.Mesh(bodyGeo, softFloorMat);
       body.castShadow = true;
       body.receiveShadow = true;
       group.add(body);
       wallMeshes.push(body);
       disposables.push(bodyGeo);
+      const cutout = createHoleCutoutSurface(body, softFloorMat, box, disposables, joists);
 
       destructibleMeshes.set(box.id, { group, box, updateHoles: cutout.updateHoles });
       root.add(group);
@@ -1103,13 +1472,13 @@ export function buildArenaScene(
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
       alignBoxUVsToSurfaceFrame(bodyGeo, box);
       const hatchBaseMat = barricadeMat ?? softWallMat;
-      const cutout = createHoleCutoutSurface(hatchBaseMat, box, disposables);
-      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      const body = new THREE.Mesh(bodyGeo, hatchBaseMat);
       body.castShadow = true;
       body.receiveShadow = true;
       group.add(body);
       wallMeshes.push(body);
       disposables.push(bodyGeo);
+      const cutout = createHoleCutoutSurface(body, hatchBaseMat, box, disposables);
 
       // Steel perimeter hatch lip
       const rimGeo = new THREE.BoxGeometry(w + 0.08, h * 0.4, d + 0.08);
@@ -1139,13 +1508,14 @@ export function buildArenaScene(
 
       const bodyGeo = new THREE.BoxGeometry(w, h, d);
       alignBoxUVsToSurfaceFrame(bodyGeo, box);
-      const cutout = createHoleCutoutSurface(barricadeMat ?? softWallMat, box, disposables);
-      const body = new THREE.Mesh(bodyGeo, cutout.material);
+      const barBaseMat = barricadeMat ?? softWallMat;
+      const body = new THREE.Mesh(bodyGeo, barBaseMat);
       body.castShadow = true;
       body.receiveShadow = true;
       group.add(body);
       wallMeshes.push(body);
       disposables.push(bodyGeo);
+      const cutout = createHoleCutoutSurface(body, barBaseMat, box, disposables);
 
       const barFrameGeo = new THREE.BoxGeometry(w + 0.06, 0.1, d + 0.06);
       const topBar = new THREE.Mesh(barFrameGeo, plinthMat);
@@ -1163,16 +1533,9 @@ export function buildArenaScene(
       group.position.set(cx, cy, cz);
 
       const housingGeo = new THREE.BoxGeometry(w, h, d);
-      const lightMat = new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
-        emissive: 0xfff3d1,
-        emissiveIntensity: 1.8,
-        roughness: 0.25,
-        metalness: 0.2,
-      });
-      const lightMesh = new THREE.Mesh(housingGeo, lightMat);
+      const lightMesh = new THREE.Mesh(housingGeo, lightPropMat);
       group.add(lightMesh);
-      disposables.push(housingGeo, lightMat);
+      disposables.push(housingGeo);
 
       destructibleMeshes.set(box.id, { group, box });
       root.add(group);
@@ -1282,7 +1645,7 @@ export function buildArenaScene(
     }
   }
 
-  // Ramps & Interior Staircases (inset sides & drop slightly under top lip to prevent seam flicker)
+  // Ramps & Interior Staircases (merged into staticBuckets.deck to eliminate per-ramp draw calls)
   for (const ramp of mapDef.ramps) {
     const w = ramp.maxX - ramp.minX;
     const d = ramp.maxZ - ramp.minZ;
@@ -1291,24 +1654,21 @@ export function buildArenaScene(
     const angle = Math.atan2(rise, run);
     const hyp = Math.hypot(run, rise) - 0.04;
 
-    const geo =
-      ramp.axis === 'x'
-        ? new THREE.BoxGeometry(Math.max(0.2, hyp), 0.16, Math.max(0.2, d - 0.06))
-        : new THREE.BoxGeometry(Math.max(0.2, w - 0.06), 0.16, Math.max(0.2, hyp));
-    const mesh = new THREE.Mesh(geo, deckMat);
-    mesh.position.set(
+    const rw = ramp.axis === 'x' ? Math.max(0.2, hyp) : Math.max(0.2, w - 0.06);
+    const rd = ramp.axis === 'x' ? Math.max(0.2, d - 0.06) : Math.max(0.2, hyp);
+    const geo = new THREE.BoxGeometry(rw, 0.16, rd);
+    scaleBoxUVs(geo, rw, 0.16, rd, 3.0);
+    if (ramp.axis === 'x') {
+      geo.rotateZ(ramp.highEnd === 'max' ? angle : -angle);
+    } else {
+      geo.rotateX(ramp.highEnd === 'max' ? -angle : angle);
+    }
+    geo.translate(
       (ramp.minX + ramp.maxX) / 2,
       (ramp.lowY + ramp.highY) / 2 - 0.1,
       (ramp.minZ + ramp.maxZ) / 2
     );
-    if (ramp.axis === 'x') {
-      mesh.rotation.z = ramp.highEnd === 'max' ? angle : -angle;
-    } else {
-      mesh.rotation.x = ramp.highEnd === 'max' ? -angle : angle;
-    }
-    mesh.receiveShadow = true;
-    root.add(mesh);
-    disposables.push(geo);
+    staticBuckets.deck.push(geo);
 
     if (rise > 1.2) {
       const steps = 10;
@@ -1325,12 +1685,41 @@ export function buildArenaScene(
     }
   }
 
-  // Emit batched static BufferGeometry meshes (~7 draw calls instead of ~220)
+  // Exterior Rappel Anchor Lines & Carabiners (merged by material into static meshes)
+  const rappelPadMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  disposables.push(rappelPadMat);
+  const rappelCableGeos: THREE.BufferGeometry[] = [];
+  const rappelPadGeos: THREE.BufferGeometry[] = [];
+  for (const r of mapDef.rappels) {
+    const cableH = Math.max(1.5, r.topY - r.bottomY + 1.8);
+    const cableGeo = new THREE.CylinderGeometry(0.032, 0.032, cableH, 8);
+    cableGeo.translate(r.x, r.bottomY + cableH / 2, r.z);
+    rappelCableGeos.push(cableGeo);
+
+    const padGeo = new THREE.RingGeometry(0.55, 0.72, 20);
+    padGeo.rotateX(-Math.PI / 2);
+    padGeo.translate(r.x, r.bottomY + 0.045, r.z);
+    rappelPadGeos.push(padGeo);
+
+    pushBox(staticBuckets.trimCobalt, 0.42, 0.18, 0.42, r.topX, r.topY + 0.12, r.topZ);
+  }
+
+  // Emit batched static BufferGeometry meshes
   const emitMerged = (
     geos: THREE.BufferGeometry[],
     mat: THREE.Material,
     castShadow: boolean,
-    receiveShadow: boolean
+    receiveShadow: boolean,
+    addToWalls = true
   ) => {
     if (geos.length === 0) return;
     const merged = mergeGeometries(geos, false);
@@ -1342,7 +1731,7 @@ export function buildArenaScene(
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     root.add(mesh);
-    wallMeshes.push(mesh);
+    if (addToWalls) wallMeshes.push(mesh);
     disposables.push(merged);
   };
 
@@ -1355,39 +1744,8 @@ export function buildArenaScene(
   emitMerged(staticBuckets.trimNeutral, trimNeutralMat, false, false);
   emitMerged(staticBuckets.trimCobalt, trimCobaltMat, false, false);
   emitMerged(staticBuckets.trimCrimson, trimCrimsonMat, false, false);
-
-  // Exterior Rappel Anchor Lines & Carabiners (non-flickering ground rings)
-  const rappelPadMat = new THREE.MeshBasicMaterial({
-    color: 0xf59e0b,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-  });
-  disposables.push(rappelPadMat);
-  for (const r of mapDef.rappels) {
-    const cableH = Math.max(1.5, r.topY - r.bottomY + 1.8);
-    const cableGeo = new THREE.CylinderGeometry(0.032, 0.032, cableH, 8);
-    const cable = new THREE.Mesh(cableGeo, cableMat);
-    cable.position.set(r.x, r.bottomY + cableH / 2, r.z);
-    root.add(cable);
-
-    const padGeo = new THREE.RingGeometry(0.55, 0.72, 20);
-    const pad = new THREE.Mesh(padGeo, rappelPadMat);
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.set(r.x, r.bottomY + 0.045, r.z);
-    root.add(pad);
-
-    const hookGeo = new THREE.BoxGeometry(0.42, 0.18, 0.42);
-    const hook = new THREE.Mesh(hookGeo, trimCobaltMat);
-    hook.position.set(r.topX, r.topY + 0.12, r.topZ);
-    root.add(hook);
-
-    disposables.push(cableGeo, padGeo, hookGeo);
-  }
+  emitMerged(rappelCableGeos, cableMat, false, false, false);
+  emitMerged(rappelPadGeos, rappelPadMat, false, false, false);
 
   // Overhead Architectural Beams
   const beamGeo = new THREE.BoxGeometry(84, 0.85, 1.3);
@@ -1405,6 +1763,7 @@ export function buildArenaScene(
     aoMapIntensity: 0.8,
     disposables,
     isDisposed: () => disposed,
+    texCache: pbrMapCache,
   });
   const trussInst = new THREE.InstancedMesh(beamGeo, beamMat, 7);
   const dummy = new THREE.Object3D();
@@ -1420,7 +1779,7 @@ export function buildArenaScene(
   // Only show floating stadium roof trusses on Prism Labyrinth; Siege compounds have real enclosed roofs!
   trussInst.visible = !isCompound;
   root.add(trussInst);
-  disposables.push(beamGeo, beamMat);
+  disposables.push(trussInst, beamGeo, beamMat);
 
   // Central Prism Core Monument (only visible in Labyrinth arena; hidden on grounded Siege compounds)
   const hasCenterDais = mapDef.boxes.some((b) => b.id === 'center-dais');
@@ -1466,34 +1825,39 @@ export function buildArenaScene(
   // Build enclosed Siege roof, skylight, color-coded rooms, handrails, door frames, interior & exterior props
   buildSiegeMapDressing(root, mapDef, maxAnisotropy, disposables, wallMeshes);
 
-  // Mount Siege Compound CCTV security camera domes with red indicator lens
+  // Mount Siege Compound CCTV security camera domes with red indicator lens (merged into 2 static meshes)
   const mapCams = getMapSecurityCameras(mapDef.id);
   if (mapCams.length > 0) {
-    const camBaseGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.08, 12);
-    const camDomeGeo = new THREE.SphereGeometry(0.11, 12, 8);
-    const camLedGeo = new THREE.SphereGeometry(0.028, 8, 6);
     const camShellMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       roughness: 0.35,
       metalness: 0.72,
     });
     const camLedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-    disposables.push(camBaseGeo, camDomeGeo, camLedGeo, camShellMat, camLedMat);
+    disposables.push(camShellMat, camLedMat);
 
+    const camShellGeos: THREE.BufferGeometry[] = [];
+    const camLedGeos: THREE.BufferGeometry[] = [];
     for (const cam of mapCams) {
-      const camGroup = new THREE.Group();
-      camGroup.position.set(cam.x, cam.y + 0.14, cam.z);
-      const base = new THREE.Mesh(camBaseGeo, camShellMat);
-      base.position.y = 0.05;
-      camGroup.add(base);
-      const dome = new THREE.Mesh(camDomeGeo, camShellMat);
-      dome.position.y = -0.02;
-      camGroup.add(dome);
-      const led = new THREE.Mesh(camLedGeo, camLedMat);
-      led.position.set(-Math.sin(cam.baseYaw) * 0.095, -0.04, -Math.cos(cam.baseYaw) * 0.095);
-      camGroup.add(led);
-      root.add(camGroup);
+      const cy = cam.y + 0.14;
+      const baseGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.08, 12);
+      baseGeo.translate(cam.x, cy + 0.05, cam.z);
+      camShellGeos.push(baseGeo);
+
+      const domeGeo = new THREE.SphereGeometry(0.11, 12, 8);
+      domeGeo.translate(cam.x, cy - 0.02, cam.z);
+      camShellGeos.push(domeGeo);
+
+      const ledGeo = new THREE.SphereGeometry(0.028, 8, 6);
+      ledGeo.translate(
+        cam.x - Math.sin(cam.baseYaw) * 0.095,
+        cy - 0.04,
+        cam.z - Math.cos(cam.baseYaw) * 0.095
+      );
+      camLedGeos.push(ledGeo);
     }
+    emitMerged(camShellGeos, camShellMat, false, false, false);
+    emitMerged(camLedGeos, camLedMat, false, false, false);
   }
 
   void Promise.all([
@@ -1506,6 +1870,7 @@ export function buildArenaScene(
       mapDef.id,
       hasCenterDais,
       isCompound,
+      disposables,
       () => disposed
     ),
   ]).then(() => {
@@ -1600,6 +1965,62 @@ const MAP_PROP_PLACEMENTS: Record<MapId, PropPlacement[]> = {
   ],
 };
 
+function emitInstancedGlb(
+  root: THREE.Object3D,
+  template: THREE.Object3D,
+  placements: THREE.Matrix4[],
+  disposables: Array<{ dispose: () => void }>,
+  opts: {
+    castShadow?: boolean;
+    receiveShadow?: boolean;
+    materialCache?: Map<THREE.Material, THREE.Material>;
+    onNewMaterial?: (mat: THREE.Material) => void;
+  } = {}
+): void {
+  if (placements.length === 0) return;
+  template.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(template.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const finalMat = new THREE.Matrix4();
+
+  const resolveMat = (src: THREE.Material): THREE.Material => {
+    if (!opts.materialCache) return src;
+    const existing = opts.materialCache.get(src);
+    if (existing) return existing;
+    const cloned = src.clone();
+    cloned.name = src.name;
+    opts.materialCache.set(src, cloned);
+    opts.onNewMaterial?.(cloned);
+    return cloned;
+  };
+
+  template.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
+    const mat = Array.isArray(mesh.material)
+      ? mesh.material.map(resolveMat)
+      : resolveMat(mesh.material);
+
+    const inst = new THREE.InstancedMesh(mesh.geometry, mat, placements.length);
+    inst.userData.sharedGeometry = true;
+    inst.userData.sharedMaterial = true;
+    if (opts.castShadow !== undefined) inst.castShadow = opts.castShadow;
+    if (opts.receiveShadow !== undefined) inst.receiveShadow = opts.receiveShadow;
+
+    for (let i = 0; i < placements.length; i++) {
+      finalMat.multiplyMatrices(placements[i], relMat);
+      inst.setMatrixAt(i, finalMat);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    inst.matrixAutoUpdate = false;
+    inst.updateMatrix();
+    root.add(inst);
+    disposables.push(inst);
+  });
+}
+
 async function mountArenaLandmarks(
   root: THREE.Group,
   prismCore: THREE.Group,
@@ -1608,6 +2029,7 @@ async function mountArenaLandmarks(
   mapId: MapId,
   hasCenterDais: boolean,
   isCompound: boolean,
+  disposables: Array<{ dispose: () => void }>,
   isDisposed: () => boolean,
   onLandmarksReady?: () => void
 ): Promise<void> {
@@ -1617,13 +2039,16 @@ async function mountArenaLandmarks(
       hasCenterDais ? loadModel(MODEL_FILES.spire) : Promise.resolve(null),
       coverSlots.length > 0 ? loadModel(MODEL_FILES.cover) : Promise.resolve(null),
       glassSlots.length > 0 ? loadModel(MODEL_FILES.windowFrame) : Promise.resolve(null),
-      facadeFile ? loadModel(facadeFile) : Promise.resolve(null),
+      facadeFile ? loadUncachedModel(facadeFile, true) : Promise.resolve(null),
       loadModel(MODEL_FILES.hvacRoof),
       loadModel(MODEL_FILES.crateTactical),
       loadModel(MODEL_FILES.serverRack),
       loadModel(MODEL_FILES.consoleDesk),
     ]);
-  if (isDisposed()) return;
+  if (isDisposed()) {
+    if (facade) disposeObject3D(facade);
+    return;
+  }
 
   if (spire && hasCenterDais) {
     const base = spire.getObjectByName('SpireBase');
@@ -1646,59 +2071,83 @@ async function mountArenaLandmarks(
         shareMaterials: true,
       });
       clonedCrystal.object.position.set(0, 0, 0);
-      for (const child of [...prismCore.children]) prismCore.remove(child);
+      for (const child of [...prismCore.children]) {
+        prismCore.remove(child);
+        disposeObject3D(child);
+      }
       prismCore.userData.ring1 = undefined;
       prismCore.userData.ring2 = undefined;
       prismCore.add(clonedCrystal.object);
     }
   }
 
-  if (cover) {
+  const dummy = new THREE.Object3D();
+
+  // Instanced cover modules grouped by team palette (1-3 InstancedMesh groups instead of N*prims)
+  if (cover && coverSlots.length > 0) {
+    const byTeam = new Map<
+      string,
+      { team: ArenaBox['team']; matrices: THREE.Matrix4[] }
+    >();
     for (const slot of coverSlots) {
       const { box, group } = slot;
       const teamKey = `${isCompound ? 'siege' : 'arena'}:${box.team ?? 'neutral'}`;
+      let entry = byTeam.get(teamKey);
+      if (!entry) {
+        entry = { team: box.team, matrices: [] };
+        byTeam.set(teamKey, entry);
+      }
+      const w = Math.max(0.05, box.maxX - box.minX);
+      const h = Math.max(0.05, box.maxY - box.minY);
+      const d = Math.max(0.05, box.maxZ - box.minZ);
+      const cx = (box.minX + box.maxX) / 2;
+      const cz = (box.minZ + box.maxZ) / 2;
+      dummy.position.set(cx, box.minY, cz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(w, h, d);
+      dummy.updateMatrix();
+      entry.matrices.push(dummy.matrix.clone());
+
+      // Immediately remove & dispose procedural fallback cover meshes to prevent GPU geometry asymmetry
+      for (const child of [...group.children]) {
+        group.remove(child);
+        const m = child as THREE.Mesh;
+        if (m.geometry && !m.userData.sharedGeometry) m.geometry.dispose();
+      }
+      group.removeFromParent();
+    }
+
+    for (const [teamKey, entry] of byTeam.entries()) {
       let cachedMap = coverMaterialCache.get(teamKey);
-      const isNewCache = !cachedMap;
       if (!cachedMap) {
         cachedMap = new Map<THREE.Material, THREE.Material>();
         coverMaterialCache.set(teamKey, cachedMap);
       }
+      const tint = isCompound
+        ? entry.team === 'cobalt'
+          ? 0x475569
+          : entry.team === 'crimson'
+            ? 0x57534e
+            : 0x64748b
+        : entry.team === 'cobalt'
+          ? TEAM_COLORS.cobalt.hex
+          : entry.team === 'crimson'
+            ? TEAM_COLORS.crimson.hex
+            : 0xf59e0b;
+      const emissiveIntensity = isCompound ? 0.06 : 1.1;
 
-      const cloned = cloneGlbSubtree(cover, {
+      emitInstancedGlb(root, cover, entry.matrices, disposables, {
         castShadow: true,
         receiveShadow: true,
         materialCache: cachedMap,
+        onNewMaterial: (mat) => tintCoverMaterials([mat], tint, emissiveIntensity),
       });
-      if (isNewCache && cloned.materials.length > 0) {
-        const tint = isCompound
-          ? box.team === 'cobalt'
-            ? 0x475569
-            : box.team === 'crimson'
-              ? 0x57534e
-              : 0x64748b
-          : box.team === 'cobalt'
-            ? TEAM_COLORS.cobalt.hex
-            : box.team === 'crimson'
-              ? TEAM_COLORS.crimson.hex
-              : 0xf59e0b;
-        tintCoverMaterials(cloned.materials, tint, isCompound ? 0.06 : 1.1);
-      }
-
-      const w = Math.max(0.05, box.maxX - box.minX);
-      const h = Math.max(0.05, box.maxY - box.minY);
-      const d = Math.max(0.05, box.maxZ - box.minZ);
-      cloned.object.scale.set(w, h, d);
-      cloned.object.position.set(0, -h / 2, 0);
-      group.add(cloned.object);
-      for (const child of group.children) {
-        if (child !== cloned.object) child.visible = false;
-      }
-      freezeStaticHierarchy(group);
     }
   }
 
-  // Mount persistent architectural frames around destructible glass openings (stays intact after shatter)
-  if (windowFrame) {
+  // Instanced persistent architectural frames around destructible glass openings
+  if (windowFrame && glassSlots.length > 0) {
+    const wfMatrices: THREE.Matrix4[] = [];
     for (const slot of glassSlots) {
       const { box, fallbackFrames } = slot;
       const w = Math.max(0.05, box.maxX - box.minX);
@@ -1707,37 +2156,44 @@ async function mountArenaLandmarks(
       const cx = (box.minX + box.maxX) / 2;
       const cz = (box.minZ + box.maxZ) / 2;
 
-      const cloned = cloneGlbSubtree(windowFrame, {
-        castShadow: false,
-        receiveShadow: true,
-        shareMaterials: true,
-      });
-      cloned.object.position.set(cx, box.minY, cz);
+      dummy.position.set(cx, box.minY, cz);
       if (d > w) {
-        cloned.object.rotation.y = Math.PI / 2;
-        cloned.object.scale.set(d, h, Math.max(0.46, w + 0.14));
+        dummy.rotation.set(0, Math.PI / 2, 0);
+        dummy.scale.set(d, h, Math.max(0.46, w + 0.14));
       } else {
-        cloned.object.scale.set(w, h, Math.max(0.46, d + 0.14));
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(w, h, Math.max(0.46, d + 0.14));
       }
-      root.add(cloned.object);
-      freezeStaticHierarchy(cloned.object);
-      for (const f of fallbackFrames) f.visible = false;
+      dummy.updateMatrix();
+      wfMatrices.push(dummy.matrix.clone());
+
+      for (const f of fallbackFrames) {
+        f.removeFromParent();
+        const m = f as THREE.Mesh;
+        if (m.geometry && !m.userData.sharedGeometry) m.geometry.dispose();
+      }
     }
-  }
-
-  // Mount 1:1 world-aligned exterior architectural facade shell overlay
-  if (facade) {
-    const clonedFacade = cloneGlbSubtree(facade, {
-      castShadow: true,
+    emitInstancedGlb(root, windowFrame, wfMatrices, disposables, {
+      castShadow: false,
       receiveShadow: true,
-      shareMaterials: true,
     });
-    clonedFacade.object.position.set(0, 0, 0);
-    root.add(clonedFacade.object);
-    freezeStaticHierarchy(clonedFacade.object);
   }
 
-  // Mount modular architectural & interior props off nav chokepoints
+  // Mount 1:1 world-aligned exterior architectural facade shell overlay (map-scoped, uncached)
+  if (facade) {
+    facade.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+    });
+    facade.position.set(0, 0, 0);
+    root.add(facade);
+    freezeStaticHierarchy(facade);
+    disposables.push({ dispose: () => disposeObject3D(facade) });
+  }
+
+  // Instanced modular architectural & interior props off nav chokepoints
   const propTemplates = {
     hvacRoof,
     crateTactical,
@@ -1745,18 +2201,27 @@ async function mountArenaLandmarks(
     consoleDesk,
   };
   const placements = MAP_PROP_PLACEMENTS[mapId] ?? [];
+  const propBuckets = new Map<PropPlacement['kind'], THREE.Matrix4[]>();
   for (const p of placements) {
-    const tpl = propTemplates[p.kind];
+    if (!propTemplates[p.kind]) continue;
+    let list = propBuckets.get(p.kind);
+    if (!list) {
+      list = [];
+      propBuckets.set(p.kind, list);
+    }
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.rotY ?? 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    list.push(dummy.matrix.clone());
+  }
+  for (const [kind, matrices] of propBuckets.entries()) {
+    const tpl = propTemplates[kind];
     if (!tpl) continue;
-    const cloned = cloneGlbSubtree(tpl, {
+    emitInstancedGlb(root, tpl, matrices, disposables, {
       castShadow: true,
       receiveShadow: true,
-      shareMaterials: true,
     });
-    cloned.object.position.set(p.x, p.y, p.z);
-    if (p.rotY) cloned.object.rotation.y = p.rotY;
-    root.add(cloned.object);
-    freezeStaticHierarchy(cloned.object);
   }
 
   onLandmarksReady?.();
@@ -1776,19 +2241,44 @@ function tintCoverMaterials(
   }
 }
 
+function disposeMaterialAndTextures(mat: THREE.Material): void {
+  const rec = mat as unknown as Record<string, unknown>;
+  for (const key of MATERIAL_TEX_KEYS) {
+    const tex = rec[key];
+    if (tex instanceof THREE.Texture && !tex.userData?.sharedTexture) {
+      tex.dispose();
+    }
+  }
+  mat.dispose();
+}
+
 export function disposeObject3D(root: THREE.Object3D): void {
   root.userData.__disposed = true;
   root.traverse((obj) => {
+    const hooks = obj.userData.__onDispose as Array<() => void> | undefined;
+    if (hooks && hooks.length > 0) {
+      obj.userData.__onDispose = undefined;
+      for (const fn of hooks) fn();
+    }
+    const inst = obj as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) {
+      inst.dispose();
+    }
+    const skinned = obj as THREE.SkinnedMesh;
+    if (skinned.isSkinnedMesh && skinned.skeleton) {
+      skinned.skeleton.dispose();
+      skinned.skeleton.boneTexture = null;
+    }
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry && !mesh.userData.sharedGeometry) {
+    if (mesh.geometry && !mesh.userData.sharedGeometry && !mesh.geometry.userData?.sharedGeometry) {
       mesh.geometry.dispose();
     }
     const mat = mesh.material;
     if (mesh.userData.sharedMaterial) return;
     if (Array.isArray(mat)) {
-      for (const m of mat) m.dispose();
+      for (const m of mat) disposeMaterialAndTextures(m);
     } else if (mat) {
-      mat.dispose();
+      disposeMaterialAndTextures(mat);
     }
   });
 }
@@ -1820,14 +2310,22 @@ export interface CombatantRig {
   shieldRing: THREE.Mesh;
   frontalShield: THREE.Group;
   sonarBeacon: THREE.Mesh;
+  shadowDisc: THREE.Mesh | null;
   fallbackBody: THREE.Group;
   setOperatorKit: (operatorId: OperatorId) => void;
   setLodTier: (tier: 0 | 1 | 2) => void;
 }
 
-export function updateCombatantRigLod(rig: CombatantRig, distMeters: number): void {
-  const tier: 0 | 1 | 2 = distMeters < 18 ? 0 : distMeters < 36 ? 1 : 2;
+export function updateCombatantRigLod(
+  rig: CombatantRig,
+  distMeters: number,
+  showShadow = true
+): void {
+  const tier: 0 | 1 | 2 = distMeters < 22 ? 0 : distMeters < 36 ? 1 : 2;
   rig.setLodTier(tier);
+  if (rig.shadowDisc) {
+    rig.shadowDisc.visible = showShadow && distMeters <= 26;
+  }
 }
 
 export function applyCombatantHitFlash(
@@ -1857,6 +2355,7 @@ export function applyCombatantHitFlash(
 }
 
 const sharedShadowTex = typeof document !== 'undefined' ? createContactShadowTexture() : null;
+if (sharedShadowTex) sharedShadowTex.userData.sharedTexture = true;
 
 function createMuzzleFlashTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
@@ -1911,6 +2410,105 @@ function createMuzzleFlashTexture(): THREE.CanvasTexture | null {
 }
 
 const sharedMuzzleFlashTex = createMuzzleFlashTexture();
+if (sharedMuzzleFlashTex) sharedMuzzleFlashTex.userData.sharedTexture = true;
+
+const RIG_BONE_NAMES = [
+  'Pelvis',
+  'LegL',
+  'ShinL',
+  'LegR',
+  'ShinR',
+  'Torso',
+  'Head',
+  'ArmL',
+  'ArmR',
+] as const;
+const RIG_JOINT_STOP_NAMES = new Set<string>([...RIG_BONE_NAMES, 'WeaponMount']);
+const RIG_IDENTITY_MAT4 = new THREE.Matrix4().identity();
+const RIG_IDENTITY_INVERSES = RIG_BONE_NAMES.map(() => new THREE.Matrix4().identity());
+
+interface SkinnedArchetypeData {
+  jointPositions: Partial<Record<(typeof RIG_BONE_NAMES)[number] | 'WeaponMount', THREE.Vector3>>;
+  parts: Array<{ geometry: THREE.BufferGeometry; templateMaterial: THREE.Material }>;
+}
+
+const skinnedArchetypeCache = new Map<BotArchetype, SkinnedArchetypeData>();
+
+function getSkinnedArchetypeData(
+  archetype: BotArchetype,
+  template: THREE.Group
+): SkinnedArchetypeData | null {
+  const cached = skinnedArchetypeCache.get(archetype);
+  if (cached) return cached;
+
+  template.updateMatrixWorld(true);
+  const jointPositions: SkinnedArchetypeData['jointPositions'] = {};
+  const matBuckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const invJoint = new THREE.Matrix4();
+  const relMat = new THREE.Matrix4();
+
+  const wm = template.getObjectByName('WeaponMount');
+  if (wm) jointPositions.WeaponMount = wm.position.clone();
+
+  for (let boneIdx = 0; boneIdx < RIG_BONE_NAMES.length; boneIdx++) {
+    const boneName = RIG_BONE_NAMES[boneIdx];
+    const jointNode = template.getObjectByName(boneName);
+    if (!jointNode) continue;
+    jointPositions[boneName] = jointNode.position.clone();
+    invJoint.copy(jointNode.matrixWorld).invert();
+
+    const collectMeshes = (obj: THREE.Object3D) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry && !Array.isArray(mesh.material)) {
+        const g = mesh.geometry.clone();
+        relMat.multiplyMatrices(invJoint, mesh.matrixWorld);
+        g.applyMatrix4(relMat);
+
+        const vertCount = g.attributes.position.count;
+        const skinIndices = new Uint16Array(vertCount * 4);
+        const skinWeights = new Float32Array(vertCount * 4);
+        for (let v = 0; v < vertCount; v++) {
+          skinIndices[v * 4] = boneIdx;
+          skinWeights[v * 4] = 1;
+        }
+        g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+        g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+        let list = matBuckets.get(mesh.material);
+        if (!list) {
+          list = [];
+          matBuckets.set(mesh.material, list);
+        }
+        list.push(g);
+      }
+      for (const child of obj.children) {
+        if (child !== jointNode && RIG_JOINT_STOP_NAMES.has(child.name)) continue;
+        collectMeshes(child);
+      }
+    };
+    collectMeshes(jointNode);
+  }
+
+  const parts: SkinnedArchetypeData['parts'] = [];
+  for (const [mat, geos] of matBuckets.entries()) {
+    if (geos.length === 0) continue;
+    const normGeos = normalizeGeometriesForMerge(geos);
+    const merged = mergeGeometries(normGeos, false);
+    for (const g of geos) g.dispose();
+    for (const g of normGeos) {
+      if (!geos.includes(g)) g.dispose();
+    }
+    if (!merged) continue;
+    merged.userData.sharedGeometry = true;
+    merged.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.0, 0), 2.6);
+    parts.push({ geometry: merged, templateMaterial: mat });
+  }
+
+  if (parts.length === 0) return null;
+  const data: SkinnedArchetypeData = { jointPositions, parts };
+  skinnedArchetypeCache.set(archetype, data);
+  return data;
+}
 
 function buildMuzzleFlashMesh(colorHex: number, scale = 1): {
   group: THREE.Group;
@@ -1956,6 +2554,7 @@ export function buildCombatantRig(
   const emissiveFlashMaterials: EmissiveFlashEntry[] = [];
   const proceduralBodyMeshes: THREE.Object3D[] = [];
 
+  let shadowDisc: THREE.Mesh | null = null;
   if (sharedShadowTex) {
     const shadowGeo = new THREE.CircleGeometry(0.72, 20);
     const shadowMat = new THREE.MeshBasicMaterial({
@@ -1967,7 +2566,7 @@ export function buildCombatantRig(
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
-    const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
     shadowDisc.rotation.x = -Math.PI / 2;
     shadowDisc.position.y = 0.022;
     root.add(shadowDisc);
@@ -2200,6 +2799,7 @@ export function buildCombatantRig(
   const gunRail = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, barrelLen * 0.84), opticMat);
   gunRail.position.set(0, 0.085, -barrelLen * 0.38);
   weaponGroup.add(gunRail);
+  proceduralBodyMeshes.push(gunBody, gunRail);
 
   const muzzleFlashBuilt = buildMuzzleFlashMesh(teamPalette.hex, 1.15);
   muzzleFlashBuilt.group.position.set(0, 0.02, -barrelLen * 0.82);
@@ -2243,83 +2843,152 @@ export function buildCombatantRig(
   sonarBeacon.visible = false;
   bodyPivot.add(sonarBeacon);
 
-  // Async mount articulated PBR operator archetype GLB onto the exact animation pivots
+  // Async mount rigid-skinned PBR operator archetype GLB onto the exact animation pivots (2 draw calls instead of 17!)
   void loadModel(MODEL_FILES[archetype]).then((template) => {
     if (!template || isDisposedObject(root)) return;
-    // Dynamic combatants use grounded contact-shadow discs instead of per-frame shadow-map rasterization
-    const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
 
-    for (const mat of cloned.materials) {
-      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
-      if (mat.name === 'TeamEmissive') {
-        mat.color.setHex(teamPalette.hex);
-        mat.emissive.setHex(teamPalette.emissive);
-        mat.emissiveIntensity = 1.35;
-        hitFlashMaterials.push(mat);
-        emissiveFlashMaterials.push({
-          mat,
-          baseHex: teamPalette.emissive,
-          baseIntensity: 1.35,
-        });
-      } else if (mat.name === 'ArmorBase') {
-        hitFlashMaterials.push(mat);
-        armorFlashMaterials.push(mat);
+    const skinnedData = getSkinnedArchetypeData(archetype, template);
+    if (skinnedData) {
+      const jp = skinnedData.jointPositions;
+      if (jp.LegL) leftLeg.hipGroup.position.copy(jp.LegL);
+      if (jp.ShinL) leftLeg.shinGroup.position.copy(jp.ShinL);
+      if (jp.LegR) rightLeg.hipGroup.position.copy(jp.LegR);
+      if (jp.ShinR) rightLeg.shinGroup.position.copy(jp.ShinR);
+      if (jp.Torso) torso.position.copy(jp.Torso);
+      if (jp.Head) head.position.copy(jp.Head);
+      if (jp.ArmL) armL.position.copy(jp.ArmL);
+      if (jp.ArmR) armR.position.copy(jp.ArmR);
+      if (jp.WeaponMount) weaponGroup.position.copy(jp.WeaponMount);
+
+      const pelvisBone = new THREE.Bone();
+      if (jp.Pelvis) pelvisBone.position.copy(jp.Pelvis);
+      bodyPivot.add(pelvisBone);
+
+      const legLBone = new THREE.Bone();
+      leftLeg.hipGroup.add(legLBone);
+      const shinLBone = new THREE.Bone();
+      leftLeg.shinGroup.add(shinLBone);
+      const legRBone = new THREE.Bone();
+      rightLeg.hipGroup.add(legRBone);
+      const shinRBone = new THREE.Bone();
+      rightLeg.shinGroup.add(shinRBone);
+      const torsoBone = new THREE.Bone();
+      torso.add(torsoBone);
+      const headBone = new THREE.Bone();
+      head.add(headBone);
+      const armLBone = new THREE.Bone();
+      armL.add(armLBone);
+      const armRBone = new THREE.Bone();
+      armR.add(armRBone);
+
+      const skeleton = new THREE.Skeleton(
+        [pelvisBone, legLBone, shinLBone, legRBone, shinRBone, torsoBone, headBone, armLBone, armRBone],
+        RIG_IDENTITY_INVERSES
+      );
+
+      for (const part of skinnedData.parts) {
+        const mat = part.templateMaterial.clone();
+        mat.name = part.templateMaterial.name;
+        if (mat instanceof THREE.MeshStandardMaterial) {
+          if (mat.name === 'TeamEmissive') {
+            mat.color.setHex(teamPalette.hex);
+            mat.emissive.setHex(teamPalette.emissive);
+            mat.emissiveIntensity = 1.35;
+            hitFlashMaterials.push(mat);
+            emissiveFlashMaterials.push({
+              mat,
+              baseHex: teamPalette.emissive,
+              baseIntensity: 1.35,
+            });
+          } else if (mat.name === 'ArmorBase') {
+            hitFlashMaterials.push(mat);
+            armorFlashMaterials.push(mat);
+          }
+        }
+        const sm = new THREE.SkinnedMesh(part.geometry, mat);
+        sm.userData.sharedGeometry = true;
+        sm.castShadow = false;
+        sm.receiveShadow = true;
+        sm.bind(skeleton, RIG_IDENTITY_MAT4);
+        bodyPivot.add(sm);
       }
+    } else {
+      // Fallback per-joint mount if archetype GLB lacks standard bone names
+      const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
+      for (const mat of cloned.materials) {
+        if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+        if (mat.name === 'TeamEmissive') {
+          mat.color.setHex(teamPalette.hex);
+          mat.emissive.setHex(teamPalette.emissive);
+          mat.emissiveIntensity = 1.35;
+          hitFlashMaterials.push(mat);
+          emissiveFlashMaterials.push({
+            mat,
+            baseHex: teamPalette.emissive,
+            baseIntensity: 1.35,
+          });
+        } else if (mat.name === 'ArmorBase') {
+          hitFlashMaterials.push(mat);
+          armorFlashMaterials.push(mat);
+        }
+      }
+
+      const glbPelvis = cloned.object.getObjectByName('Pelvis');
+      const glbLegL = cloned.object.getObjectByName('LegL');
+      const glbShinL = cloned.object.getObjectByName('ShinL');
+      const glbLegR = cloned.object.getObjectByName('LegR');
+      const glbShinR = cloned.object.getObjectByName('ShinR');
+      const glbTorso = cloned.object.getObjectByName('Torso');
+      const glbHead = cloned.object.getObjectByName('Head');
+      const glbArmL = cloned.object.getObjectByName('ArmL');
+      const glbArmR = cloned.object.getObjectByName('ArmR');
+      const glbWeaponMount = cloned.object.getObjectByName('WeaponMount');
+
+      if (glbLegL) leftLeg.hipGroup.position.copy(glbLegL.position);
+      if (glbShinL) leftLeg.shinGroup.position.copy(glbShinL.position);
+      if (glbLegR) rightLeg.hipGroup.position.copy(glbLegR.position);
+      if (glbShinR) rightLeg.shinGroup.position.copy(glbShinR.position);
+      if (glbTorso) torso.position.copy(glbTorso.position);
+      if (glbHead) head.position.copy(glbHead.position);
+      if (glbArmL) armL.position.copy(glbArmL.position);
+      if (glbArmR) armR.position.copy(glbArmR.position);
+      if (glbWeaponMount) weaponGroup.position.copy(glbWeaponMount.position);
+
+      if (glbLegL && glbShinL) glbLegL.remove(glbShinL);
+      if (glbLegR && glbShinR) glbLegR.remove(glbShinR);
+      if (glbTorso) {
+        if (glbHead) glbTorso.remove(glbHead);
+        if (glbArmL) glbTorso.remove(glbArmL);
+        if (glbArmR) glbTorso.remove(glbArmR);
+      }
+      if (glbArmR && glbWeaponMount) glbArmR.remove(glbWeaponMount);
+
+      const mountPart = (part: THREE.Object3D | undefined, target: THREE.Object3D, keepPos = false) => {
+        if (!part) return;
+        part.removeFromParent();
+        if (!keepPos) part.position.set(0, 0, 0);
+        part.rotation.set(0, 0, 0);
+        part.scale.set(1, 1, 1);
+        target.add(part);
+      };
+
+      mountPart(glbPelvis, bodyPivot, true);
+      mountPart(glbLegL, leftLeg.hipGroup);
+      mountPart(glbShinL, leftLeg.shinGroup);
+      mountPart(glbLegR, rightLeg.hipGroup);
+      mountPart(glbShinR, rightLeg.shinGroup);
+      mountPart(glbTorso, torso);
+      mountPart(glbHead, head);
+      mountPart(glbArmL, armL);
+      mountPart(glbArmR, armR);
+      disposeObject3D(cloned.object);
     }
-
-    const glbPelvis = cloned.object.getObjectByName('Pelvis');
-    const glbLegL = cloned.object.getObjectByName('LegL');
-    const glbShinL = cloned.object.getObjectByName('ShinL');
-    const glbLegR = cloned.object.getObjectByName('LegR');
-    const glbShinR = cloned.object.getObjectByName('ShinR');
-    const glbTorso = cloned.object.getObjectByName('Torso');
-    const glbHead = cloned.object.getObjectByName('Head');
-    const glbArmL = cloned.object.getObjectByName('ArmL');
-    const glbArmR = cloned.object.getObjectByName('ArmR');
-    const glbWeaponMount = cloned.object.getObjectByName('WeaponMount');
-
-    // Sync procedural pivot offsets to the authored GLB joint positions before detaching children
-    if (glbLegL) leftLeg.hipGroup.position.copy(glbLegL.position);
-    if (glbShinL) leftLeg.shinGroup.position.copy(glbShinL.position);
-    if (glbLegR) rightLeg.hipGroup.position.copy(glbLegR.position);
-    if (glbShinR) rightLeg.shinGroup.position.copy(glbShinR.position);
-    if (glbTorso) torso.position.copy(glbTorso.position);
-    if (glbHead) head.position.copy(glbHead.position);
-    if (glbArmL) armL.position.copy(glbArmL.position);
-    if (glbArmR) armR.position.copy(glbArmR.position);
-    if (glbWeaponMount) weaponGroup.position.copy(glbWeaponMount.position);
-
-    // Detach nested GLB children so each limb mesh mounts cleanly inside its corresponding pivot
-    if (glbLegL && glbShinL) glbLegL.remove(glbShinL);
-    if (glbLegR && glbShinR) glbLegR.remove(glbShinR);
-    if (glbTorso) {
-      if (glbHead) glbTorso.remove(glbHead);
-      if (glbArmL) glbTorso.remove(glbArmL);
-      if (glbArmR) glbTorso.remove(glbArmR);
-    }
-    if (glbArmR && glbWeaponMount) glbArmR.remove(glbWeaponMount);
-
-    const mountPart = (part: THREE.Object3D | undefined, target: THREE.Object3D, keepPos = false) => {
-      if (!part) return;
-      part.removeFromParent();
-      if (!keepPos) part.position.set(0, 0, 0);
-      part.rotation.set(0, 0, 0);
-      part.scale.set(1, 1, 1);
-      target.add(part);
-    };
-
-    mountPart(glbPelvis, bodyPivot, true);
-    mountPart(glbLegL, leftLeg.hipGroup);
-    mountPart(glbShinL, leftLeg.shinGroup);
-    mountPart(glbLegR, rightLeg.hipGroup);
-    mountPart(glbShinR, rightLeg.shinGroup);
-    mountPart(glbTorso, torso);
-    mountPart(glbHead, head);
-    mountPart(glbArmL, armL);
-    mountPart(glbArmR, armR);
 
     for (const mesh of proceduralBodyMeshes) {
       mesh.visible = false;
+      mesh.removeFromParent();
+      const m = mesh as THREE.Mesh;
+      if (m.geometry && !m.userData.sharedGeometry) m.geometry.dispose();
     }
   });
 
@@ -2327,6 +2996,7 @@ export function buildCombatantRig(
   let activeKitNodes: THREE.Object3D[] = [];
   let activeKitArmorMats: THREE.MeshStandardMaterial[] = [];
   let activeKitEmissiveEntries: EmissiveFlashEntry[] = [];
+  let activeKitFile: string | null = null;
   let kitRequestSeq = 0;
 
   const clearOperatorKit = () => {
@@ -2349,15 +3019,27 @@ export function buildCombatantRig(
       if (hi !== -1) hitFlashMaterials.splice(hi, 1);
     }
     activeKitEmissiveEntries = [];
+    if (activeKitFile) {
+      releaseTransientModel(activeKitFile);
+      activeKitFile = null;
+    }
     frontalShieldFallback.visible = true;
   };
+
+  registerDisposeHook(root, () => {
+    kitRequestSeq += 1;
+    clearOperatorKit();
+  });
 
   const setOperatorKit = (nextOpId: OperatorId) => {
     kitRequestSeq += 1;
     const reqId = kitRequestSeq;
     clearOperatorKit();
+    if (isDisposedObject(root)) return;
 
-    void loadModel(`op_kit_${nextOpId}.glb`).then((template) => {
+    const kitFile = `op_kit_${nextOpId}.glb`;
+    activeKitFile = kitFile;
+    void acquireTransientModel(kitFile).then((template) => {
       if (!template || isDisposedObject(root) || reqId !== kitRequestSeq) return;
       const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
 
@@ -2403,6 +3085,12 @@ export function buildCombatantRig(
         attachKitPart(towerShield, frontalShield);
         frontalShieldFallback.visible = false;
       }
+      disposeObject3D(cloned.object);
+      // Sync newly attached kit nodes with current LOD tier
+      for (const node of activeKitNodes) {
+        if (node.name === 'TowerShield') continue;
+        node.visible = currentLodTier === 0;
+      }
     });
   };
 
@@ -2414,16 +3102,11 @@ export function buildCombatantRig(
   const setLodTier = (tier: 0 | 1 | 2) => {
     if (tier === currentLodTier) return;
     currentLodTier = tier;
-    // Tier 0 (<18m): Full detail with operator kit & fine attachments
-    // Tier 1 (18-36m): Hide fine weapon mods / kit sub-details
-    // Tier 2 (>36m): Distant silhouette (hide kit attachments & muzzle/shield micro rings)
+    // Tier 0 (<22m): Full detail with operator kit & fine attachments
+    // Tier 1/2 (>=22m): Hide operator kit attachments (except Bulwark TowerShield)
     for (const node of activeKitNodes) {
       if (node.name === 'TowerShield') continue;
-      if (node.name === 'WeaponMod') {
-        node.visible = tier === 0;
-      } else {
-        node.visible = tier <= 1;
-      }
+      node.visible = tier === 0;
     }
   };
 
@@ -2448,6 +3131,7 @@ export function buildCombatantRig(
     shieldRing,
     frontalShield,
     sonarBeacon,
+    shadowDisc,
     fallbackBody,
     setOperatorKit,
     setLodTier,
@@ -2770,6 +3454,7 @@ export function buildBlasterViewModel(team: TeamId): BlasterViewModel {
       if (glbBody) {
         glbBody.removeFromParent();
         glbBodies[w].add(glbBody);
+        disposeObject3D(cloned.object);
       } else {
         // Fallback if any extra static meshes remain on cloned root
         glbBodies[w].add(cloned.object);
@@ -3025,7 +3710,13 @@ function mountGadgetModel(
 ): void {
   const file = GADGET_MODEL_FILES[kind];
   if (!file) return;
-  void loadModel(file).then((template) => {
+  let released = false;
+  registerDisposeHook(group, () => {
+    if (released) return;
+    released = true;
+    releaseTransientModel(file);
+  });
+  void acquireTransientModel(file).then((template) => {
     if (!template || isDisposedObject(group)) return;
     const cloned = cloneGlbSubtree(template, { castShadow: false, receiveShadow: true });
     const teamPalette = TEAM_COLORS[team];
@@ -4417,10 +5108,12 @@ function getBraidedRopeBaseTextures(): { map: THREE.CanvasTexture; bump: THREE.C
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
+  map.userData.sharedTexture = true;
 
   const bump = new THREE.CanvasTexture(bumpCanvas);
   bump.wrapS = THREE.RepeatWrapping;
   bump.wrapT = THREE.RepeatWrapping;
+  bump.userData.sharedTexture = true;
 
   _braidedRopeBaseTextures = { map, bump };
   return _braidedRopeBaseTextures;

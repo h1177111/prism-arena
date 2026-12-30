@@ -6,6 +6,7 @@ import type { DatabaseRepository } from './database.ts';
 
 export interface ClientTransport {
   send: (msg: ServerMessage) => void;
+  sendRaw?: (json: string) => void;
   close?: () => void;
 }
 
@@ -99,6 +100,18 @@ export class RoomManager {
         },
         broadcast: (msg) => {
           if (!roomRef) return;
+          if (roomRef.clients.size > 1) {
+            let raw: string | null = null;
+            for (const transport of roomRef.clients.values()) {
+              if (transport.sendRaw) {
+                if (raw === null) raw = JSON.stringify(msg);
+                transport.sendRaw(raw);
+              } else {
+                transport.send(msg);
+              }
+            }
+            return;
+          }
           for (const transport of roomRef.clients.values()) {
             transport.send(msg);
           }
