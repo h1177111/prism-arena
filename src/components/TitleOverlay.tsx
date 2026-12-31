@@ -811,7 +811,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = React.memo(function Tit
             : 'ENTER Deploy · WASD Move · Q/E Peek · C/Z Stance · X Gadget · G Breach'}
         </span>
         <span className="hidden sm:inline text-slate-500 shrink-0">
-          PRISM ARENA v1.1 · SEASON 01
+          PRISM ARENA v1.2 · Y1S1
         </span>
       </div>
     </div>
